@@ -89,6 +89,16 @@ def _deserialize_model(d: Any, model_cls: type) -> Any:
     return None
 
 
+def _serialize_model_list(items: list[Any]) -> list[Any]:
+    """Serialize a list of Pydantic models / dicts / dataclasses to JSON-safe values.
+
+    Each entry is passed through ``_serialize_model``. Pydantic models are
+    dumped via ``model_dump(mode="json")`` so the list survives LangGraph's
+    JSON checkpointer. Plain dicts pass through unchanged.
+    """
+    return [_serialize_model(item) for item in items or []]
+
+
 def project_scratch(scratch: LoopPhaseScratch) -> ScratchProjection:
     """Project the serializable subset of scratch onto a `ScratchProjection`."""
     return ScratchProjection(
@@ -97,10 +107,41 @@ def project_scratch(scratch: LoopPhaseScratch) -> ScratchProjection:
         plan_draft_path=getattr(scratch, "plan_draft_path", None),
         plan_draft_markdown=getattr(scratch, "plan_draft_markdown", None),
         plan_review_comments=getattr(scratch, "plan_review_comments", None),
-        decompose_proposals=list(getattr(scratch, "decompose_proposals", []) or []),
+        decompose_proposals=_serialize_model_list(
+            getattr(scratch, "decompose_proposals", []) or []
+        ),
         follow_on_exec=dict(getattr(scratch, "follow_on_exec", {}) or {}) or None,
         plan_rejected=bool(getattr(scratch, "plan_rejected", False)),
     )
+
+
+def _hydrate_model_list(items: list[Any], model_cls: type) -> list[Any]:
+    """Reconstruct a list of model objects from serialized dicts.
+
+    The relay channel stores list-of-model fields as JSON-safe dicts (LangGraph's
+    checkpointer serializes the whole channel). Downstream consumers read fields
+    as attributes, so each dict must be rebuilt into its model type. Items that
+    fail validation are dropped (defensive against a partial checkpoint).
+    """
+    out: list[Any] = []
+    for item in items or []:
+        if isinstance(item, model_cls):
+            out.append(item)
+            continue
+        if isinstance(item, Mapping):
+            rebuilt = _deserialize_model(item, model_cls)
+            if rebuilt is not None:
+                out.append(rebuilt)
+            else:
+                logger.warning(
+                    "[channel] dropped malformed %s on hydrate: %s",
+                    model_cls.__name__,
+                    item,
+                )
+        else:
+            # Non-dict, non-model item — keep as-is so callers see the shape.
+            out.append(item)
+    return out
 
 
 def hydrate_scratch(scratch: LoopPhaseScratch, projection: ScratchProjection) -> None:
@@ -130,7 +171,11 @@ def hydrate_scratch(scratch: LoopPhaseScratch, projection: ScratchProjection) ->
     ):
         scratch.plan_review_comments = projection.plan_review_comments
     if projection.decompose_proposals and not getattr(scratch, "decompose_proposals", None):
-        scratch.decompose_proposals = list(projection.decompose_proposals)
+        from soothe.context.decomposition import DecompositionProposal
+
+        scratch.decompose_proposals = _hydrate_model_list(
+            projection.decompose_proposals, DecompositionProposal
+        )
     if projection.follow_on_exec is not None and getattr(scratch, "follow_on_exec", None) is None:
         scratch.follow_on_exec = dict(projection.follow_on_exec) or None
     if projection.plan_rejected and not getattr(scratch, "plan_rejected", False):

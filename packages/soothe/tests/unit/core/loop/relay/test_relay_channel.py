@@ -97,6 +97,79 @@ class TestScratchProjectionRoundTrip:
         hydrate_scratch_from_relay_state(fresh, update["relay_state"])
         assert fresh.plan_rejected is True
 
+    def test_decompose_proposals_round_trip_as_models(self) -> None:
+        """DecompositionProposals survive a JSON checkpointer round-trip.
+
+        Regression for loop e7df: proposals were projected as bare Pydantic
+        objects, then LangGraph's JSON checkpointer serialized them to dicts.
+        On hydration the dicts were assigned verbatim, so RECONCILE's
+        ``p.parent_step_id`` attribute access raised
+        ``'dict' object has no attribute 'parent_step_id'``.
+        """
+        from soothe.context.decomposition import (
+            DecompositionProposal,
+            ProposedSubtask,
+        )
+
+        scratch = LoopPhaseScratch(
+            decompose_proposals=[
+                DecompositionProposal(
+                    parent_step_id="ROOT",
+                    subtasks=[ProposedSubtask(description="child A")],
+                )
+            ]
+        )
+        update = build_relay_state_update(
+            inbox=RelayInbox(),
+            scratch=scratch,
+            active_origin=None,
+            answers=None,
+            audit=[],
+        )
+        # The projected scratch sub-dict must be JSON-safe (plain dicts, not
+        # Pydantic objects) so LangGraph's checkpointer accepts it.
+        projected = update["relay_state"]["scratch"]["decompose_proposals"]
+        assert projected == [
+            {
+                "parent_step_id": "ROOT",
+                "subtasks": [
+                    {
+                        "description": "child A",
+                        "full_description": "",
+                        "expected_output": "",
+                        "execution_hint": "auto",
+                        "depends_on_local": None,
+                        "in_scope": True,
+                        "necessary_for_user_goal": True,
+                        "task_complexity": "simple",
+                    }
+                ],
+                "wave_seq": 0,
+            }
+        ]
+
+        fresh = LoopPhaseScratch()
+        hydrate_scratch_from_relay_state(fresh, update["relay_state"])
+        assert len(fresh.decompose_proposals) == 1
+        proposal = fresh.decompose_proposals[0]
+        # Downstream readers use attribute access, not dict keys.
+        assert isinstance(proposal, DecompositionProposal)
+        assert proposal.parent_step_id == "ROOT"
+        assert proposal.subtasks[0].description == "child A"
+
+    def test_hydrate_drops_malformed_decompose_proposal(self) -> None:
+        """A partial-checkpoint dict that fails validation is dropped, not kept."""
+        from soothe.sloop.relay.channel import ScratchProjection, hydrate_scratch
+
+        scratch = LoopPhaseScratch()
+        projection = ScratchProjection(
+            decompose_proposals=[
+                {"parent_step_id": "ROOT", "subtasks": []},  # min_length=1 violated
+            ]
+        )
+        hydrate_scratch(scratch, projection)
+        assert scratch.decompose_proposals == []
+
 
 class TestInboxSerializeHydrate:
     def test_round_trip_preserves_entries(self) -> None:

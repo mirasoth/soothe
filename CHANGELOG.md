@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Relay channel `decompose_proposals` round-trip: `project_scratch` now serializes each `DecompositionProposal` to a JSON-safe dict (via `model_dump(mode="json")`) and `hydrate_scratch` rebuilds them back into `DecompositionProposal` objects on resume. Previously the list was shallow-copied as live Pydantic objects, which LangGraph's JSON checkpointer silently converted to plain dicts; on the next worker the RECONCILE station and `record_iteration` then crashed with `'dict' object has no attribute 'parent_step_id'` (seen in loop e7df) because they read `p.parent_step_id` as an attribute. Malformed entries are now dropped defensively with a warning instead of crashing the loop.
+
+### Changed
+
+- Relay channel list-of-model serialization refactored: the decompose-specific `_serialize_decompose_proposals` / `_hydrate_decompose_proposals` helpers are replaced by generic `_serialize_model_list` / `_hydrate_model_list(items, model_cls)` that wrap the existing single-object `_serialize_model` / `_deserialize_model` helpers. Eliminates ~45 lines of duplicated type-detection logic and makes the pattern reusable for any future list-of-model field on `LoopPhaseScratch`.
+
 ## [v1.3.11] - 2026-11-27
 
 ### Changed
