@@ -7,14 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.3.12] - 2026-11-28
+
 ### Fixed
 
-- Relay channel `decompose_proposals` round-trip: `project_scratch` now serializes each `DecompositionProposal` to a JSON-safe dict (via `model_dump(mode="json")`) and `hydrate_scratch` rebuilds them back into `DecompositionProposal` objects on resume. Previously the list was shallow-copied as live Pydantic objects, which LangGraph's JSON checkpointer silently converted to plain dicts; on the next worker the RECONCILE station and `record_iteration` then crashed with `'dict' object has no attribute 'parent_step_id'` (seen in loop e7df) because they read `p.parent_step_id` as an attribute. Malformed entries are now dropped defensively with a warning instead of crashing the loop.
+- Fix loop crash on worker resume: decompose proposals that survived a checkpoint now hydrate back into model objects instead of plain dicts, resolving `'dict' object has no attribute 'parent_step_id'` in RECONCILE.
+- Fix token count overflow in the status bar: large counts now render with semantic suffixes (`3.8M` instead of `3814.9K`).
 
 ### Changed
 
-- Relay channel list-of-model serialization refactored: the decompose-specific `_serialize_decompose_proposals` / `_hydrate_decompose_proposals` helpers are replaced by generic `_serialize_model_list` / `_hydrate_model_list(items, model_cls)` that wrap the existing single-object `_serialize_model` / `_deserialize_model` helpers. Eliminates ~45 lines of duplicated type-detection logic and makes the pattern reusable for any future list-of-model field on `LoopPhaseScratch`.
-- TUI running-elapsed timer format switched to compact clock style: live ticking timers (thinking row, step-card title, goal-tree panel title, running step rows) now render as `11:10` (mm:ss) instead of `11m 10s`, and `01:11:01` (hh:mm:ss, zero-padded) instead of `1h 11m 1s`. Durations under one minute stay as `12s`. Completed-duration formatters (`format_duration`, `format_duration_ms`) are unchanged — only `format_running_elapsed` / `format_running_elapsed_compact` are affected.
+- Switch live TUI timers to compact clock format: running elapsed now shows `11:10` (mm:ss) instead of `11m 10s`, and `01:11:01` (hh:mm:ss) for durations over an hour.
+- Split token display: the thinking row shows per-goal consumption while the status bar (bottom-right) always shows the accumulated loop total, visible even at zero.
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.3.11...v1.3.12
 
 ## [v1.3.11] - 2026-11-27
 
