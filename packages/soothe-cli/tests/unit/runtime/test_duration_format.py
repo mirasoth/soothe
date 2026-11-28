@@ -26,4 +26,17 @@ def test_format_duration_ms_negative_treated_as_zero() -> None:
 
 def test_format_running_elapsed_uses_whole_seconds() -> None:
     assert format_running_elapsed(20.4) == "20s"
-    assert format_running_elapsed(65.9) == "1m 5s"
+    assert format_running_elapsed(65.9) == "1:05"
+
+
+def test_format_running_elapsed_clock_style() -> None:
+    """Running timers use mm:ss clock form from one minute; hh:mm:ss for hours."""
+    assert format_running_elapsed(0) == "0s"
+    assert format_running_elapsed(59.9) == "59s"
+    assert format_running_elapsed(60) == "1:00"
+    assert format_running_elapsed(670) == "11:10"
+    assert format_running_elapsed(4261) == "01:11:01"
+
+
+def test_format_running_elapsed_negative_treated_as_zero() -> None:
+    assert format_running_elapsed(-5) == "0s"

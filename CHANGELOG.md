@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Relay channel list-of-model serialization refactored: the decompose-specific `_serialize_decompose_proposals` / `_hydrate_decompose_proposals` helpers are replaced by generic `_serialize_model_list` / `_hydrate_model_list(items, model_cls)` that wrap the existing single-object `_serialize_model` / `_deserialize_model` helpers. Eliminates ~45 lines of duplicated type-detection logic and makes the pattern reusable for any future list-of-model field on `LoopPhaseScratch`.
+- TUI running-elapsed timer format switched to compact clock style: live ticking timers (thinking row, step-card title, goal-tree panel title, running step rows) now render as `11:10` (mm:ss) instead of `11m 10s`, and `01:11:01` (hh:mm:ss, zero-padded) instead of `1h 11m 1s`. Durations under one minute stay as `12s`. Completed-duration formatters (`format_duration`, `format_duration_ms`) are unchanged — only `format_running_elapsed` / `format_running_elapsed_compact` are affected.
 
 ## [v1.3.11] - 2026-11-27
 
