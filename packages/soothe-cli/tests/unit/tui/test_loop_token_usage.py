@@ -100,7 +100,9 @@ def test_refresh_token_displays_updates_thinking_row_and_status_bar() -> None:
 
     app._refresh_token_displays()
 
-    loading.set_token_usage.assert_called_once_with(750, approximate=False)
+    # Thinking row shows per-goal consumption (250), status bar shows
+    # accumulated loop total (baseline 500 + goal 250 = 750).
+    loading.set_token_usage.assert_called_once_with(250, approximate=False)
     status.set_tokens.assert_called_once_with(750, approximate=False)
 
 

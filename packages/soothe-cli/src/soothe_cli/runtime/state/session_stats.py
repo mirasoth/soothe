@@ -324,13 +324,19 @@ def format_cli_log_event(payload: dict[str, Any]) -> str:
 def format_token_count(count: int) -> str:
     """Format a token count into a human-readable short string.
 
+    Uses semantic suffixes: raw count under 1K, ``K`` for thousands, ``M`` for
+    millions. Rounding that would push a value to the next suffix (e.g.
+    999,999 → ``1000.0K``) is promoted instead (→ ``1.0M``).
+
     Args:
     count: Number of tokens.
 
     Returns:
-    Formatted string like `'12.5K'`, `'1.2M'`, or `'500'`.
+    Formatted string like `'500'`, `'12.5K'`, `'3.8M'`, or `'0'`.
     """
     if count >= 1_000_000:  # noqa: PLR2004
+        return f"{count / 1_000_000:.1f}M"
+    if count >= 999_500:  # noqa: PLR2004  # K rounds up to 1000.0K → promote to M
         return f"{count / 1_000_000:.1f}M"
     if count >= 1000:  # noqa: PLR2004
         return f"{count / 1000:.1f}K"

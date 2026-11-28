@@ -383,7 +383,10 @@ class StatusBar(Horizontal):
         self._render_tokens(new_value, approximate=self._approximate)
 
     def _render_tokens(self, count: int, *, approximate: bool = False) -> None:
-        """Render the token count into the display widget.
+        """Render the accumulated loop token total into the display widget.
+
+        Always visible (even at 0) so the user can see the loop's accumulated
+        consumption at a glance in the bottom-right corner.
 
         Args:
         count: Accumulated loop token usage total.
@@ -395,15 +398,10 @@ class StatusBar(Horizontal):
         except NoMatches:
             return
 
-        if count > 0:
-            suffix = "+" if approximate else ""
-            # Format with K suffix for thousands
-            if count >= 1000:  # noqa: PLR2004  # Count formatting threshold
-                display.update(f"{count / 1000:.1f}K{suffix} tokens")
-            else:
-                display.update(f"{count}{suffix} tokens")
-        else:
-            display.update("")
+        from soothe_cli.runtime.state.session_stats import format_token_count
+
+        suffix = "+" if approximate else ""
+        display.update(f"{format_token_count(max(0, count))}{suffix} tokens")
 
     def set_tokens(self, count: int, *, approximate: bool = False) -> None:
         """Set the token count, refreshing even when the value is unchanged."""

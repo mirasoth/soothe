@@ -78,23 +78,29 @@ class _UIMixin:
         return self._loop_baseline_tokens + self._current_turn_token_total()
 
     def _refresh_token_displays(self, *, approximate: bool | None = None) -> None:
-        """Push the live token total to the thinking row and status bar."""
+        """Push token counts to the thinking row and status bar.
+
+        The thinking row shows the **per-goal** token consumption (the active
+        goal's usage only), while the status bar always shows the **accumulated
+        loop total** (baseline + active goal).
+        """
         if approximate is not None:
             self._tokens_approximate = self._tokens_approximate or approximate
-        total = self._display_token_total()
+        loop_total = self._display_token_total()
+        goal_total = self._current_turn_token_total()
         approximate_flag = self._tokens_approximate
         loading_widget = getattr(self, "_loading_widget", None)
         status_bar = getattr(self, "_status_bar", None)
         if loading_widget is not None:
-            loading_widget.set_token_usage(total, approximate=approximate_flag)
+            loading_widget.set_token_usage(goal_total, approximate=approximate_flag)
             target = "thinking_row"
         else:
             target = "status_bar"
         if status_bar:
-            self._update_tokens(total, approximate=approximate_flag)
+            self._update_tokens(loop_total, approximate=approximate_flag)
         trace = self._token_event_trace()
         if trace is not None:
-            trace.note_display_refresh(display_total=total, target=target)
+            trace.note_display_refresh(display_total=loop_total, target=target)
 
     def _loop_token_breakdown(self) -> tuple[int, int, int]:
         """Return `(baseline, goal_run, display_total)` for debug tracing."""
