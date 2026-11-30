@@ -41,10 +41,18 @@ def merge_daemon_loop_metadata(
 
 
 async def load_preserved_daemon_metadata(cur: Any, loop_id: str) -> dict[str, Any]:
-    """Load daemon metadata for `loop_id` from `agentloop_checkpoints`."""
+    """Load daemon metadata for `loop_id` from `agentloop_checkpoints`.
+
+    Extracts only the preserved keys via JSONB `->` access instead of
+    deserializing the full checkpoint payload inside the durable
+    goal-boundary transaction. Key names are static constants, never
+    user input, so the identifier interpolation is safe.
+    """
+    keys = sorted(DAEMON_LOOP_METADATA_KEYS)
+    columns = ", ".join(f"checkpoint_data->'{key}' AS {key}" for key in keys)
     await cur.execute(
-        """
-        SELECT checkpoint_data, client_workspace
+        f"""
+        SELECT {columns}, client_workspace AS client_workspace_fallback
         FROM agentloop_checkpoints WHERE loop_id = %s
         """,
         (loop_id,),
@@ -52,9 +60,8 @@ async def load_preserved_daemon_metadata(cur: Any, loop_id: str) -> dict[str, An
     row = await cur.fetchone()
     if not row:
         return {}
-    existing = dict(row["checkpoint_data"]) if row.get("checkpoint_data") else {}
-    preserved = extract_daemon_loop_metadata(existing)
-    client_ws = row.get("client_workspace")
+    preserved = {key: row[key] for key in DAEMON_LOOP_METADATA_KEYS if row.get(key) is not None}
+    client_ws = row.get("client_workspace_fallback")
     if client_ws is not None:
         preserved.setdefault("client_workspace", client_ws)
     return preserved

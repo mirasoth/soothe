@@ -25,9 +25,19 @@ def extract_hot_index(checkpoint: StrangeLoopCheckpoint) -> dict[str, Any]:
     }
 
 
-def extract_cold_blob(checkpoint: StrangeLoopCheckpoint) -> dict[str, Any]:
-    """Build cold storage payload (goal history and auxiliary state)."""
-    data = checkpoint.model_dump(mode="json")
+def extract_cold_blob(
+    checkpoint: StrangeLoopCheckpoint,
+    *,
+    pre_dumped: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build cold storage payload (goal history and auxiliary state).
+
+    Args:
+        checkpoint: StrangeLoopCheckpoint to split.
+        pre_dumped: Already-computed ``checkpoint.model_dump(mode="json")``
+            payload to reuse instead of dumping again. Not mutated.
+    """
+    data = dict(pre_dumped) if pre_dumped is not None else checkpoint.model_dump(mode="json")
     for key in (
         "status",
         "current_goal_index",

@@ -59,6 +59,59 @@ def test_merge_daemon_loop_metadata_noop_when_empty() -> None:
 
 
 @pytest.mark.asyncio
+async def test_load_preserved_daemon_metadata_reads_only_metadata_keys() -> None:
+    from unittest.mock import AsyncMock
+
+    from soothe.sloop.checkpoints.daemon_loop_metadata import (
+        load_preserved_daemon_metadata,
+    )
+
+    cur = AsyncMock()
+    cur.fetchone = AsyncMock(
+        return_value={
+            "current_workspace": "/var/lib/soothe/workspaces/project",
+            "client_workspace": "/Users/me/project",
+            "is_ephemeral": False,
+            "resume_topic": "Count production files per package",
+            "client_workspace_fallback": "/fallback/workspace",
+            "user_id": None,
+        }
+    )
+    preserved = await load_preserved_daemon_metadata(cur, "loop-1")
+    assert preserved["current_workspace"] == "/var/lib/soothe/workspaces/project"
+    assert preserved["client_workspace"] == "/Users/me/project"
+    assert preserved["resume_topic"] == "Count production files per package"
+    # JSON false is a real value and must survive the None filter.
+    assert preserved["is_ephemeral"] is False
+    # Bare-column fallback only applies when the payload key is absent.
+    assert "user_id" not in preserved
+    # Must extract keys via JSONB access, never select the full blob.
+    sql = cur.execute.call_args[0][0]
+    assert "checkpoint_data->" in sql
+    assert "checkpoint_data," not in sql
+    assert "client_workspace_fallback" in sql
+
+
+@pytest.mark.asyncio
+async def test_load_preserved_daemon_metadata_falls_back_to_bare_column() -> None:
+    from unittest.mock import AsyncMock
+
+    from soothe.sloop.checkpoints.daemon_loop_metadata import (
+        load_preserved_daemon_metadata,
+    )
+
+    cur = AsyncMock()
+    cur.fetchone = AsyncMock(
+        return_value={
+            "client_workspace": None,
+            "client_workspace_fallback": "/fallback/workspace",
+        }
+    )
+    preserved = await load_preserved_daemon_metadata(cur, "loop-1")
+    assert preserved == {"client_workspace": "/fallback/workspace"}
+
+
+@pytest.mark.asyncio
 async def test_merge_checkpoint_with_preserved_metadata_overlays_existing_row() -> None:
     from unittest.mock import AsyncMock
 
@@ -69,12 +122,10 @@ async def test_merge_checkpoint_with_preserved_metadata_overlays_existing_row() 
     cur = AsyncMock()
     cur.fetchone = AsyncMock(
         return_value={
-            "checkpoint_data": {
-                "current_workspace": "/var/lib/soothe/workspaces/project",
-                "client_workspace": "/Users/me/project",
-                "resume_topic": "Count production files per package",
-            },
-            "client_workspace": None,
+            "current_workspace": "/var/lib/soothe/workspaces/project",
+            "client_workspace": "/Users/me/project",
+            "resume_topic": "Count production files per package",
+            "client_workspace_fallback": None,
         }
     )
     merged = await merge_checkpoint_with_preserved_metadata(

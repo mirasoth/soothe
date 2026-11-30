@@ -204,10 +204,17 @@ class PostgreSQLPersistenceBackend(StrangeLoopPersistenceBackend):
             write_mode: `index_only` updates hot index only; `full` writes complete row.
             hot_cold_enabled: When True, also upsert cold blob table on full writes.
         """
-        checkpoint_data = checkpoint.model_dump(mode="json")
-        loop_id = checkpoint_data["loop_id"]
-        thread_id = checkpoint_data["current_thread_id"]
-        status = checkpoint_data["status"]
+        loop_id = checkpoint.loop_id
+        thread_id = checkpoint.current_thread_id
+        status = checkpoint.status
+        checkpoint_data: dict[str, Any] | None = None
+
+        def _checkpoint_data() -> dict[str, Any]:
+            """Dump the checkpoint once, lazily, only when a full payload is needed."""
+            nonlocal checkpoint_data
+            if checkpoint_data is None:
+                checkpoint_data = checkpoint.model_dump(mode="json")
+            return checkpoint_data
 
         from soothe.sloop.checkpoints.daemon_loop_metadata import (
             merge_checkpoint_with_preserved_metadata,
@@ -241,7 +248,7 @@ class PostgreSQLPersistenceBackend(StrangeLoopPersistenceBackend):
                             )
                             if cur.rowcount == 0:
                                 merged = await merge_checkpoint_with_preserved_metadata(
-                                    cur, loop_id, checkpoint_data
+                                    cur, loop_id, _checkpoint_data()
                                 )
                                 data_json = json.dumps(merged)
                                 await cur.execute(
@@ -262,7 +269,7 @@ class PostgreSQLPersistenceBackend(StrangeLoopPersistenceBackend):
                             if not _is_missing_hot_cold_schema(exc):
                                 raise
                             data_json = json.dumps(
-                                await _checkpoint_data_with_daemon_metadata(cur, checkpoint_data)
+                                await _checkpoint_data_with_daemon_metadata(cur, _checkpoint_data())
                             )
                             await cur.execute(
                                 """
@@ -297,13 +304,13 @@ class PostgreSQLPersistenceBackend(StrangeLoopPersistenceBackend):
             )
 
             hot_json = json.dumps(extract_hot_index(checkpoint))
-            cold_json = json.dumps(extract_cold_blob(checkpoint))
+            cold_json = json.dumps(extract_cold_blob(checkpoint, pre_dumped=_checkpoint_data()))
 
         async def _do_save(pool: AsyncConnectionPool) -> None:
             async with pool.connection() as conn:
                 async with conn.cursor() as cur:
                     merged_checkpoint_data = await _checkpoint_data_with_daemon_metadata(
-                        cur, checkpoint_data
+                        cur, _checkpoint_data()
                     )
                     data_json = json.dumps(merged_checkpoint_data)
                     if hot_json is not None:

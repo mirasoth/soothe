@@ -50,6 +50,18 @@ def test_extract_cold_blob_omits_hot_fields() -> None:
     assert "loop_id" in cold
 
 
+def test_extract_cold_blob_reuses_pre_dumped_without_mutation() -> None:
+    cp = _sample_checkpoint()
+    pre_dumped = cp.model_dump(mode="json")
+    pre_dumped_before = dict(pre_dumped)
+    cold = extract_cold_blob(cp, pre_dumped=pre_dumped)
+    assert "status" not in cold
+    assert "loop_id" in cold
+    # The caller's payload must be left untouched (no in-place pop).
+    assert pre_dumped == pre_dumped_before
+    assert cold == extract_cold_blob(cp)
+
+
 def test_merge_hot_into_checkpoint_overlays_index() -> None:
     base = {"loop_id": "loop-1", "status": "idle", "current_goal_index": -1}
     hot = {"status": "running", "current_goal_index": 2}

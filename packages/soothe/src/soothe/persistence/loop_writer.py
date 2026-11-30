@@ -477,7 +477,7 @@ class LoopPersistenceWriter:
 
         checkpoint_data = checkpoint.model_dump(mode="json")
         hot_json = json.dumps(extract_hot_index(checkpoint))
-        cold_json = json.dumps(extract_cold_blob(checkpoint))
+        cold_json = json.dumps(extract_cold_blob(checkpoint, pre_dumped=checkpoint_data))
 
         from soothe.sloop.checkpoints.daemon_loop_metadata import (
             merge_checkpoint_with_preserved_metadata,
