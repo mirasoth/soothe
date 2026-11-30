@@ -618,10 +618,11 @@ class CognitionStepMessage(Vertical):
             return
         # Expanded: render detail content and full footer.
         if self._interrupt_message:
-            self._detail_widget.update(
-                self._step_branched_error_detail(self._interrupt_message, cancelled=True)
-            )
-            self._detail_widget.display = True
+            # The status footer already carries the full interrupt label
+            # (wording + stats). Rendering it again in the detail body would
+            # duplicate the line, so keep the body clear when expanded.
+            self._detail_widget.update("")
+            self._detail_widget.display = False
             return
         if self._last_success:
             self._update_step_footer_status_line(
@@ -1032,20 +1033,16 @@ class CognitionStepMessage(Vertical):
             logger.debug("step markdown render failed; falling back to prose", exc_info=True)
             return self._step_branched_execute_body(text, muted=True)
 
-    def _step_branched_error_detail(self, err_text: str, *, cancelled: bool = False) -> Content:
-        """Multiline error body: first line `⎿ ✗ …`; continuations `⎿ ○ …`.
-
-        `cancelled=True` renders the user-interrupt family instead: lavender
-        text with the stopped glyph, distinct from the failure violet.
-        """
+    def _step_branched_error_detail(self, err_text: str) -> Content:
+        """Multiline error body: first line `⎿ ✗ …`; continuations `⎿ ○ …`."""
         g = get_glyphs()
         gutter = self._step_goal_tree_gutter()
         try:
             colors = theme.get_theme_colors(self)
         except Exception:  # noqa: BLE001
             colors = theme.DARK_COLORS
-        tone = colors.secondary if cancelled else colors.card_error
-        mark = g.interrupted if cancelled else g.error
+        tone = colors.card_error
+        mark = g.error
         raw = (err_text or "").strip()
         if not raw:
             return Content("")

@@ -131,3 +131,30 @@ def test_failure_reason_suffix_clips_and_suppresses_generic_text() -> None:
     suffix = step._failure_reason_suffix(long_reason)
     assert suffix.startswith(" · ")
     assert len(suffix) <= len(" · ") + 64 + 1  # clip + possible ellipsis
+
+
+def test_expanded_interrupted_step_shows_single_cancel_line() -> None:
+    """Expanding an interrupted card must not duplicate the cancel footer.
+
+    The status widget already carries the full interrupt label (wording +
+    stats); rendering it again in the detail body produced two identical
+    ``Cancelled by user`` lines.
+    """
+    step = CognitionStepMessage(step_id="s4", description="Run", id="stp-expand")
+    step._status_widget = MagicMock()
+    step._detail_widget = MagicMock()
+    step._activity_widget = MagicMock()
+    step._header_widget = MagicMock()
+
+    label = "Cancelled by user · 0/1 steps · 35 tools · 1m 56s"
+    step.set_interrupted(label)
+
+    # set_interrupted auto-collapses; simulate the user expanding the card.
+    step._card_collapsed = False
+    step._refresh_collapse_state()
+
+    status_plain = step._status_widget.update.call_args.args[0].plain
+    detail_plain = step._detail_widget.update.call_args.args[0]
+    assert "Cancelled by user" in status_plain
+    assert detail_plain == ""  # detail body cleared, not a second cancel line
+    assert step._detail_widget.display is False
