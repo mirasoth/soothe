@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import pytest
 
+from soothe_cli.tui.widgets import slime as slime_module
 from soothe_cli.tui.widgets.loading import LoadingWidget, TipRow
 from soothe_cli.tui.widgets.slime import (
     _AUTO_ENCOUNTER_TICKS,
     _BRAILLE_BASE,
     _DOT_BITS,
+    _GIRL_ABSENT_CHANCE,
     _HEART,
     _SLIME_GIRL_JUMP,
     _SLIME_GIRL_LAND,
@@ -48,6 +50,12 @@ def _plain(renderable: object) -> str:
     if hasattr(renderable, "plain"):
         return str(renderable.plain)  # type: ignore[attr-defined]
     return str(renderable)
+
+
+@pytest.fixture(autouse=True)
+def _deterministic_duet(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No near-misses and no absences unless a test opts in."""
+    monkeypatch.setattr(slime_module, "_chance", lambda probability: False)
 
 
 # ---------------------------------------------------------------------------
@@ -298,6 +306,104 @@ def test_duet_hero_sprite_seated_pose() -> None:
     run_duet_segment(duet, prefix_cells=30, width=80, advance=True)
     assert duet.hero_sprite(seated=True) == RUN_FRAMES[1]
     assert duet.girl_sprite(seated=True) == GIRL_RUN_FRAMES[1]
+
+
+def test_duet_pass_by_skips_the_heart(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A near-miss encounter walks the pair together and parts them, no heart."""
+    monkeypatch.setattr(
+        slime_module, "_chance", lambda probability: probability > _GIRL_ABSENT_CHANCE
+    )
+    duet = SlimeDuet()
+    prefix_cells, width = 30, 80
+    min_x = prefix_cells + 2
+    max_x = width - SLIME_SPRITE_WIDTH
+    duet_span = 2 * SLIME_SPRITE_WIDTH + HEART_SPRITE_WIDTH
+    meet_x = min_x + ((max_x - min_x + 1) - duet_span) // 2
+    girl_min_x = meet_x + SLIME_SPRITE_WIDTH + HEART_SPRITE_WIDTH
+    run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+    assert duet.request_encounter() is True
+
+    for _ in range(40):
+        run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+        if duet.phase is DuetPhase.WANDER:
+            break
+    assert duet.phase is DuetPhase.WANDER
+    # They walked right up to each other's anchor, but no heart ever showed.
+    assert duet.hero_x == meet_x
+    assert duet.girl_x == girl_min_x
+    frame = run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+    assert frame is not None
+    assert frame.heart_segment is None
+    # Cooldown still applies after a near-miss.
+    assert duet.request_encounter() is False
+
+
+def test_duet_girl_absent_at_start_then_walks_back_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rolled absence keeps the girl off-row; the hero roams the full row."""
+    monkeypatch.setattr(
+        slime_module, "_chance", lambda probability: probability <= _GIRL_ABSENT_CHANCE
+    )
+    monkeypatch.setattr(slime_module, "_absent_duration", lambda: 3)
+    duet = SlimeDuet()
+    assert duet.girl_x is None
+
+    prefix_cells, width = 30, 80
+    min_x = prefix_cells + 2
+    max_x = width - SLIME_SPRITE_WIDTH
+    duet_span = 2 * SLIME_SPRITE_WIDTH + HEART_SPRITE_WIDTH
+    meet_x = min_x + ((max_x - min_x + 1) - duet_span) // 2
+    girl_min_x = meet_x + SLIME_SPRITE_WIDTH + HEART_SPRITE_WIDTH
+
+    # Three absent ticks: girl hidden while the countdown runs, hero free to
+    # roam the whole row; the third tick's end places her at the right edge.
+    for _ in range(2):
+        run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+        assert duet.girl_x is None
+        assert duet.hero_x <= max_x
+        assert duet.request_encounter() is False
+    # Third tick ends the absence: she is placed at the right edge.
+    run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+    # Absence over: she walks in from the right edge.
+    assert duet.phase is DuetPhase.ENTER
+    assert duet.girl_x == max_x
+    for _ in range(60):
+        run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+        if duet.phase is DuetPhase.WANDER:
+            break
+    assert duet.phase is DuetPhase.WANDER
+    assert duet.girl_x == girl_min_x
+
+
+def test_duet_girl_exits_after_celebration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a celebration the girl may walk off the edge for a while."""
+    # Roll order: initial absence (no), pass-by (no), post-celebration absence (yes).
+    rolls = iter([False, False, True])
+    monkeypatch.setattr(slime_module, "_chance", lambda probability: next(rolls))
+    monkeypatch.setattr(slime_module, "_absent_duration", lambda: 2)
+    duet = SlimeDuet()
+    prefix_cells, width = 30, 80
+    run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+    assert duet.request_encounter() is True
+    for _ in range(40):
+        run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+        if duet.phase is DuetPhase.WANDER:
+            break
+    # The stub answers True only for the absence roll (== chance), so the
+    # encounter met (no pass-by) and the girl now walks off the right edge.
+    assert duet.phase is DuetPhase.EXIT
+    for _ in range(30):
+        run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+        if duet.girl_x is None:
+            break
+    assert duet.girl_x is None
+    # Two absent ticks, then she walks back in.
+    assert duet.phase is DuetPhase.WANDER
+    run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+    run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+    assert duet.phase is DuetPhase.ENTER
+    assert duet.girl_x is not None
 
 
 # ---------------------------------------------------------------------------

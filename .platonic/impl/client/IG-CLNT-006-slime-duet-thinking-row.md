@@ -72,21 +72,32 @@ bow pixels appear only in the stretch and sleep poses.
 phase:
 
 ```
-WANDER ──(encounter trigger)──▶ APPROACH ──▶ MEET ──▶ CELEBRATE ──▶ WANDER
+WANDER ──(encounter trigger)──▶ APPROACH ──┬─(70%)──▶ MEET ──▶ CELEBRATE ──┬─(75%)──▶ WANDER
+        ▲                                  └─(30%)──▶ WANDER (near-miss)   └─(25%)──▶ EXIT ──▶ WANDER (absent) ──▶ ENTER ──▶ WANDER
+        └──────── girl absent: hero roams the full row until she walks back in ◄────┘
 ```
 
 - **WANDER**: each actor bounces inside its own half (hero `[min_x, mid]`, girl
-  `[mid + heart_gap, max_x]`); a guard enforces `girl_x >= hero_x + sprite + 1`.
+  `[mid + heart_gap, max_x]`); while the girl is away the hero roams the full row.
 - **Encounter triggers**: (a) explicit `request_encounter()` — called by the loading
   widget on `activate_status` (phase-label change = step boundary), ignored while not
-  WANDER or within cooldown; (b) auto-trigger every `_AUTO_ENCOUNTER_TICKS` (≈8 s).
+  WANDER or within cooldown or the girl is away; (b) auto-trigger every
+  `_AUTO_ENCOUNTER_TICKS` (≈8 s).
 - **APPROACH**: both walk toward the precomputed meet anchor
   (`meet_x = center(row) - (2·sprite + heart)//2`) using normal hop frames.
+  On arrival a `_PASS_BY_CHANCE` (30%) roll decides the outcome.
 - **MEET** (2 ticks): both render land (squash) frames, `HEART_SPRITE` sits between.
 - **CELEBRATE** (2 ticks): both render jump (stretch) frames, heart stays.
+- **Near-miss** (30% of encounters): the pair reaches the anchors and parts again
+  immediately — no heart ever appears; the encounter cooldown still applies.
+- **EXIT** (25% roll after a celebration, also rolled once at duet start): the girl
+  walks off the right edge and is absent for a random 20–60 ticks (4–12 s); she then
+  walks back in (`ENTER`) from the edge to her wander half.
 - **PAUSED** (widget-level): both render land frames side by side, no tick movement.
 - Rows too narrow for the pair degrade to hero-only (`girl_segment is None`); too
   narrow even for the hero keeps the current hidden behavior.
+- Randomness is funneled through module-level `_chance(p)` / `_absent_duration()`
+  so tests can stub rolls deterministically.
 
 `DuetFrame` (frozen dataclass) is the render unit: `slime_segment`, `heart_segment`,
 `girl_segment` (each `None`-able pad+sprite strings, in left-to-right order). The
@@ -186,6 +197,14 @@ event); the clock already auto-stops when its four consumers unsubscribe.
   Regression tests: hidden-handoff repaint, long-tip truncation (stored tip intact),
   notice keeps full text without pair. Full `SootheApp` headless sweep at widths
   110/80/60 confirms the pair renders after the handoff at all widths.
+- 2026-11-30 (user request: more variety): encounters now roll — 30% end in a shy
+  near-miss (both walk to the anchors, part again, no heart, cooldown applies) — and
+  a 25% roll (after each celebration, plus once at duet start) sends the girl off
+  the right edge (`EXIT`) for a random 20–60-tick absence during which the hero roams
+  the full row; she returns via `ENTER` walking in from the edge. All randomness is
+  stubbed through module-level `_chance` / `_absent_duration` in tests (autouse
+  deterministic fixture); a seeded random smoke shows pass-bys, absences, and normal
+  meetings interleaving.
 
 ## 5. Out of Scope / Follow-ups
 

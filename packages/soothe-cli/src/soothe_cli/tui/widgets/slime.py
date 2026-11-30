@@ -2,11 +2,14 @@
 
 Two slimes share the blank area right of the status hint: the green hero
 hops the left half, the pink slime girl the right half. Occasionally they
-approach each other, squash together around a floating heart, celebrate
-with a synchronized stretch hop, and wander apart again. While the loop
-runs the duet keeps hopping; when the loop ends both are handed to the tip
-row and doze off, flattened, where they stopped — the girl curled up right
-next to the hero.
+approach each other — usually squashing together around a floating heart
+and celebrating with a synchronized stretch hop, but sometimes they lose
+nerve and part again without meeting. After a celebration the girl may
+also wander off the right edge for a while; while she is away the hero
+has the whole row to himself, and she walks back in from the edge later.
+While the loop runs the duet keeps hopping; when the loop ends both are
+handed to the tip row and doze off, flattened, where they stopped — the
+girl curled up right next to the hero.
 
 Sprites are authored as ASCII pixel grids (``#`` / ``.``) and converted to
 braille characters at import time — each braille cell encodes a 2x4 pixel
@@ -16,6 +19,7 @@ block, so a single text row renders a 4-pixel-tall sprite.
 from __future__ import annotations
 
 import enum
+import random
 from dataclasses import dataclass
 from typing import Final
 
@@ -177,23 +181,47 @@ class DuetPhase(enum.Enum):
     """Phases of the encounter story between the two slimes."""
 
     WANDER = "wander"
-    """Each slime bounces inside its own half of the row."""
+    """Each slime bounces inside its own half of the row (hero alone when the girl is away)."""
     APPROACH = "approach"
     """Both slimes walk toward the meet anchor at the row's center."""
     MEET = "meet"
     """Both squash around the heart between them."""
     CELEBRATE = "celebrate"
     """Both stretch-hop in sync, heart still floating."""
+    ENTER = "enter"
+    """The girl walks back in from the right edge after an absence."""
+    EXIT = "exit"
+    """The girl walks off the right edge to be away for a while."""
 
 
 _AUTO_ENCOUNTER_TICKS: Final = 40
 """Wander ticks (≈8s at 5fps) before the slimes seek each other out."""
 
 _ENCOUNTER_COOLDOWN_TICKS: Final = 30
-"""Wander ticks after celebrating before another encounter may start."""
+"""Wander ticks after an encounter before another one may start."""
 
 _MEET_TICKS: Final = 2
 _CELEBRATE_TICKS: Final = 2
+
+_PASS_BY_CHANCE: Final = 0.3
+"""Chance an encounter ends in a shy near-miss instead of a heart."""
+
+_GIRL_ABSENT_CHANCE: Final = 0.25
+"""Chance the girl walks off after a celebration (and at duet start)."""
+
+_GIRL_ABSENT_TICKS_MIN: Final = 20
+_GIRL_ABSENT_TICKS_MAX: Final = 60
+"""Absence span in ticks (4–12s at 5fps) when the girl walks off."""
+
+
+def _chance(probability: float) -> bool:
+    """Roll `True` with `probability` likelihood."""
+    return random.random() < probability
+
+
+def _absent_duration() -> int:
+    """Roll how long the girl stays away, in ticks."""
+    return random.randint(_GIRL_ABSENT_TICKS_MIN, _GIRL_ABSENT_TICKS_MAX)
 
 
 class SlimeRunner:
@@ -308,6 +336,8 @@ class SlimeDuet:
         self._cooldown = 0
         self._wander_ticks = 0
         self._serial = 0
+        self._pass_by = False
+        self._absent_ticks = _absent_duration() if _chance(_GIRL_ABSENT_CHANCE) else 0
 
     @property
     def phase(self) -> DuetPhase:
@@ -337,6 +367,10 @@ class SlimeDuet:
     def request_encounter(self) -> bool:
         """Ask the pair to meet at the center (ignored outside WANDER/cooldown).
 
+        Most encounters end in a heart meeting, but some roll as a shy
+        near-miss: the pair walks up to each other and parts again without
+        the heart ever appearing.
+
         Returns:
         `True` when an approach was started.
         """
@@ -344,9 +378,16 @@ class SlimeDuet:
             return False
         if not self._hero.placed or self._girl_x is None:
             return False
+        self._pass_by = _chance(_PASS_BY_CHANCE)
         self._phase = DuetPhase.APPROACH
         self._wander_ticks = 0
         return True
+
+    def _enter_girl(self, max_x: int) -> None:
+        """Place the girl at the right edge, walking back in from off-row."""
+        self._girl = SlimeRunner(frames=GIRL_RUN_FRAMES)
+        self._girl.advance(max_x, max_x)
+        self._girl_x = self._girl.x
 
     def advance(self, min_x: int, max_x: int, meet_x: int | None) -> None:
         """Move the duet one tick within the row.
@@ -366,6 +407,15 @@ class SlimeDuet:
             return
         girl_min_x = meet_x + SLIME_SPRITE_WIDTH + HEART_SPRITE_WIDTH
         if self._phase is DuetPhase.WANDER:
+            if self._absent_ticks > 0:
+                # The girl is away: the hero has the whole row to himself.
+                self._absent_ticks -= 1
+                self._hero.advance(min_x, max_x)
+                self._wander_ticks = 0
+                if self._absent_ticks == 0:
+                    self._enter_girl(max_x)
+                    self._phase = DuetPhase.ENTER
+                return
             self._hero.advance(min_x, meet_x)
             # On the girl's placement tick `advance` parks her without a hop,
             # so the first render shows the stretch frame.
@@ -374,13 +424,34 @@ class SlimeDuet:
             self._wander_ticks += 1
             if self._wander_ticks >= _AUTO_ENCOUNTER_TICKS:
                 self.request_encounter()
+        elif self._phase is DuetPhase.ENTER:
+            self._hero.advance(min_x, meet_x)
+            if self._girl.step_toward(girl_min_x, girl_min_x, max_x):
+                self._phase = DuetPhase.WANDER
+                self._wander_ticks = 0
+            self._girl_x = self._girl.x
+        elif self._phase is DuetPhase.EXIT:
+            self._hero.advance(min_x, meet_x)
+            self._girl.step_toward(max_x, girl_min_x, max_x)
+            self._girl_x = self._girl.x
+            if self._girl_x >= max_x:
+                self._girl_x = None
+                self._absent_ticks = _absent_duration()
+                self._phase = DuetPhase.WANDER
         elif self._phase is DuetPhase.APPROACH:
             hero_done = self._hero.step_toward(meet_x, min_x, meet_x)
             girl_done = self._girl.step_toward(girl_min_x, girl_min_x, max_x)
             self._girl_x = self._girl.x
             if hero_done and girl_done:
-                self._phase = DuetPhase.MEET
-                self._phase_ticks = _MEET_TICKS
+                if self._pass_by:
+                    # Near miss: they walk up to each other and part again,
+                    # no heart ever floating between them.
+                    self._phase = DuetPhase.WANDER
+                    self._cooldown = _ENCOUNTER_COOLDOWN_TICKS
+                    self._wander_ticks = 0
+                else:
+                    self._phase = DuetPhase.MEET
+                    self._phase_ticks = _MEET_TICKS
         elif self._phase is DuetPhase.MEET:
             self._phase_ticks -= 1
             if self._phase_ticks <= 0:
@@ -389,9 +460,12 @@ class SlimeDuet:
         else:  # CELEBRATE
             self._phase_ticks -= 1
             if self._phase_ticks <= 0:
-                self._phase = DuetPhase.WANDER
                 self._cooldown = _ENCOUNTER_COOLDOWN_TICKS
                 self._wander_ticks = 0
+                if _chance(_GIRL_ABSENT_CHANCE):
+                    self._phase = DuetPhase.EXIT
+                else:
+                    self._phase = DuetPhase.WANDER
 
     def hero_sprite(self, *, seated: bool = False) -> str:
         """Get the hero sprite for the current phase.
