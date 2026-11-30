@@ -71,8 +71,15 @@ def bind_decompose_runtime(
     step_kind: str | None = None,
     verdict_sink: list[dict[str, Any]] | None = None,
     clarification_sink: list[dict[str, Any]] | None = None,
+    verdict_seed: str | None = None,
 ) -> DecomposeRuntimeTokens:
-    """Bind step id/kind, proposal sink, and optional verdict/clarification sinks."""
+    """Bind step id/kind, proposal sink, and optional verdict/clarification sinks.
+
+    `verdict_seed` carries a prior attempt's finish-vs-split verdict into a
+    retry: the seeded state counts as evaluated, so the t=0 classifier does
+    not re-run on an identical tool trajectory. Re-check milestones still
+    clear `evaluated` and re-decide with fresh evidence.
+    """
     logger.debug(
         "[decompose] bind runtime step=%s wave=%d sink_id=%d sink_bound=%s verdict_bound=%s clar_bound=%s",
         step_id,
@@ -93,7 +100,7 @@ def bind_decompose_runtime(
         step_kind=_current_step_kind.set(step_kind),
         wave=_wave_seq.set(wave_seq),
         sink=_proposal_sink.set(sink),
-        jev=_jev_state.set(JevStepState()),
+        jev=_jev_state.set(JevStepState(verdict=verdict_seed, evaluated=verdict_seed is not None)),
         verdict=verdict_token,
         clarification=clarification_token,
     )

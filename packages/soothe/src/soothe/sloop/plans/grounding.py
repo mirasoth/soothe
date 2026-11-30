@@ -11,6 +11,13 @@ logger = logging.getLogger(__name__)
 
 _APPROVED_PLAN_MARKER = "<!-- soothe:approved-plan -->"
 
+# One-line hint for sub-step envelopes that carry only the plan path (the
+# full body is grounded on the root step's description).
+APPROVED_PLAN_REFERENCE_HINT = (
+    "Read the plan file above before implementing — it is the operator-approved "
+    "authority for this goal."
+)
+
 
 def approved_plan_section_body(
     *,
@@ -64,6 +71,36 @@ def consume_approved_plan_from_state(loop_state: Any) -> tuple[str | None, str |
     return body, path
 
 
+def consume_approved_plan_body_from_state(loop_state: Any) -> None:
+    """Clear the approved plan body but keep the path on `LoopState`.
+
+    After DISPATCH grounds the body onto the root step description, sub-step
+    envelopes render a compact path-only reference (see
+    `approved_plan_reference_body`) instead of re-injecting the full plan.
+    """
+    if loop_state is None:
+        return
+    if hasattr(loop_state, "approved_plan_markdown"):
+        loop_state.approved_plan_markdown = None
+
+
+def peek_approved_plan_path(loop_state: Any) -> str | None:
+    """Return the approved plan path from `LoopState` without loading the body.
+
+    Unlike `peek_approved_plan_from_state`, this never reloads the plan from
+    disk — callers that only need the path (sub-step envelope references) stay
+    cheap regardless of artifact size.
+    """
+    if loop_state is None:
+        return None
+    return (getattr(loop_state, "approved_plan_path", None) or "").strip() or None
+
+
+def approved_plan_reference_body(path: str) -> str:
+    """Render the path-only APPROVED PLAN reference section body."""
+    return f"path: {path}\n{APPROVED_PLAN_REFERENCE_HINT}"
+
+
 def peek_approved_plan_from_state(loop_state: Any) -> tuple[str | None, str | None]:
     """Read approved plan fields without clearing.
 
@@ -90,9 +127,13 @@ def peek_approved_plan_from_state(loop_state: Any) -> tuple[str | None, str | No
 
 
 __all__ = [
+    "APPROVED_PLAN_REFERENCE_HINT",
+    "approved_plan_reference_body",
     "approved_plan_section_body",
     "compose_root_full_description",
+    "consume_approved_plan_body_from_state",
     "consume_approved_plan_from_state",
     "peek_approved_plan_from_state",
+    "peek_approved_plan_path",
     "root_already_grounded",
 ]

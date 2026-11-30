@@ -29,6 +29,16 @@ from soothe.sloop.utils.step_title import ROOT_STEP_TITLE, preview_step_title
 
 logger = logging.getLogger(__name__)
 
+# Step statuses that still need work. `plan_decision.total_steps` counts
+# these so dependency-blocked steps (not yet claimable) are visible in the
+# plan size instead of appearing only when their dependencies resolve.
+_ACTIONABLE_STEP_STATUSES = frozenset({"pending", "active", "failed"})
+
+
+def open_step_count(goal: Any) -> int:
+    """Count actionable (pending/active/failed) steps in the goal DAG."""
+    return sum(1 for node in goal.steps.nodes.values() if node.status in _ACTIONABLE_STEP_STATUSES)
+
 
 def _forced_complexity(ctx: LoopRuntimeContext) -> str:
     """Wire-safe string of the client-forced task complexity, or empty."""
@@ -104,7 +114,7 @@ async def _ground_root_with_approved_plan(ctx: LoopRuntimeContext, root_id: str)
     """Stamp operator-approved intake plan onto the root THREAD description."""
     from soothe.sloop.plans.grounding import (
         compose_root_full_description,
-        consume_approved_plan_from_state,
+        consume_approved_plan_body_from_state,
         peek_approved_plan_from_state,
         root_already_grounded,
     )
@@ -123,7 +133,7 @@ async def _ground_root_with_approved_plan(ctx: LoopRuntimeContext, root_id: str)
     if node is None:
         return
     if root_already_grounded(node.full_description):
-        consume_approved_plan_from_state(ctx.loop_state)
+        consume_approved_plan_body_from_state(ctx.loop_state)
         return
 
     goal_text = (
@@ -136,7 +146,7 @@ async def _ground_root_with_approved_plan(ctx: LoopRuntimeContext, root_id: str)
         approved_plan_markdown=body,
         approved_plan_path=path,
     )
-    consume_approved_plan_from_state(ctx.loop_state)
+    consume_approved_plan_body_from_state(ctx.loop_state)
     logger.info(
         "[dispatch] grounded root %s with approved plan (%d chars%s)",
         root_id,
@@ -310,7 +320,7 @@ class DispatchNode(LoopNode):
                         ],
                         "execution_mode": "parallel",
                         "task_complexity": _forced_complexity(ctx),
-                        "total_steps": len(decision.steps),
+                        "total_steps": open_step_count(goal),
                         "done_steps": len(ctx.loop_state.step_results),
                     },
                 )

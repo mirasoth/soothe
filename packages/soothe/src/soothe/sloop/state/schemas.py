@@ -863,6 +863,26 @@ class LoopState(BaseModel):
             "deterministic-stall detection. Persists across graph re-entries."
         ),
     )
+    # Per-step latest `write_todos` payload (list of todo dicts). Lets an
+    # interrupted goal's digest surface the in-flight work plan even when no
+    # step has closed yet (mid-first-wave cancel has no step rows).
+    step_todo_snapshots: dict[str, list[dict[str, Any]]] = Field(
+        default_factory=dict,
+        description=(
+            "Per-step latest write_todos payload. Consumed by the "
+            "goal_interrupted digest as in-flight execute evidence."
+        ),
+    )
+    # Per-step final finish-vs-split verdict from the decompose JEV state.
+    # A retry attempt seeds its fresh JevStepState from here so the t=0
+    # classifier does not re-run on an identical tool trajectory.
+    step_jev_verdicts: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Per-step final decompose finish-vs-split verdict. Seeds the "
+            "retry attempt's JEV state via bind_decompose_runtime."
+        ),
+    )
     # Per-step flag: True once a guided retry was injected for this step.
     step_guided_retry_done: dict[str, bool] = Field(
         default_factory=dict,
@@ -1239,6 +1259,8 @@ class LoopState(BaseModel):
         self.step_failure_modes.clear()
         self.step_guided_retry_done.clear()
         self.step_guided_retry_messages.clear()
+        self.step_todo_snapshots.clear()
+        self.step_jev_verdicts.clear()
 
         # Clear prior progress digest
         self.prior_progress = None

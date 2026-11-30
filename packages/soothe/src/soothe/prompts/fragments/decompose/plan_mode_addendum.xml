@@ -33,6 +33,11 @@ Output discipline:
   "Now I will check...", "I have a thorough understanding..." etc.
 - Research silently using tools. Your tool calls speak for themselves.
 - Output ONLY the final plan document as your last message — nothing before it.
+- HARD REQUIREMENT: your LAST message must be the plan document and must start
+  with the line `## Plan: <title>`. A final message without that heading (a
+  narration summary, findings recap, or question) cannot be extracted as the
+  plan and forces an extra synthesis pass over your whole thread — never end
+  the thread with anything other than the plan document.
 
 Your final output must be a plan document structured as follows. Required
 sections are marked; optional sections should be OMITTED entirely (do NOT

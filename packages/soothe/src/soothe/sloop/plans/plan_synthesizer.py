@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +24,11 @@ _PLAN_SYNTHESIS_HUMAN_TRIGGER = (
     "Synthesize the implementation plan from the research evidence above. "
     "Output only the plan document following the template."
 )
+
+# Matches the ``## Plan: <title>`` heading of a plan document (same shape as
+# the plan-mode review marker). Used to drop the plan body from refinement
+# evidence so the model is not anchored on the stale draft.
+_PLAN_TITLE_LINE_RE = re.compile(r"(?m)^[ \t]*##[ \t]+Plan:[ \t]+\S")
 
 # Cap the prior plan body fed back during a refinement pass to avoid
 # blowing up the input-token budget on large plans.
@@ -80,17 +86,18 @@ async def synthesize_plan(
 
     is_refinement = bool((refinement_comments or "").strip()) and bool((prior_plan or "").strip())
 
-    # During refinement, the prior plan is already passed via the refinement
-    # trigger. Projecting the ledger here re-injects the old plan body as a
-    # "prior goal completion" report, which anchors the LLM on the stale plan
-    # and suppresses the requested changes. Skip ledger projection entirely
-    # for refinement passes — the refinement trigger carries everything needed.
+    # During refinement, project the ledger as evidence but drop the plan
+    # body itself: the plan-mode step's final execute_step row embeds the
+    # `## Plan:` document that produced the draft, and re-injecting it
+    # anchors the LLM on the stale plan and suppresses the requested
+    # changes. The refinement trigger below carries the prior plan already.
     if is_refinement:
+        ledger_msgs = _project_refinement_evidence(state, config)
         messages: list[Any] = [SystemMessage(content=system_text)]
+        messages.extend(ledger_msgs)
         messages.append(
             HumanMessage(content=_build_refinement_trigger(refinement_comments, prior_plan))
         )
-        ledger_msgs: list[Any] = []
     else:
         # Project execute_step ledger messages as evidence.
         wrapper = GraphPromptWrapper(config)
@@ -180,6 +187,36 @@ def _render_plan_synthesis_system_prompt(
             parts.append(block)
     parts.append(SystemTemplates.timestamp_xml_footer())
     return "\n\n".join(parts)
+
+
+def _project_refinement_evidence(state: Any, config: SootheConfig | None) -> list[Any]:
+    """Project execute_step ledger evidence for a refinement pass.
+
+    Best-effort: returns an empty list when the ledger is unavailable (tests,
+    degraded states). Plan-shaped rows (the draft's own `## Plan:` document)
+    are dropped so the evidence carries research context without re-anchoring
+    the model on the stale plan.
+    """
+    try:
+        wrapper = GraphPromptWrapper(config)
+        ledger_cfg = None
+        if config is not None:
+            ledger_cfg = config.agent.loop.plan_prompt_ledger
+        projection = wrapper.project_ledger(
+            kind="synthesis",
+            state=state,
+            ledger_cfg=ledger_cfg,
+        )
+    except Exception:  # noqa: BLE001 — evidence is best-effort, never block refinement
+        logger.debug("[PlanSynthesis] refinement ledger projection unavailable", exc_info=True)
+        return []
+    evidence: list[Any] = []
+    for msg in projection.messages:
+        text = extract_text_from_message_content(getattr(msg, "content", None))
+        if _PLAN_TITLE_LINE_RE.search(text):
+            continue
+        evidence.append(msg)
+    return evidence
 
 
 def _extract_text(response: Any) -> str:

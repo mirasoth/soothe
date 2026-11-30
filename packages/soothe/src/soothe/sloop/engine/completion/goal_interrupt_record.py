@@ -48,6 +48,34 @@ def _format_step_summary_lines(prior_progress: Any) -> list[str]:
     return lines
 
 
+def _format_todo_lines(todos: Any) -> list[str]:
+    """Render a `write_todos` payload as compact bullet lines."""
+    if not isinstance(todos, list):
+        return []
+    lines: list[str] = []
+    for item in todos[:_MAX_STEP_SUMMARY_ROWS]:
+        entry = item if isinstance(item, dict) else {}
+        content = str(entry.get("content", "") or "").strip()
+        if not content:
+            continue
+        status = str(entry.get("status", "?") or "?").strip()
+        content = content if len(content) <= 100 else content[:100] + "…"
+        lines.append(f"- [{status}] {content}")
+    return lines
+
+
+def _latest_todo_lines(state: LoopState) -> list[str]:
+    """Render the most recent non-empty per-step todo snapshot, if any."""
+    snapshots = getattr(state, "step_todo_snapshots", None)
+    if not isinstance(snapshots, dict):
+        return []
+    for todos in reversed(list(snapshots.values())):
+        lines = _format_todo_lines(todos)
+        if lines:
+            return lines
+    return []
+
+
 async def _collect_execute_evidence_excerpts(state: LoopState) -> list[str]:
     """Return up to N short AI-text excerpts from the goal's execute_step rows.
 
@@ -100,8 +128,9 @@ async def _build_interrupted_digest(
     prior_progress = getattr(state, "prior_progress", None)
     step_lines = _format_step_summary_lines(prior_progress) if prior_progress else []
     evidence = await _collect_execute_evidence_excerpts(state)
+    todo_lines = _latest_todo_lines(state)
 
-    if not step_lines and not evidence:
+    if not step_lines and not evidence and not todo_lines:
         return ""
 
     parts: list[str] = []
@@ -115,6 +144,9 @@ async def _build_interrupted_digest(
 
     if step_lines:
         parts.append("Most recent wave steps:\n" + "\n".join(step_lines))
+
+    if todo_lines:
+        parts.append("In-flight todo list at interruption:\n" + "\n".join(todo_lines))
 
     if evidence:
         parts.append("Evidence produced (oldest first):\n" + "\n\n".join(evidence))

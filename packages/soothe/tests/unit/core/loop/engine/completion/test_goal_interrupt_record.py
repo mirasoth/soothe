@@ -84,6 +84,50 @@ async def test_marker_skipped_when_no_execute_evidence() -> None:
 
 
 @pytest.mark.asyncio
+async def test_marker_written_with_todo_snapshot_only() -> None:
+    """A mid-first-wave cancel has no step rows/ledger AI rows, but a
+    `write_todos` snapshot counts as execute evidence (IG-SLP-016)."""
+    ce = ContextEngine()
+    goal = await ce.create_goal("implement the branch")
+    state = LoopState(goal="implement the branch", thread_id="t1", iteration=0)
+    state._loop_messages_cache = []  # type: ignore[attr-defined]
+    state.step_todo_snapshots = {
+        "KDZ-01": [
+            {"content": "Inspect config.py and agent entrypoint", "status": "completed"},
+            {"content": "Implement VeyaVideoBridge", "status": "in_progress"},
+            {"content": "", "status": "pending"},  # empty content → dropped
+        ]
+    }
+    ctx = _FakeCtx(loop_state=state, ce=ce, ce_goal_id=goal.id)
+
+    await append_goal_interrupted_ledger_pair(ctx, reason="user_cancelled")
+
+    ledger = await ce.get_ledger(phases=["goal_interrupted"])
+    assert len(ledger) == 2
+    ai_body = str(getattr(ledger[-1], "content", ""))
+    assert "In-flight todo list at interruption:" in ai_body
+    assert "[completed] Inspect config.py and agent entrypoint" in ai_body
+    assert "[in_progress] Implement VeyaVideoBridge" in ai_body
+    assert "[] " not in ai_body  # empty-content todo dropped
+
+
+@pytest.mark.asyncio
+async def test_todo_snapshot_without_items_still_skips_marker() -> None:
+    """Empty/invalid snapshots do not fabricate evidence."""
+    ce = ContextEngine()
+    goal = await ce.create_goal("nothing done")
+    state = LoopState(goal="nothing done", thread_id="t1", iteration=0)
+    state._loop_messages_cache = []  # type: ignore[attr-defined]
+    state.step_todo_snapshots = {"KDZ-01": [{"content": "", "status": "pending"}], "E-01": []}
+    ctx = _FakeCtx(loop_state=state, ce=ce, ce_goal_id=goal.id)
+
+    await append_goal_interrupted_ledger_pair(ctx, reason="user_cancelled")
+
+    ledger = await ce.get_ledger(phases=["goal_interrupted"])
+    assert ledger == []
+
+
+@pytest.mark.asyncio
 async def test_marker_uses_prior_progress_step_summaries() -> None:
     ce = ContextEngine()
     goal = await ce.create_goal("multi-step goal")

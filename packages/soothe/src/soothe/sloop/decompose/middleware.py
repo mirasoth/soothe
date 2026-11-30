@@ -48,6 +48,11 @@ _DECOMPOSE_TOOL = build_decompose_task_tool()
 _INJECTION_LOGGED_STEPS: set[str] = set()
 _INJECTION_LOG_CAP = 512
 
+# Per-(mode, step) dedup for the plan/ask strip DEBUG log. The strip itself
+# must run per hop (tool surfaces are rebuilt each call), but the log line is
+# identical every time — a no-op strip flooded the log (31 lines in one loop).
+_STRIP_LOGGED: set[tuple[str, str]] = set()
+
 # RFC-SLP-006 §2: finish-vs-split state lives on the runtime-bound
 # JevStepState holder, NOT bare ContextVars — LangGraph runs each node in
 # a copied context, so ContextVar writes inside one hop never reach the
@@ -63,6 +68,7 @@ _DEFAULT_CONTEXT_LIMIT = 200_000
 def reset_decompose_injection_log_state() -> None:
     """Clear per-step injection-log dedup state (test isolation)."""
     _INJECTION_LOGGED_STEPS.clear()
+    _STRIP_LOGGED.clear()
 
 
 def _decompose_cfg(conf: dict[str, Any]) -> Any | None:
@@ -179,6 +185,9 @@ async def _try_jev_finish_vs_split(conf: dict[str, Any]) -> str | None:
         return None
 
     # Already evaluated for this step (or this re-check round) — cached.
+    # A retry attempt's seed (see `bind_decompose_runtime`) lands here too:
+    # the fresh state carries the prior attempt's verdict pre-evaluated, so
+    # the identical trajectory does not re-run the classifier at t=0.
     if state.evaluated:
         return state.verdict
 
@@ -435,15 +444,22 @@ class DecomposeTaskMiddleware(AgentMiddleware):
 
         if mode in ("plan", "ask"):
             # Coded policy: strip decompose_task so the LLM can't call it.
+            # The strip re-runs per hop (tool surfaces are rebuilt per call)
+            # but the DEBUG log is deduped per (mode, step).
             before = len(tools)
             tools = _strip_decompose_tool(tools)
-            logger.debug(
-                "[decompose] stripped decompose_task for %s mode (step=%s tools=%d→%d)",
-                mode,
-                step_id,
-                before,
-                len(tools),
-            )
+            strip_key = (mode, step_id)
+            if strip_key not in _STRIP_LOGGED:
+                if len(_STRIP_LOGGED) >= _INJECTION_LOG_CAP:
+                    _STRIP_LOGGED.clear()
+                _STRIP_LOGGED.add(strip_key)
+                logger.debug(
+                    "[decompose] stripped decompose_task for %s mode (step=%s tools=%d→%d)",
+                    mode,
+                    step_id,
+                    before,
+                    len(tools),
+                )
         else:
             # Agent mode: check JEV finish-vs-split cache first.
             # "finish" strips decompose_task; anything else keeps it.

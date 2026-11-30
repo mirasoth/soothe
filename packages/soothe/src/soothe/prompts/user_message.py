@@ -134,6 +134,7 @@ class UserMessageBuilder:
             sections.append(("PRIOR STEPS", prior_steps.strip()))
 
         approved_body = (approved_plan_markdown or "").strip()
+        approved_path_text = (approved_plan_path or "").strip()
         if approved_body:
             from soothe.sloop.plans.grounding import approved_plan_section_body
 
@@ -146,6 +147,12 @@ class UserMessageBuilder:
                     ),
                 )
             )
+        elif approved_path_text:
+            # Body already grounded on the root step: sub-step envelopes carry
+            # a compact path reference so executors can recover plan details.
+            from soothe.sloop.plans.grounding import approved_plan_reference_body
+
+            sections.append(("APPROVED PLAN", approved_plan_reference_body(approved_path_text)))
 
         if (expected_output or "").strip():
             sections.append(("EXPECTED OUTPUT", expected_output.strip()))

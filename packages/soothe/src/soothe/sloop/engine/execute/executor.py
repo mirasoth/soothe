@@ -926,9 +926,12 @@ class Executor:
                 expected_output=step.expected_output,
                 task_complexity=task_complexity,
             )
-        from soothe.sloop.plans.grounding import peek_approved_plan_from_state
-
-        approved_md, approved_path = peek_approved_plan_from_state(loop_state)
+        # Read the state fields directly (no disk reload): after DISPATCH
+        # grounds the body onto the root description it clears the body and
+        # keeps the path, so sub-step envelopes carry a compact path-only
+        # reference instead of re-injecting the full plan.
+        approved_md = (getattr(loop_state, "approved_plan_markdown", None) or "").strip() or None
+        approved_path = (getattr(loop_state, "approved_plan_path", None) or "").strip() or None
         return UserMessageBuilder().build_execute_step_message(
             step_goal_text,
             step_id=step.id,
@@ -2692,6 +2695,9 @@ class Executor:
                 step_kind=step.kind,
                 verdict_sink=self.coverage_verdicts if step.kind == "eval" else None,
                 clarification_sink=self.coverage_clarifications if step.kind == "eval" else None,
+                verdict_seed=(
+                    loop_state.step_jev_verdicts.get(step.id) if loop_state is not None else None
+                ),
             )
             # Pass current_decision for middleware to inject agent loop output contract
             # when available on `loop_state`; parallel branches
@@ -2827,6 +2833,7 @@ class Executor:
                     pass_stream_outcomes: list[dict[str, Any]] = []
                     pass_has_tool_error = False
                     pass_execution_metrics: dict[str, int] = {}
+                    pass_latest_todos: list[dict[str, Any]] | None = None
 
                     # Token-budget auto-continuation: when the LLM hits
                     # max_tokens mid-turn, inject a 'continue' nudge and
@@ -2865,6 +2872,8 @@ class Executor:
                                 pass_stream_outcomes = list(chunk.outcomes)
                                 pass_has_tool_error = chunk.has_error
                                 pass_execution_metrics = dict(chunk.execution_metrics)
+                                if chunk.latest_todos is not None:
+                                    pass_latest_todos = list(chunk.latest_todos)
 
                         # Accumulate across continuation hops.
                         if continuation_count == 0:
@@ -3006,6 +3015,11 @@ class Executor:
                 subgraph_tool_call_count = pass_subgraph_tool_call_count
                 if pass_delegate_final:
                     delegate_final = pass_delegate_final
+
+                # Persist the step's latest todo plan so an interrupt digest
+                # can surface in-flight work even when no step has closed.
+                if pass_latest_todos and loop_state is not None:
+                    loop_state.step_todo_snapshots[step.id] = pass_latest_todos
 
                 if action_retries_done > 0:
                     # Retry pass replaces prior evidence with the latest attempt.
@@ -3549,8 +3563,18 @@ class Executor:
             )
         finally:
             if decompose_tokens is not None:
-                from soothe.sloop.decompose.runtime import reset_decompose_runtime
+                from soothe.sloop.decompose.runtime import (
+                    current_jev_state,
+                    reset_decompose_runtime,
+                )
 
+                # Persist the step's final finish-vs-split verdict so a retry
+                # attempt seeds its JEV state instead of re-running the t=0
+                # classifier on an identical tool trajectory.
+                if loop_state is not None:
+                    jev = current_jev_state()
+                    if jev is not None and jev.evaluated and jev.verdict:
+                        loop_state.step_jev_verdicts[step.id] = jev.verdict
                 reset_decompose_runtime(decompose_tokens)
 
     async def _stream_and_collect(
@@ -3605,6 +3629,7 @@ class Executor:
         search_calls_total = 0
         search_calls_shell_fallback = 0
         evidence_reads_total = 0
+        latest_todos: list[dict[str, Any]] | None = None
         messages: list[BaseMessage] = []  # Collect messages for token extraction
         delegate_task_final_parts: list[str] = []
         delegate_task_ids_seen: set[str] = set()
@@ -3660,6 +3685,7 @@ class Executor:
             nonlocal last_progress_at
             nonlocal last_tool_signature
             nonlocal identical_repeat_count
+            nonlocal latest_todos
 
             messages.append(msg)
             tool_call_count += 1
@@ -3757,6 +3783,9 @@ class Executor:
                 outcome.get("size_bytes", 0),
             )
             if tool_name == "write_todos":
+                todos_payload = logged_args.get("todos")
+                if isinstance(todos_payload, list) and todos_payload:
+                    latest_todos = todos_payload
                 logger.debug(
                     "[write_todos] step=%s id=%s todo list (%d items):\n  %s",
                     step_id or "?",
@@ -4092,6 +4121,7 @@ class Executor:
             has_error=has_tool_error,
             subgraph_tool_count=subgraph_tool_call_count,
             execution_metrics=execution_metrics,
+            latest_todos=latest_todos,
         )
 
     def _extract_error_message(self, exc: Exception, fallback: str) -> str:
@@ -4209,6 +4239,19 @@ class Executor:
         # LangChain dedicated context limit exception
         if isinstance(exc, ContextOverflowError):
             return "fatal"
+
+        # Deterministic SDK-side crash (e.g. openai httpx2 timeout shim
+        # raising `TypeError: isinstance() arg 2 must be a type...` while
+        # building the request). A Python type error inside the SDK stack
+        # reproduces identically on retry — burning step attempts cannot
+        # heal it, so classify as fatal and surface the crash to the planner.
+        probe: BaseException | None = exc
+        seen: set[int] = set()
+        while probe is not None and id(probe) not in seen:
+            seen.add(id(probe))
+            if isinstance(probe, TypeError):
+                return "fatal"
+            probe = probe.__cause__ or probe.__context__
 
         # Check status_code attribute (OpenAI/Anthropic APIStatusError)
         status_code = getattr(exc, "status_code", None)
