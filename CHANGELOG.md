@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.3.14] - 2026-11-30
+
 ### Fixed
 
 - Fix a clarification answer to an already-resolved (or raced) ask degrading to a goal with an empty original request — the bf99 re-ask incident: goal completion is now gated while a clarification is parked (sloop goal finalize, CE goal completion, and the turn's goal boundary all hold `awaiting_clarification` instead of completing underneath a pending ask), an answered request clears the goal park so the status stays live, and an orphaned answer arriving when the loop is not parked is converted daemon-side into a seeded continuation goal carrying the origin request plus the operator's answers (deterministic `fol_clar_*` id, duplicate submission dropped) instead of a bare answer-text goal. The fallback CE goal creation seeds its description from the loop's prior goal and logs loudly rather than creating an empty goal.
@@ -19,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Remove the five production-dead `SootheApp` binder delegates (`_convert_messages_to_data`, `_convert_event_to_message_data`, `_collect_cognition_card_replay`, `_convert_loop_events_to_data`, `_merge_history_sources`) — thin re-exports of `soothe_cli.display.card_binder` kept only so tests could call them via the app; tests now target the binder functions directly.
 - Remove the redundant `_seed_loop_token_baseline(loop_id, …)` token helper: its only production caller was the `_lc_loop_id`-threading wrapper `_seed_loop_token_from_checkpoint`, which now owns the logic.
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.3.13...v1.3.14
 
 ## [v1.3.13] - 2026-11-30
 
