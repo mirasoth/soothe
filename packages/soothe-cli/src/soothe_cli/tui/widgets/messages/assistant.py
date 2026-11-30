@@ -17,7 +17,7 @@ from soothe_cli.display.card import _card_dot_prefix_content, _card_prefix_width
 from soothe_cli.display.markdown_theme import ThemedMarkdownRenderer, resolve_markdown_theme_parts
 from soothe_cli.display.tool_display import display_width
 from soothe_cli.settings import get_glyphs
-from soothe_cli.tui.widgets.messages._helpers import _RUNNING_SPINNER_INTERVAL_SECONDS
+from soothe_cli.tui.anim_clock import AnimationClock, get_anim_clock
 
 if TYPE_CHECKING:
     from textual.app import ComposeResult
@@ -219,7 +219,8 @@ class AssistantMessage(Vertical):
         self._streaming_active: bool = False
         self._render_ansi = render_ansi
         self._dot_spinner_position: int = 0
-        self._dot_animation_timer: Timer | None = None
+        self._anim_subscribed: bool = False
+        self._anim_clock: AnimationClock | None = None
 
         # Batching buffer for streaming content
         self._pending_buffer: str = ""
@@ -307,17 +308,17 @@ class AssistantMessage(Vertical):
         )
 
     def _start_dot_animation(self) -> None:
-        if self._dot_animation_timer is not None or not getattr(self, "is_mounted", False):
+        if self._anim_subscribed or not getattr(self, "is_mounted", False):
             return
-        self._dot_animation_timer = self.set_interval(
-            _RUNNING_SPINNER_INTERVAL_SECONDS,
-            self._tick_dot_animation,
-        )
+        self._anim_clock = get_anim_clock(self.app)
+        self._anim_clock.subscribe(self, self._tick_dot_animation)
+        self._anim_subscribed = True
 
     def _stop_dot_animation(self) -> None:
-        if self._dot_animation_timer is not None:
-            self._dot_animation_timer.stop()
-            self._dot_animation_timer = None
+        if self._anim_subscribed:
+            self._anim_subscribed = False
+            if self._anim_clock is not None:
+                self._anim_clock.unsubscribe(self)
 
     def _tick_dot_animation(self) -> None:
         if not self._streaming_active:

@@ -371,32 +371,34 @@ def test_goal_tree_done_footer_includes_goal_level_orphan_tokens() -> None:
 
 
 def test_overlay_toggle_expands_and_collapses() -> None:
-    """Ctrl+t target toggles expanded state and refresh timer."""
+    """Ctrl+t target toggles expanded state and the refresh subscription."""
     tree = CognitionGoalTreeMessage(goal="Ship it", id="gt-toggle")
     adapter = MagicMock()
     adapter._goal_tree_message = tree
     app = MagicMock()
     app._ui_adapter = adapter
+    clock = MagicMock()
 
     overlay = PlanQuickViewOverlay()
     overlay.display = True
     overlay._content = MagicMock()
     overlay.refresh_content = MagicMock()
-    overlay.set_interval = MagicMock(return_value=MagicMock())
 
-    overlay.expand()
-    assert overlay.is_expanded
-    overlay.set_interval.assert_called_once()
-    overlay.refresh_content.assert_called_once()
-
-    timer = overlay.set_interval.return_value
-    overlay.collapse(forget_preference=True)
-    assert not overlay.is_expanded
-    assert overlay._preferred_visible is False
-    timer.stop.assert_called_once()
-
-    with patch.object(PlanQuickViewOverlay, "app", new_callable=PropertyMock) as mock_app:
+    with (
+        patch.object(PlanQuickViewOverlay, "app", new_callable=PropertyMock) as mock_app,
+        patch("soothe_cli.tui.widgets.plan_quick_view_overlay.get_anim_clock", return_value=clock),
+    ):
         mock_app.return_value = app
+        overlay.expand()
+        assert overlay.is_expanded
+        clock.subscribe.assert_called_once_with(overlay, overlay.refresh_content)
+        overlay.refresh_content.assert_called_once()
+
+        overlay.collapse(forget_preference=True)
+        assert not overlay.is_expanded
+        assert overlay._preferred_visible is False
+        clock.unsubscribe.assert_called_once_with(overlay)
+
         overlay.toggle()
         assert overlay.is_expanded
         assert overlay._preferred_visible is True
@@ -411,19 +413,22 @@ def test_overlay_toggle_without_plan_keeps_preference_collapsed() -> None:
     """Ctrl+t with no active plan stays collapsed but remembers preference."""
     app = MagicMock()
     app._ui_adapter = MagicMock(_goal_tree_message=None)
+    clock = MagicMock()
 
     overlay = PlanQuickViewOverlay(default_visible=False)
     overlay._content = MagicMock()
-    overlay.set_interval = MagicMock(return_value=MagicMock())
 
-    with patch.object(PlanQuickViewOverlay, "app", new_callable=PropertyMock) as mock_app:
+    with (
+        patch.object(PlanQuickViewOverlay, "app", new_callable=PropertyMock) as mock_app,
+        patch("soothe_cli.tui.widgets.plan_quick_view_overlay.get_anim_clock", return_value=clock),
+    ):
         mock_app.return_value = app
         overlay.toggle()
 
     assert overlay._preferred_visible is True
     assert overlay._user_pinned is True
     assert not overlay.is_expanded
-    overlay.set_interval.assert_called_once()
+    clock.subscribe.assert_called_once_with(overlay, overlay.refresh_content)
 
 
 def test_overlay_hides_when_no_active_plan() -> None:
@@ -436,7 +441,6 @@ def test_overlay_hides_when_no_active_plan() -> None:
     overlay._header = MagicMock()
     overlay.add_class("-expanded")
     overlay.display = True
-    overlay.set_interval = MagicMock(return_value=MagicMock())
 
     with patch.object(PlanQuickViewOverlay, "app", new_callable=PropertyMock) as mock_app:
         mock_app.return_value = app
@@ -465,7 +469,6 @@ def test_overlay_auto_expands_when_plan_appears() -> None:
     overlay = PlanQuickViewOverlay(default_visible=True)
     overlay._content = MagicMock()
     overlay._header = MagicMock()
-    overlay.set_interval = MagicMock(return_value=MagicMock())
 
     with patch.object(PlanQuickViewOverlay, "app", new_callable=PropertyMock) as mock_app:
         mock_app.return_value = app
@@ -478,19 +481,23 @@ def test_overlay_auto_expands_when_plan_appears() -> None:
 
 def test_overlay_collapsed_on_mount_until_plan() -> None:
     """Plan panel starts collapsed on launch; watches for an active plan."""
+    clock = MagicMock()
     overlay = PlanQuickViewOverlay(default_visible=True)
     overlay._content = MagicMock()
     overlay._header = MagicMock()
     overlay.query_one = MagicMock(return_value=MagicMock())
     overlay.refresh_content = MagicMock()
-    overlay.set_interval = MagicMock(return_value=MagicMock())
 
-    overlay.on_mount()
+    with (
+        patch.object(PlanQuickViewOverlay, "app", new_callable=PropertyMock),
+        patch("soothe_cli.tui.widgets.plan_quick_view_overlay.get_anim_clock", return_value=clock),
+    ):
+        overlay.on_mount()
 
     assert overlay.display is False
     assert not overlay.is_expanded
     overlay.refresh_content.assert_called_once()
-    overlay.set_interval.assert_called_once()
+    clock.subscribe.assert_called_once_with(overlay, overlay.refresh_content)
 
 
 def test_overlay_hidden_by_default_when_config_disabled() -> None:
@@ -500,27 +507,32 @@ def test_overlay_hidden_by_default_when_config_disabled() -> None:
     overlay._header = MagicMock()
     overlay.query_one = MagicMock(return_value=MagicMock())
     overlay.refresh_content = MagicMock()
-    overlay.set_interval = MagicMock(return_value=MagicMock())
 
     overlay.on_mount()
 
     assert not overlay.is_expanded
     overlay.refresh_content.assert_not_called()
-    overlay.set_interval.assert_not_called()
+    with patch("soothe_cli.tui.widgets.plan_quick_view_overlay.get_anim_clock") as mock_get_clock:
+        overlay.on_mount()
+        mock_get_clock.assert_not_called()
 
 
 def test_overlay_collapse_without_forget_keeps_preference() -> None:
     """Auto-hide when no plan keeps preferred visibility for the next plan."""
+    clock = MagicMock()
     overlay = PlanQuickViewOverlay(default_visible=True)
     overlay.add_class("-expanded")
     overlay.display = True
-    overlay.set_interval = MagicMock(return_value=MagicMock())
 
-    overlay.collapse()
+    with (
+        patch.object(PlanQuickViewOverlay, "app", new_callable=PropertyMock),
+        patch("soothe_cli.tui.widgets.plan_quick_view_overlay.get_anim_clock", return_value=clock),
+    ):
+        overlay.collapse()
 
     assert not overlay.is_expanded
     assert overlay._preferred_visible is True
-    overlay.set_interval.assert_called_once()
+    clock.subscribe.assert_called_once_with(overlay, overlay.refresh_content)
 
 
 def test_plan_panel_css_is_in_flow_not_layered() -> None:
@@ -601,7 +613,6 @@ def test_overlay_auto_shows_while_goal_executing() -> None:
     overlay = PlanQuickViewOverlay(default_visible=True)
     overlay._content = MagicMock()
     overlay._header = MagicMock()
-    overlay.set_interval = MagicMock(return_value=MagicMock())
 
     with patch.object(PlanQuickViewOverlay, "app", new_callable=PropertyMock) as mock_app:
         mock_app.return_value = app
@@ -624,7 +635,6 @@ def test_overlay_auto_hides_when_goal_completes() -> None:
     overlay = PlanQuickViewOverlay(default_visible=True)
     overlay._content = MagicMock()
     overlay._header = MagicMock()
-    overlay.set_interval = MagicMock(return_value=MagicMock())
     overlay.add_class("-expanded")
     overlay.display = True
     assert overlay.is_expanded
@@ -653,7 +663,6 @@ def test_overlay_auto_hides_when_goal_interrupted() -> None:
     overlay = PlanQuickViewOverlay(default_visible=True)
     overlay._content = MagicMock()
     overlay._header = MagicMock()
-    overlay.set_interval = MagicMock(return_value=MagicMock())
     overlay.add_class("-expanded")
     overlay.display = True
 
@@ -678,7 +687,6 @@ def test_overlay_user_pin_keeps_completed_plan_visible() -> None:
     overlay = PlanQuickViewOverlay(default_visible=True)
     overlay._content = MagicMock()
     overlay._header = MagicMock()
-    overlay.set_interval = MagicMock(return_value=MagicMock())
     # Simulate the user opening the panel via Ctrl+t on a finished plan.
     overlay._user_pinned = True
     overlay._preferred_visible = True
@@ -708,7 +716,6 @@ def test_overlay_new_executing_goal_clears_stale_user_pin() -> None:
     overlay = PlanQuickViewOverlay(default_visible=True)
     overlay._content = MagicMock()
     overlay._header = MagicMock()
-    overlay.set_interval = MagicMock(return_value=MagicMock())
     # Stale pin from a prior completed plan.
     overlay._user_pinned = True
     overlay._preferred_visible = True
@@ -734,7 +741,6 @@ def test_overlay_disabled_config_does_not_auto_show() -> None:
     overlay = PlanQuickViewOverlay(default_visible=False)
     overlay._content = MagicMock()
     overlay._header = MagicMock()
-    overlay.set_interval = MagicMock(return_value=MagicMock())
 
     with patch.object(PlanQuickViewOverlay, "app", new_callable=PropertyMock) as mock_app:
         mock_app.return_value = app

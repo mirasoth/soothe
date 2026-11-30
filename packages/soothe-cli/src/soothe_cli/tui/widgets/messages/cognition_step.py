@@ -33,11 +33,11 @@ from soothe_cli.display.text_preview import preview_line
 from soothe_cli.display.tool_display import compact_arg_text, display_width
 from soothe_cli.runtime.presentation.duration_format import format_duration_ms
 from soothe_cli.settings import get_glyphs
+from soothe_cli.tui.anim_clock import AnimationClock, get_anim_clock
 from soothe_cli.tui.widgets.clipboard import (
     screen_has_text_selection,
 )
 from soothe_cli.tui.widgets.messages._helpers import (
-    _RUNNING_SPINNER_INTERVAL_SECONDS,
     _is_widget_animation_visible,
     _strip_success_exit_line,
     request_deferred_tools_refresh,
@@ -68,7 +68,6 @@ from soothe_cli.tui.widgets.messages.cognition_step_activity import (
 
 if TYPE_CHECKING:
     from textual.app import ComposeResult
-    from textual.timer import Timer
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +142,8 @@ class CognitionStepMessage(Vertical):
         self._status = "pending"  # pending | running | success | error
         self._spinner_position = 0
         self._start_time: float | None = None
-        self._animation_timer: Timer | None = None
+        self._anim_subscribed: bool = False
+        self._anim_clock: AnimationClock | None = None
         self._last_rows_animation_refresh: float = 0.0
         # Throttling for refresh methods
         self._last_header_refresh: float | None = None
@@ -1444,11 +1444,10 @@ class CognitionStepMessage(Vertical):
             self._start_time = time()
         if self._status_widget is not None:
             self._status_widget.display = False
-        if self._animation_timer is None and getattr(self, "is_mounted", False):
-            self._animation_timer = self.set_interval(
-                _RUNNING_SPINNER_INTERVAL_SECONDS,
-                self._update_running_animation,
-            )
+        if not self._anim_subscribed and getattr(self, "is_mounted", False):
+            self._anim_clock = get_anim_clock(self.app)
+            self._anim_clock.subscribe(self, self._update_running_animation)
+            self._anim_subscribed = True
 
     def _ensure_running_ui(self) -> None:
         """Refresh title meta / activity and start the spinner timer if needed."""
@@ -1468,9 +1467,10 @@ class CognitionStepMessage(Vertical):
         self._ensure_running_ui()
 
     def _stop_animation(self) -> None:
-        if self._animation_timer is not None:
-            self._animation_timer.stop()
-            self._animation_timer = None
+        if self._anim_subscribed:
+            self._anim_subscribed = False
+            if self._anim_clock is not None:
+                self._anim_clock.unsubscribe(self)
 
     def _update_running_animation(self) -> None:
         """Animation timer callback: advance spinner and repaint the card surface."""

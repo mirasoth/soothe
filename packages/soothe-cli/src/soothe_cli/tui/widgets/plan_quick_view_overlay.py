@@ -19,12 +19,11 @@ from soothe_cli.display.preview_limits import PLAN_QUICK_VIEW_STEP_LINE_MAX_CHAR
 from soothe_cli.display.tool_display import display_width, truncate_to_width
 from soothe_cli.runtime.presentation.id_format import compact_id_suffix
 from soothe_cli.settings import get_glyphs
-from soothe_cli.tui.widgets.messages._helpers import _RUNNING_SPINNER_INTERVAL_SECONDS
+from soothe_cli.tui.anim_clock import AnimationClock, get_anim_clock
 from soothe_cli.tui.widgets.messages.cognition_goal_tree import collect_running_step_stats
 
 if TYPE_CHECKING:
     from textual.app import ComposeResult
-    from textual.timer import Timer
 
     from soothe_cli.tui.widgets.messages.cognition_goal_tree import CognitionGoalTreeMessage
 
@@ -184,7 +183,8 @@ class PlanQuickViewOverlay(Vertical):
         # auto-hide-on-completion so a user can view a finished plan; cleared
         # when the user closes it or a new executing goal appears.
         self._user_pinned: bool = False
-        self._refresh_timer: Timer | None = None
+        self._refresh_subscribed: bool = False
+        self._anim_clock: AnimationClock | None = None
         self._header: Static | None = None
         self._content: Static | None = None
 
@@ -252,15 +252,15 @@ class PlanQuickViewOverlay(Vertical):
 
     def _start_refresh_timer(self) -> None:
         self._stop_refresh_timer()
-        self._refresh_timer = self.set_interval(
-            _RUNNING_SPINNER_INTERVAL_SECONDS,
-            self.refresh_content,
-        )
+        self._anim_clock = get_anim_clock(self.app)
+        self._anim_clock.subscribe(self, self.refresh_content)
+        self._refresh_subscribed = True
 
     def _stop_refresh_timer(self) -> None:
-        if self._refresh_timer is not None:
-            self._refresh_timer.stop()
-            self._refresh_timer = None
+        if self._refresh_subscribed:
+            self._refresh_subscribed = False
+            if self._anim_clock is not None:
+                self._anim_clock.unsubscribe(self)
 
     def refresh_content(self) -> None:
         """Sync visibility from the live goal tree and repaint when expanded.

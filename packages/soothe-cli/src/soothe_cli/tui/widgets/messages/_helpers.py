@@ -13,9 +13,6 @@ from soothe_cli.display import theme
 
 logger = logging.getLogger(__name__)
 
-_RUNNING_SPINNER_INTERVAL_SECONDS = 0.2
-"""Spinner/status animation cadence for running cards."""
-
 # Deferred tool-list refresh (turn-level coalescing + global repaint budget).
 _DEFERRED_TOOL_REFRESH_WIDGETS: weakref.WeakSet[Any] = weakref.WeakSet()
 _global_tools_list_refresh_at: float = 0.0
