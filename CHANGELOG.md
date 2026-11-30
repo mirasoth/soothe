@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- TUI thinking-row slime duet: a pink slime girl joins the hopping green slime — the pair wanders their own halves of the blank space, walks to the row's center to meet around a floating heart (encounters trigger on phase-label step boundaries and every ~8s of wandering), celebrates with a synchronized stretch hop, and both doze off side by side on the tip row where the hero stopped, waking there when the next loop starts. The tip row now repaints when it becomes visible and long decorative tips truncate with an ellipsis so the sleeping pair always has room (transient notices keep their full text and the pair waits off-row). This also fixes the sleeping pair never appearing after loop end: the handoff rendered while the tip row was hidden, where `content_size.width` is 0, and nothing re-rendered when the row came back.
+
+### Changed
+
+- TUI widget animations (thinking-row spinner and slimes, cognition step cards, assistant streaming dot, plan quick-view panel) now share a single app-level animation clock instead of one `set_interval` timer each — an idle TUI no longer wakes the UI thread once per animated widget every tick — and the thinking-row line render is memoized against a signature so no-op ticks skip the repaint entirely.
+
 ### Fixed
 
 - Fix parallel execute waves piling every step's thinking section onto the last-started step's card: each wave step is a direct top-level CoreAgent stream whose LLM chunks all carry the root namespace `()`, and the TUI's root-namespace binding points at whichever step started last, so reasoning and step-text routing had no per-step attribution (tool events escaped via their unified `{step_id}:s:` call ids). The executor now stamps the owning step id onto `messages` chunk metadata (`STEP_ID_METADATA_KEY` in `soothe.ux.execute_namespace`, mirrored in the client twin), and TUI reasoning, scoped step-text, and execute-step prose routing resolve through the stamp first; stamped resolutions never bind the shared root namespace key, so unstamped chunks keep their existing fallback behavior.

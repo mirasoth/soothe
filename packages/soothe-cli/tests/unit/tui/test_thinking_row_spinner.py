@@ -176,10 +176,10 @@ async def test_loading_widget_activate_status_restarts_stopped_timer() -> None:
         widget = LoadingWidget("Waiting", show_interrupt_hint=False)
         await container.mount(widget)
         await pilot.pause()
-        assert widget._animation_timer is not None
+        assert widget._anim_subscribed
         widget._stop_timer()
         widget.activate_status("Connecting", show_interrupt_hint=False)
-        assert widget._animation_timer is not None
+        assert widget._anim_subscribed
         await pilot.pause(1.1)
         assert int(widget._elapsed_seconds()) >= 1
 

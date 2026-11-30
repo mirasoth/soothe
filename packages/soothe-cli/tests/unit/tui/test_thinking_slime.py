@@ -6,22 +6,41 @@ import pytest
 
 from soothe_cli.tui.widgets.loading import LoadingWidget, TipRow
 from soothe_cli.tui.widgets.slime import (
+    _AUTO_ENCOUNTER_TICKS,
     _BRAILLE_BASE,
     _DOT_BITS,
+    _HEART,
+    _SLIME_GIRL_JUMP,
+    _SLIME_GIRL_LAND,
+    _SLIME_GIRL_SLEEP,
     _SLIME_JUMP,
     _SLIME_LAND,
     _SLIME_SLEEP,
+    GIRL_RUN_FRAMES,
+    GIRL_SLEEP_SPRITE,
+    HEART_SPRITE,
+    HEART_SPRITE_WIDTH,
     RUN_FRAMES,
     SLEEP_SPRITE,
     SLIME_SPRITE_WIDTH,
+    DuetPhase,
+    SlimeDuet,
     SlimeRunner,
     SlimeState,
     _braille_sprite,
-    run_slime_segment,
-    sleeping_slime_segment,
+    run_duet_segment,
+    sleeping_duet_segment,
 )
 
-_GRIDS = (_SLIME_JUMP, _SLIME_LAND, _SLIME_SLEEP)
+_GRIDS = (
+    _SLIME_JUMP,
+    _SLIME_LAND,
+    _SLIME_SLEEP,
+    _SLIME_GIRL_JUMP,
+    _SLIME_GIRL_LAND,
+    _SLIME_GIRL_SLEEP,
+    _HEART,
+)
 
 
 def _plain(renderable: object) -> str:
@@ -72,6 +91,15 @@ def test_sprite_widths() -> None:
     assert SLIME_SPRITE_WIDTH == 4
     assert len(RUN_FRAMES) == 2
     assert len(SLEEP_SPRITE) == 7
+    assert len(GIRL_RUN_FRAMES) == 2
+    assert len(GIRL_SLEEP_SPRITE) == 7
+    assert HEART_SPRITE_WIDTH == 3
+
+
+def test_girl_sprites_differ_from_hero_on_distinct_poses() -> None:
+    """Bow pixels distinguish the girl's stretch and sleep poses from the hero's."""
+    assert GIRL_RUN_FRAMES[0] != RUN_FRAMES[0]
+    assert GIRL_SLEEP_SPRITE != SLEEP_SPRITE
 
 
 # ---------------------------------------------------------------------------
@@ -137,49 +165,175 @@ def test_runner_restores_position_from_sleep_snapshot() -> None:
     assert runner.facing == 1
 
 
+def test_runner_step_toward_walks_and_reports_arrival() -> None:
+    """`step_toward` walks one cell per tick and reports when the target is reached."""
+    runner = SlimeRunner(SlimeState(x=10))
+    assert runner.step_toward(12, min_x=5, max_x=20) is False
+    assert runner.x == 11
+    assert runner.step_toward(12, min_x=5, max_x=20) is True
+    assert runner.x == 12
+    # Already at the target: stays put but still reports arrival.
+    assert runner.step_toward(12, min_x=5, max_x=20) is True
+
+
 # ---------------------------------------------------------------------------
-# Segment builders
+# SlimeDuet encounter story
 # ---------------------------------------------------------------------------
 
 
-def test_run_segment_pads_sprite_after_prefix() -> None:
-    """The segment is padding spaces followed by the sprite."""
-    runner = SlimeRunner()
-    segment = run_slime_segment(runner, prefix_cells=30, width=80, advance=True)
-    assert segment is not None
-    assert segment == " " * 2 + runner.sprite()
-    assert len(segment) == 2 + SLIME_SPRITE_WIDTH
+def test_duet_wanders_in_two_halves_without_heart() -> None:
+    """During WANDER the hero roams left of the meet anchor, the girl right of it."""
+    duet = SlimeDuet()
+    prefix_cells, width = 30, 80
+    min_x = prefix_cells + 2
+    max_x = width - SLIME_SPRITE_WIDTH
+    duet_span = 2 * SLIME_SPRITE_WIDTH + HEART_SPRITE_WIDTH
+    meet_x = min_x + ((max_x - min_x + 1) - duet_span) // 2
+    girl_min_x = meet_x + SLIME_SPRITE_WIDTH + HEART_SPRITE_WIDTH
+    frame = run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+    assert frame is not None
+    assert frame.slime_segment is not None
+    assert frame.slime_segment.endswith(RUN_FRAMES[0])
+    assert frame.girl_segment is not None
+    assert frame.girl_segment.endswith(GIRL_RUN_FRAMES[0])
+    assert frame.heart_segment is None
+    assert duet.phase is DuetPhase.WANDER
+    for _ in range(10):
+        run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+        assert duet.hero_x <= meet_x
+        assert duet.girl_x is not None and duet.girl_x >= girl_min_x
 
 
-def test_run_segment_hidden_when_prefix_reaches_right_edge() -> None:
-    """A long hint leaves no room and the segment is skipped."""
-    width = 50
-    runner = SlimeRunner()
-    segment = run_slime_segment(
-        runner, prefix_cells=width - SLIME_SPRITE_WIDTH, width=width, advance=True
-    )
-    assert segment is None
+def test_duet_degrades_to_hero_only_on_narrow_rows() -> None:
+    """A row too small for hero + heart + girl hides the girl but keeps the hero."""
+    duet = SlimeDuet()
+    frame = run_duet_segment(duet, prefix_cells=30, width=40, advance=True)
+    assert frame is not None
+    assert frame.slime_segment is not None
+    assert frame.girl_segment is None
+    assert frame.heart_segment is None
+    assert duet.girl_x is None
 
 
-def test_sleep_segment_rests_at_saved_column() -> None:
-    """The sleeping slime stays at the captured column."""
-    segment = sleeping_slime_segment(SlimeState(x=40), prefix_cells=10, width=80)
-    assert segment is not None
-    assert segment == " " * 30 + SLEEP_SPRITE
+def test_duet_hidden_when_row_too_narrow_for_hero() -> None:
+    """No room at all means no segments."""
+    duet = SlimeDuet()
+    assert run_duet_segment(duet, prefix_cells=40, width=40, advance=True) is None
+
+
+def test_duet_encounter_walks_meets_celebrates_and_cooldowns() -> None:
+    """request_encounter drives APPROACH → MEET → CELEBRATE → WANDER with a cooldown."""
+    duet = SlimeDuet()
+    prefix_cells, width = 30, 80
+    min_x = prefix_cells + 2
+    max_x = width - SLIME_SPRITE_WIDTH
+    duet_span = 2 * SLIME_SPRITE_WIDTH + HEART_SPRITE_WIDTH
+    meet_x = min_x + ((max_x - min_x + 1) - duet_span) // 2
+    girl_min_x = meet_x + SLIME_SPRITE_WIDTH + HEART_SPRITE_WIDTH
+    # Place both slimes first.
+    run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+    assert duet.request_encounter() is True
+
+    # APPROACH: both walk to the meet anchors, hop frames toggling.
+    for _ in range(40):
+        run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+        if duet.phase is not DuetPhase.APPROACH:
+            break
+    assert duet.phase is DuetPhase.MEET
+    assert duet.hero_x == meet_x
+    assert duet.girl_x == girl_min_x
+
+    # MEET: heart floats between them, both squash.
+    frame = run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+    assert frame is not None
+    assert frame.heart_segment == HEART_SPRITE
+    assert frame.slime_segment.endswith(RUN_FRAMES[1])
+    assert frame.girl_segment.endswith(GIRL_RUN_FRAMES[1])
+
+    # CELEBRATE: synchronized stretch hop, heart still up.
+    run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+    assert duet.phase is DuetPhase.CELEBRATE
+    frame = run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+    assert frame is not None
+    assert frame.heart_segment == HEART_SPRITE
+    assert frame.slime_segment.endswith(RUN_FRAMES[0])
+
+    # Back to WANDER; heart gone; an immediate encounter request is cooled down.
+    run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+    assert duet.phase is DuetPhase.WANDER
+    frame = run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+    assert frame is not None
+    assert frame.heart_segment is None
+    assert duet.request_encounter() is False
+
+
+def test_duet_request_encounter_ignored_before_placement() -> None:
+    """No encounter until both slimes have appeared on the row."""
+    duet = SlimeDuet()
+    assert duet.request_encounter() is False
+
+
+def test_duet_auto_encounters_after_long_wander() -> None:
+    """Wandering long enough starts an approach without an explicit request."""
+    duet = SlimeDuet()
+    for _ in range(_AUTO_ENCOUNTER_TICKS + 1):
+        run_duet_segment(duet, prefix_cells=30, width=80, advance=True)
+        if duet.phase is not DuetPhase.WANDER:
+            break
+    assert duet.phase is DuetPhase.APPROACH
+
+
+def test_duet_serial_advances_per_tick() -> None:
+    """The serial counter increments on every advance so renders can be memoized."""
+    duet = SlimeDuet()
+    run_duet_segment(duet, prefix_cells=30, width=80, advance=True)
+    first = duet.serial
+    run_duet_segment(duet, prefix_cells=30, width=80, advance=True)
+    assert duet.serial == first + 1
+
+
+def test_duet_hero_sprite_seated_pose() -> None:
+    """`seated` renders the squashed pose regardless of the phase."""
+    duet = SlimeDuet()
+    run_duet_segment(duet, prefix_cells=30, width=80, advance=True)
+    assert duet.hero_sprite(seated=True) == RUN_FRAMES[1]
+    assert duet.girl_sprite(seated=True) == GIRL_RUN_FRAMES[1]
+
+
+# ---------------------------------------------------------------------------
+# Sleeping-pair segment builders
+# ---------------------------------------------------------------------------
+
+
+def test_sleep_segment_rests_at_saved_column_with_girl_beside() -> None:
+    """The hero stays at the captured column; the girl curls up right of it."""
+    frame = sleeping_duet_segment(SlimeState(x=40), prefix_cells=10, width=80)
+    assert frame is not None
+    assert frame.slime_segment == " " * 30 + SLEEP_SPRITE
+    assert frame.girl_segment == " " + GIRL_SLEEP_SPRITE
+    assert frame.heart_segment is None
 
 
 def test_sleep_segment_shifts_right_when_tip_grows_over_it() -> None:
-    """A longer tip nudges the sleeping slime right instead of overlapping it."""
-    segment = sleeping_slime_segment(SlimeState(x=5), prefix_cells=20, width=80)
-    assert segment is not None
+    """A longer tip nudges the sleeping pair right instead of overlapping it."""
+    frame = sleeping_duet_segment(SlimeState(x=5), prefix_cells=20, width=80)
+    assert frame is not None
     # Starts at min_x = prefix + 1, i.e. one gap column after the tip text.
-    assert segment == " " + SLEEP_SPRITE
+    assert frame.slime_segment == " " + SLEEP_SPRITE
 
 
-def test_sleep_segment_hidden_when_row_too_narrow() -> None:
-    """Tip plus slime must fit or the slime is skipped."""
-    segment = sleeping_slime_segment(SlimeState(x=2), prefix_cells=31, width=38)
-    assert segment is None
+def test_sleep_segment_girl_hidden_when_only_hero_fits() -> None:
+    """A row that fits the hero but not the pair hides the girl."""
+    # pair width = 7 + 1 + 7 = 15 → prefix 26, width 38 leaves hero at 27..33, pair needs 27..41.
+    frame = sleeping_duet_segment(SlimeState(x=27), prefix_cells=26, width=38)
+    assert frame is not None
+    assert frame.slime_segment is not None
+    assert frame.girl_segment is None
+
+
+def test_sleep_segment_fully_hidden_when_row_tiny() -> None:
+    """Not even the hero fits."""
+    assert sleeping_duet_segment(SlimeState(x=2), prefix_cells=34, width=38) is None
 
 
 # ---------------------------------------------------------------------------
@@ -188,8 +342,8 @@ def test_sleep_segment_hidden_when_row_too_narrow() -> None:
 
 
 @pytest.mark.asyncio
-async def test_loading_widget_renders_hopping_slime_after_hint() -> None:
-    """The slime hops to the right of the status hint on the thinking row."""
+async def test_loading_widget_renders_duet_after_hint() -> None:
+    """Both slimes hop to the right of the status hint on the thinking row."""
     from textual.app import App, ComposeResult
     from textual.containers import Container
 
@@ -207,16 +361,39 @@ async def test_loading_widget_renders_hopping_slime_after_hint() -> None:
         content = widget._build_content().plain
         slime_index = next((content.find(f) for f in RUN_FRAMES if content.find(f) != -1), -1)
         assert slime_index != -1, content
+        girl_index = next((content.find(f) for f in GIRL_RUN_FRAMES if content.find(f) != -1), -1)
+        assert girl_index != -1, content
         # Right of " <spinner> Thinking... · <elapsed>s" — never over the hint.
         assert slime_index > len(" Thinking... ")
+        assert girl_index > slime_index
 
-        dormant = widget.dormant_slime_state()
+        dormant = widget.dormant_duet_state()
         assert dormant is not None
 
 
 @pytest.mark.asyncio
-async def test_tip_row_parks_sleeping_slime_and_hands_it_back() -> None:
-    """The tip row shows the sleeping slime, and take_slime_state clears it."""
+async def test_loading_widget_activate_status_starts_encounter() -> None:
+    """A phase-label change (step boundary) makes the girl start an approach."""
+    from textual.app import App, ComposeResult
+    from textual.containers import Container
+
+    class _Harness(App[None]):
+        def compose(self) -> ComposeResult:
+            yield Container(id="thinking-status")
+
+    app = _Harness()
+    async with app.run_test(size=(100, 10)) as pilot:
+        container = app.query_one("#thinking-status", Container)
+        widget = LoadingWidget("Thinking")
+        await container.mount(widget)
+        await pilot.pause(0.3)
+        widget.activate_status("Reading files", show_interrupt_hint=False)
+        assert widget._duet.phase is DuetPhase.APPROACH
+
+
+@pytest.mark.asyncio
+async def test_tip_row_parks_sleeping_pair_and_hands_it_back() -> None:
+    """The tip row shows the sleeping pair, and take_slime_state clears it."""
     from textual.app import App, ComposeResult
     from textual.containers import Container
 
@@ -233,11 +410,108 @@ async def test_tip_row_parks_sleeping_slime_and_hands_it_back() -> None:
         await pilot.pause()
 
         state = SlimeState(x=60)
-        tip_row.display_sleeping_slime(state)
+        tip_row.display_sleeping_duet(state)
         await pilot.pause()
-        assert SLEEP_SPRITE in _plain(tip_row.render())
+        rendered = _plain(tip_row.render())
+        assert SLEEP_SPRITE in rendered
+        assert GIRL_SLEEP_SPRITE in rendered
 
         handed_back = tip_row.take_slime_state()
         assert handed_back == state
         await pilot.pause()
-        assert SLEEP_SPRITE not in _plain(tip_row.render())
+        rendered = _plain(tip_row.render())
+        assert SLEEP_SPRITE not in rendered
+
+
+@pytest.mark.asyncio
+async def test_sleeping_pair_survives_hidden_handoff() -> None:
+    """Handoff while the tip row is hidden must show the pair once re-shown.
+
+    Loop end parks the duet while the spinner owns the row (tip row
+    `display=False`, `content_size.width == 0`); the show-time repaint must
+    lay the pair out against the real width.
+    """
+    from textual.app import App, ComposeResult
+    from textual.containers import Container
+
+    class _Harness(App[None]):
+        def compose(self) -> ComposeResult:
+            yield Container(id="thinking-status")
+
+    app = _Harness()
+    async with app.run_test(size=(80, 10)) as pilot:
+        container = app.query_one("#thinking-status", Container)
+        tip_row = TipRow()
+        await container.mount(tip_row)
+        tip_row.set_tip("rotate tips freely")
+        await pilot.pause()
+
+        # Loop active: the caller hides the tip row before the spinner mounts.
+        tip_row.display = False
+        await pilot.pause()
+        tip_row.display_sleeping_duet(SlimeState(x=30))
+        await pilot.pause()
+        # Hidden render has no reliable width — the pair is only guaranteed
+        # after the row becomes visible again.
+        tip_row.display = True
+        await pilot.pause()
+        rendered = _plain(tip_row.render())
+        assert SLEEP_SPRITE in rendered, rendered
+        assert GIRL_SLEEP_SPRITE in rendered, rendered
+
+
+@pytest.mark.asyncio
+async def test_long_tip_truncates_to_make_room_for_sleeping_pair() -> None:
+    """Decorative tips yield room for the pair; the stored tip stays intact."""
+    from textual.app import App, ComposeResult
+    from textual.containers import Container
+
+    class _Harness(App[None]):
+        def compose(self) -> ComposeResult:
+            yield Container(id="thinking-status")
+
+    app = _Harness()
+    async with app.run_test(size=(80, 10)) as pilot:
+        container = app.query_one("#thinking-status", Container)
+        tip_row = TipRow()
+        await container.mount(tip_row)
+        long_tip = "Press ctrl+x to compose prompts in your external editor instead"
+        tip_row.set_tip(long_tip)
+        await pilot.pause()
+        tip_row.display = False
+        await pilot.pause()
+        tip_row.display_sleeping_duet(SlimeState(x=30))
+        tip_row.display = True
+        await pilot.pause()
+
+        rendered = _plain(tip_row.render())
+        assert SLEEP_SPRITE in rendered, rendered
+        assert GIRL_SLEEP_SPRITE in rendered, rendered
+        # Only the render is trimmed; the stored tip rotates back untouched.
+        assert tip_row._tip_text == long_tip
+
+
+@pytest.mark.asyncio
+async def test_notification_keeps_full_text_without_pair() -> None:
+    """Notices never truncate — the pair waits off-row when there is no room."""
+    from textual.app import App, ComposeResult
+    from textual.containers import Container
+
+    class _Harness(App[None]):
+        def compose(self) -> ComposeResult:
+            yield Container(id="thinking-status")
+
+    app = _Harness()
+    async with app.run_test(size=(60, 10)) as pilot:
+        container = app.query_one("#thinking-status", Container)
+        tip_row = TipRow()
+        await container.mount(tip_row)
+        notice = "Daemon connection lost; retrying with backoff — check the logs"
+        tip_row.set_notification(notice)
+        await pilot.pause()
+        tip_row.display_sleeping_duet(SlimeState(x=30))
+        await pilot.pause()
+
+        rendered = _plain(tip_row.render())
+        assert notice in rendered, rendered
+        assert SLEEP_SPRITE not in rendered

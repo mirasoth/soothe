@@ -396,15 +396,15 @@ class _UIMixin:
             status = mode_aware_spinner_label(status, getattr(adapter, "interaction_mode", None))
 
         if status is None:
-            # Hide — park the slime asleep on the tip row where it stopped.
+            # Hide — park the slime duet asleep on the tip row where it stopped.
             slime_state = None
             if self._loading_widget:
-                slime_state = self._loading_widget.dormant_slime_state()
+                slime_state = self._loading_widget.dormant_duet_state()
                 await self._loading_widget.remove()
                 self._loading_widget = None
             self._connect_spinner_start_mono = None
             if self._tip_row is not None:
-                self._tip_row.display_sleeping_slime(slime_state)
+                self._tip_row.display_sleeping_duet(slime_state)
             self._show_tip_row()
             return
 

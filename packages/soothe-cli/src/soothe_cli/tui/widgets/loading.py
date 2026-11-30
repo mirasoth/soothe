@@ -13,17 +13,19 @@ from soothe_cli.display import theme
 from soothe_cli.runtime.presentation.duration_format import format_running_elapsed
 from soothe_cli.runtime.state.session_stats import format_token_count
 from soothe_cli.settings import get_glyphs
+from soothe_cli.tui.anim_clock import AnimationClock, get_anim_clock
 from soothe_cli.tui.widgets.slime import (
-    SlimeRunner,
+    GIRL_SLEEP_SPRITE,
+    SLEEP_SPRITE,
+    SlimeDuet,
     SlimeState,
-    run_slime_segment,
-    sleeping_slime_segment,
+    run_duet_segment,
+    sleeping_duet_segment,
 )
 
 if TYPE_CHECKING:
     from textual import events
     from textual.await_remove import AwaitRemove
-    from textual.timer import Timer
 
 
 class Spinner:
@@ -56,6 +58,11 @@ class Spinner:
         The current spinner character.
         """
         return self.frames[self._position]
+
+    @property
+    def position(self) -> int:
+        """Index of the current frame in the animation sequence."""
+        return self._position
 
 
 class LoadingWidget(Static):
@@ -106,14 +113,16 @@ class LoadingWidget(Static):
         self._on_tick = on_tick
         self._resume_status: str | None = None
         self._resume_hint_extra: str | None = None
-        self._animation_timer: Timer | None = None
+        self._anim_subscribed: bool = False
+        self._clock: AnimationClock | None = None
         self._paused = False
         self._paused_total_elapsed: int = 0
         self._last_rendered_elapsed: int = -1
         self._token_count: int = 0
         self._token_approximate: bool = False
         self._has_laid_out_line: bool = False
-        self._slime = SlimeRunner(slime_state)
+        self._last_render_key: tuple[Any, ...] | None = None
+        self._duet = SlimeDuet(slime_state)
 
     @staticmethod
     def _format_token_segment(count: int, *, approximate: bool = False) -> str:
@@ -144,6 +153,34 @@ class LoadingWidget(Static):
             return 0.0
         return float(int(monotonic() - self._turn_start_mono))
 
+    def _render_key(self, *, advance_slime: bool) -> tuple[Any, ...]:
+        """Signature of everything the composed line depends on.
+
+        Predicts the post-advance spinner/duet state so a tick that will
+        advance the animation never compares equal to the last render.
+
+        Args:
+        advance_slime: Whether the next render will advance the animation.
+        """
+        spinner_pos = (self._spinner.position + 1) % len(self._spinner.frames)
+        duet_serial = self._duet.serial + 1
+        if not advance_slime:
+            spinner_pos = self._spinner.position
+            duet_serial = self._duet.serial
+        return (
+            self._paused,
+            spinner_pos,
+            duet_serial,
+            self._status,
+            self._hint_extra,
+            self._show_interrupt_hint,
+            int(self._elapsed_seconds()),
+            self._paused_total_elapsed,
+            self._token_count,
+            self._token_approximate,
+            self.content_size.width,
+        )
+
     def _build_content(self, *, advance_slime: bool = False) -> Content:
         colors = theme.get_theme_colors(self)
         if self._paused:
@@ -170,22 +207,39 @@ class LoadingWidget(Static):
             Content.styled(status_line, colors.primary),
             Content.styled(hint_line, colors.muted),
         )
-        slime = run_slime_segment(
-            self._slime, prefix.cell_length, self.content_size.width, advance=advance_slime
+        parts: list[Content] = [prefix]
+        duet = run_duet_segment(
+            self._duet,
+            prefix.cell_length,
+            self.content_size.width,
+            advance=advance_slime,
+            seated=self._paused,
         )
-        if slime is None:
-            return prefix
-        return Content.assemble(prefix, Content.styled(slime, colors.success))
+        if duet is not None and duet.slime_segment is not None:
+            parts.append(Content.styled(duet.slime_segment, colors.success))
+            if duet.heart_segment is not None:
+                parts.append(Content.styled(duet.heart_segment, colors.companion))
+            if duet.girl_segment is not None:
+                parts.append(Content.styled(duet.girl_segment, colors.companion))
+        return Content.assemble(*parts)
 
     def _refresh_line(self, *, advance_slime: bool = False) -> None:
         """Repaint the full status line without triggering sibling relayout.
 
+        Skips the repaint entirely when the composed line would be identical
+        to the last one (e.g. a status change with no visual delta).
+
         Args:
-        advance_slime: When `True`, move the slime one hop before rendering.
+        advance_slime: When `True`, move the animation one tick before rendering.
         """
         # First paint must layout so an empty Static does not stay height 0.
         layout = not self._has_laid_out_line
-        self.update(self._build_content(advance_slime=advance_slime), layout=layout)
+        render_key = self._render_key(advance_slime=advance_slime)
+        if not layout and render_key == self._last_render_key:
+            return
+        content = self._build_content(advance_slime=advance_slime)
+        self._last_render_key = render_key
+        self.update(content, layout=layout)
         self._has_laid_out_line = True
 
     def on_mount(self) -> None:
@@ -195,13 +249,11 @@ class LoadingWidget(Static):
             self._turn_start_mono = now
         self._last_rendered_elapsed = int(self._elapsed_seconds())
         self._refresh_line()
-        # Textual reports ``is_mounted=False`` inside ``on_mount``; start unconditionally here.
-        if self._animation_timer is None:
-            # Reduced from 0.1s (10fps) to 0.2s (5fps) to reduce UI thread contention
-            self._animation_timer = self.set_interval(0.2, self._update_animation)
+        # Textual reports ``is_mounted=False`` inside ``on_mount``; subscribe unconditionally.
+        self._start_animation()
 
     def on_unmount(self) -> None:
-        """Stop the animation timer when the widget leaves the DOM."""
+        """Stop the animation when the widget leaves the DOM."""
         self._stop_timer()
 
     def remove(self) -> AwaitRemove:
@@ -214,17 +266,25 @@ class LoadingWidget(Static):
         return super().remove()
 
     def _stop_timer(self) -> None:
-        """Stop the animation timer if it is running."""
-        if self._animation_timer is not None:
-            self._animation_timer.stop()
-            self._animation_timer = None
+        """Stop the animation subscription."""
+        if self._anim_subscribed:
+            self._anim_subscribed = False
+            if self._clock is not None:
+                self._clock.unsubscribe(self)
+
+    def _start_animation(self) -> None:
+        """Subscribe to the app animation clock (no mounted check — see `on_mount`)."""
+        if self._anim_subscribed:
+            return
+        self._clock = get_anim_clock(self.app)
+        self._clock.subscribe(self, self._update_animation)
+        self._anim_subscribed = True
 
     def _ensure_animation_timer(self) -> None:
-        """Start the animation timer when mounted and not already running."""
-        if not self.is_mounted or self._animation_timer is not None:
+        """Subscribe to the app animation clock when mounted and not already running."""
+        if not self.is_mounted or self._anim_subscribed:
             return
-        # Reduced from 0.1s (10fps) to 0.2s (5fps) to reduce UI thread contention
-        self._animation_timer = self.set_interval(0.2, self._update_animation)
+        self._start_animation()
 
     def _update_animation(self) -> None:
         """Advance the spinner and repaint the full line."""
@@ -274,12 +334,17 @@ class LoadingWidget(Static):
         show_interrupt_hint: bool | None = None,
         hint_extra: str | None = None,
     ) -> None:
-        """Resume animation (if paused) and set status text."""
+        """Resume animation (if paused) and set status text.
+
+        A phase-label change is a step boundary — the slime girl starts an
+        approach when the duet is wandering.
+        """
         self._paused = False
         self._status = status
         self._hint_extra = hint_extra
         if show_interrupt_hint is not None:
             self._show_interrupt_hint = show_interrupt_hint
+        self._duet.request_encounter()
         if self.is_mounted:
             self._ensure_animation_timer()
             self._last_rendered_elapsed = int(self._elapsed_seconds())
@@ -328,14 +393,14 @@ class LoadingWidget(Static):
             self._last_rendered_elapsed = int(self._elapsed_seconds())
             self._refresh_line()
 
-    def dormant_slime_state(self) -> SlimeState | None:
-        """Snapshot the slime's position so it can doze off where it stopped.
+    def dormant_duet_state(self) -> SlimeState | None:
+        """Snapshot the hero's position so the pair can doze off where it stopped.
 
         Returns:
-        The resting position, or `None` when the slime never had room to
+        The resting position, or `None` when the hero never had room to
         appear on the row.
         """
-        return self._slime.state() if self._slime.placed else None
+        return self._duet.state()
 
     def stop(self) -> None:
         """Stop the animation (widget will be removed by caller)."""
@@ -371,8 +436,8 @@ class TipRow(Static):
         self._slime_state: SlimeState | None = None
         """Sleeping-slime resting position, or `None` while the slime is away."""
 
-    def display_sleeping_slime(self, state: SlimeState | None) -> None:
-        """Park the sleeping slime on the tip row (or clear it with `None`).
+    def display_sleeping_duet(self, state: SlimeState | None) -> None:
+        """Park the sleeping slime pair on the tip row (or clear it with `None`).
 
         Args:
         state: Resting position captured when the loop ended, or `None`.
@@ -394,6 +459,16 @@ class TipRow(Static):
         """Repaint so the sleeping slime tracks width changes."""
         self._refresh_content()
 
+    def on_show(self, event: events.Show) -> None:
+        """Repaint when the row becomes visible again.
+
+        While hidden the row reports ``content_size.width == 0``, so the
+        sleeping-duet handoff (which arrives while the spinner owns the row)
+        renders without the pair. The show-time repaint lays the pair out
+        against the real width.
+        """
+        self._refresh_content()
+
     def _render_tip(self, text: str) -> Content:
         colors = theme.get_theme_colors(self)
         prefix = Content.styled("💡 ", colors.muted)
@@ -405,6 +480,16 @@ class TipRow(Static):
         prefix = Content.styled("⚠ ", colors.warning)
         body = Content.styled(text, colors.warning)
         return Content.assemble(prefix, body)
+
+    def _sleeping_pair_overflow(self, prefix_cells: int) -> int:
+        """Columns the prefix must yield for the sleeping pair, 0 when it fits.
+
+        Args:
+        prefix_cells: Display width of the rendered tip/notice text.
+        """
+        pair_cells = len(SLEEP_SPRITE) + 1 + len(GIRL_SLEEP_SPRITE)
+        # The pair starts one cell after the prefix (see `sleeping_duet_segment`).
+        return max(0, prefix_cells + 1 + pair_cells - self.content_size.width)
 
     def _refresh_content(self) -> None:
         """Re-render the stored tip/notice text, styled only when mounted."""
@@ -419,9 +504,25 @@ class TipRow(Static):
             body = self._render_notice(text) if self._is_notification else self._render_tip(text)
             prefix_cells = body.cell_length
         if self._slime_state is not None:
-            slime = sleeping_slime_segment(self._slime_state, prefix_cells, self.content_size.width)
-            if slime is not None:
-                body = Content.assemble(body, Content.styled(slime, colors.muted))
+            overflow = self._sleeping_pair_overflow(prefix_cells)
+            if not self._is_notification and overflow > 0:
+                # Decorative tips yield room for the sleeping pair (ASCII text
+                # truncated with an ellipsis); notices keep their full text and
+                # the pair waits off-row.
+                keep = len(text) - overflow - 1
+                if keep > 0:
+                    text = text[:keep].rstrip() + "…"
+                    body = self._render_tip(text)
+                    prefix_cells = body.cell_length
+            sleeping = sleeping_duet_segment(
+                self._slime_state, prefix_cells, self.content_size.width
+            )
+            if sleeping is not None and sleeping.slime_segment is not None:
+                body = Content.assemble(body, Content.styled(sleeping.slime_segment, colors.muted))
+                if sleeping.girl_segment is not None:
+                    body = Content.assemble(
+                        body, Content.styled(sleeping.girl_segment, colors.muted)
+                    )
         self.update(body)
 
     def on_mount(self) -> None:

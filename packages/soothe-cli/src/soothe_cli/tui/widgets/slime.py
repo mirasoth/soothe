@@ -1,9 +1,12 @@
-"""Pixel-art slime bouncing across the thinking row's blank space.
+"""Pixel-art slime duet playing out across the thinking row's blank space.
 
-While the loop runs, the slime hops between the end of the status hint
-(token count) and the right edge of the thinking row, squashing on each
-landing; when the loop ends it is handed to the tip row and dozes off,
-flattened, where it stopped.
+Two slimes share the blank area right of the status hint: the green hero
+hops the left half, the pink slime girl the right half. Occasionally they
+approach each other, squash together around a floating heart, celebrate
+with a synchronized stretch hop, and wander apart again. While the loop
+runs the duet keeps hopping; when the loop ends both are handed to the tip
+row and doze off, flattened, where they stopped — the girl curled up right
+next to the hero.
 
 Sprites are authored as ASCII pixel grids (``#`` / ``.``) and converted to
 braille characters at import time — each braille cell encodes a 2x4 pixel
@@ -12,6 +15,7 @@ block, so a single text row renders a 4-pixel-tall sprite.
 
 from __future__ import annotations
 
+import enum
 from dataclasses import dataclass
 from typing import Final
 
@@ -53,8 +57,12 @@ def _braille_sprite(rows: tuple[str, ...]) -> str:
     return "".join(cells)
 
 
-# Slime mid-hop: stretched tall with eyes, bottom-anchored. 8x4 pixels
-# (renders 4 cells wide). The slime is symmetric — no facing variants.
+# ---------------------------------------------------------------------------
+# Hero slime (green)
+# ---------------------------------------------------------------------------
+
+# Mid-hop: stretched tall with eyes, bottom-anchored. 8x4 pixels (renders 4
+# cells wide). The slime is symmetric — no facing variants.
 _SLIME_JUMP: Final = (
     "..####..",
     ".#.##.#.",
@@ -88,30 +96,123 @@ SLIME_SPRITE_WIDTH: Final = len(RUN_FRAMES[0])
 """Display width (in terminal cells) of the hopping slime."""
 
 
+# ---------------------------------------------------------------------------
+# Slime girl (pink)
+# ---------------------------------------------------------------------------
+
+# Mid-hop: two bow dots ride on top of the head.
+_SLIME_GIRL_JUMP: Final = (
+    "..#..#..",
+    ".#.##.#.",
+    "########",
+    "########",
+)
+
+# Squashed on landing: the bow flattens away, eyes ride down (same shape as
+# the hero's land frame — color carries the identity when squashed).
+_SLIME_GIRL_LAND: Final = (
+    "........",
+    "..####..",
+    "##.##.##",
+    "########",
+)
+
+# Dozing pose: flattened with bow pixels still visible + a floating "z".
+_SLIME_GIRL_SLEEP: Final = (
+    "..........###.",
+    ".#.##.#....#..",
+    "########..###.",
+    "########......",
+)
+
+GIRL_RUN_FRAMES: Final = (
+    _braille_sprite(_SLIME_GIRL_JUMP),
+    _braille_sprite(_SLIME_GIRL_LAND),
+)
+"""Alternating hop frames for the slime girl (stretch, squash)."""
+
+GIRL_SLEEP_SPRITE: Final = _braille_sprite(_SLIME_GIRL_SLEEP)
+
+# Heart shown between the pair while they meet. 6x4 pixels (3 cells wide).
+_HEART: Final = (
+    ".#..#.",
+    "######",
+    "######",
+    "..##..",
+)
+
+HEART_SPRITE: Final = _braille_sprite(_HEART)
+
+HEART_SPRITE_WIDTH: Final = len(HEART_SPRITE)
+"""Display width (in terminal cells) of the heart sprite."""
+
+
 @dataclass(frozen=True, slots=True)
 class SlimeState:
-    """Snapshot of the slime's position so it can doze off where it stopped.
+    """Snapshot of the duet's hero position so it can doze off where it stopped.
 
     Attributes:
-    x: Content column where the sprite starts.
+    x: Content column where the hero sprite starts.
     """
 
     x: int
 
 
-class SlimeRunner:
-    """Hop-and-frame state machine for the bouncing slime.
+@dataclass(frozen=True, slots=True)
+class DuetFrame:
+    """One rendered frame of the duet, in left-to-right segment order.
 
-    Tracks the sprite's column within the blank area of the thinking row and
-    flips direction at both edges.
+    Attributes:
+    slime_segment: Hero pad + sprite (green), or `None` when hidden.
+    heart_segment: Heart sprite shown between the pair, or `None`.
+    girl_segment: Girl pad + sprite (pink), or `None` when hidden.
     """
 
-    def __init__(self, state: SlimeState | None = None) -> None:
+    slime_segment: str | None
+    heart_segment: str | None = None
+    girl_segment: str | None = None
+
+
+class DuetPhase(enum.Enum):
+    """Phases of the encounter story between the two slimes."""
+
+    WANDER = "wander"
+    """Each slime bounces inside its own half of the row."""
+    APPROACH = "approach"
+    """Both slimes walk toward the meet anchor at the row's center."""
+    MEET = "meet"
+    """Both squash around the heart between them."""
+    CELEBRATE = "celebrate"
+    """Both stretch-hop in sync, heart still floating."""
+
+
+_AUTO_ENCOUNTER_TICKS: Final = 40
+"""Wander ticks (≈8s at 5fps) before the slimes seek each other out."""
+
+_ENCOUNTER_COOLDOWN_TICKS: Final = 30
+"""Wander ticks after celebrating before another encounter may start."""
+
+_MEET_TICKS: Final = 2
+_CELEBRATE_TICKS: Final = 2
+
+
+class SlimeRunner:
+    """Hop-and-frame state machine for one bouncing slime.
+
+    Tracks the sprite's column within its range and flips direction at both
+    edges.
+    """
+
+    def __init__(
+        self, state: SlimeState | None = None, *, frames: tuple[str, ...] = RUN_FRAMES
+    ) -> None:
         """Initialize from a previous snapshot (e.g. the spot where it dozed off).
 
         Args:
         state: Restored position, or `None` to start fresh.
+        frames: Hop frame pair to cycle; the girl passes `GIRL_RUN_FRAMES`.
         """
+        self._frames = frames
         self._x: int = state.x if state is not None else 0
         self._facing: int = 1
         self._frame: int = 0
@@ -136,8 +237,8 @@ class SlimeRunner:
         """Move one cell within `[min_x, max_x]`, bouncing at both edges.
 
         Args:
-        min_x: Leftmost sprite start column (just right of the status hint).
-        max_x: Rightmost sprite start column (flush with the row edge).
+        min_x: Leftmost sprite start column.
+        max_x: Rightmost sprite start column.
         """
         if max_x < min_x:
             return  # Not enough room on this row — hold still.
@@ -156,60 +257,242 @@ class SlimeRunner:
             nxt = self._x + 1
         self._x = max(min_x, min(max_x, nxt))
 
+    def step_toward(self, target: int, min_x: int, max_x: int) -> bool:
+        """Move one cell toward `target`, toggling the hop frame.
+
+        Args:
+        target: Sprite start column to walk to.
+        min_x: Leftmost sprite start column.
+        max_x: Rightmost sprite start column.
+
+        Returns:
+        `True` when the slime is standing on the target column.
+        """
+        if max_x < min_x or not self._placed:
+            return False
+        self._frame ^= 1
+        if self._x == target:
+            return True
+        self._facing = 1 if target > self._x else -1
+        self._x = max(min_x, min(max_x, self._x + self._facing))
+        return self._x == target
+
     def sprite(self) -> str:
         """Get the braille sprite for the current hop frame."""
-        return RUN_FRAMES[self._frame]
+        return self._frames[self._frame]
 
     def state(self) -> SlimeState:
         """Snapshot the current position."""
         return SlimeState(x=self._x)
 
 
-def run_slime_segment(
-    runner: SlimeRunner, prefix_cells: int, width: int, *, advance: bool
-) -> str | None:
-    """Build the padded hopping-slime segment appended after the status hint.
+class SlimeDuet:
+    """Encounter-story state machine for the hero + girl slime pair.
+
+    The hero roams the left half of the blank area, the girl the right
+    half; encounters walk them to the row's center meet anchor where they
+    squash around a heart and celebrate before wandering apart.
+    """
+
+    def __init__(self, state: SlimeState | None = None) -> None:
+        """Initialize from a previous hero snapshot (the girl re-enters fresh).
+
+        Args:
+        state: Restored hero position, or `None` to start from the left edge.
+        """
+        self._hero = SlimeRunner(state)
+        self._girl = SlimeRunner(frames=GIRL_RUN_FRAMES)
+        self._girl_x: int | None = None
+        self._phase = DuetPhase.WANDER
+        self._phase_ticks = 0
+        self._cooldown = 0
+        self._wander_ticks = 0
+        self._serial = 0
+
+    @property
+    def phase(self) -> DuetPhase:
+        """Current story phase."""
+        return self._phase
+
+    @property
+    def hero_x(self) -> int:
+        """Content column where the hero sprite starts."""
+        return self._hero.x
+
+    @property
+    def girl_x(self) -> int | None:
+        """Content column where the girl sprite starts, or `None` when hidden."""
+        return self._girl_x
+
+    @property
+    def heart_visible(self) -> bool:
+        """Whether the heart floats between the pair this phase."""
+        return self._phase in (DuetPhase.MEET, DuetPhase.CELEBRATE)
+
+    @property
+    def serial(self) -> int:
+        """Monotonic tick counter (changes on every `advance`)."""
+        return self._serial
+
+    def request_encounter(self) -> bool:
+        """Ask the pair to meet at the center (ignored outside WANDER/cooldown).
+
+        Returns:
+        `True` when an approach was started.
+        """
+        if self._phase is not DuetPhase.WANDER or self._cooldown > 0:
+            return False
+        if not self._hero.placed or self._girl_x is None:
+            return False
+        self._phase = DuetPhase.APPROACH
+        self._wander_ticks = 0
+        return True
+
+    def advance(self, min_x: int, max_x: int, meet_x: int | None) -> None:
+        """Move the duet one tick within the row.
+
+        Args:
+        min_x: Leftmost hero sprite start column (just right of the hint).
+        max_x: Rightmost girl sprite start column (flush with the row edge).
+        meet_x: Hero meet anchor, or `None` when the row only fits the hero.
+        """
+        self._serial += 1
+        if self._cooldown > 0:
+            self._cooldown -= 1
+        if meet_x is None:
+            self._girl_x = None
+            self._phase = DuetPhase.WANDER
+            self._hero.advance(min_x, max_x)
+            return
+        girl_min_x = meet_x + SLIME_SPRITE_WIDTH + HEART_SPRITE_WIDTH
+        if self._phase is DuetPhase.WANDER:
+            self._hero.advance(min_x, meet_x)
+            # On the girl's placement tick `advance` parks her without a hop,
+            # so the first render shows the stretch frame.
+            self._girl.advance(girl_min_x, max_x)
+            self._girl_x = self._girl.x
+            self._wander_ticks += 1
+            if self._wander_ticks >= _AUTO_ENCOUNTER_TICKS:
+                self.request_encounter()
+        elif self._phase is DuetPhase.APPROACH:
+            hero_done = self._hero.step_toward(meet_x, min_x, meet_x)
+            girl_done = self._girl.step_toward(girl_min_x, girl_min_x, max_x)
+            self._girl_x = self._girl.x
+            if hero_done and girl_done:
+                self._phase = DuetPhase.MEET
+                self._phase_ticks = _MEET_TICKS
+        elif self._phase is DuetPhase.MEET:
+            self._phase_ticks -= 1
+            if self._phase_ticks <= 0:
+                self._phase = DuetPhase.CELEBRATE
+                self._phase_ticks = _CELEBRATE_TICKS
+        else:  # CELEBRATE
+            self._phase_ticks -= 1
+            if self._phase_ticks <= 0:
+                self._phase = DuetPhase.WANDER
+                self._cooldown = _ENCOUNTER_COOLDOWN_TICKS
+                self._wander_ticks = 0
+
+    def hero_sprite(self, *, seated: bool = False) -> str:
+        """Get the hero sprite for the current phase.
+
+        Args:
+        seated: When `True`, always render the squashed pose (paused row).
+        """
+        if seated or self._phase is DuetPhase.MEET:
+            return RUN_FRAMES[1]
+        if self._phase is DuetPhase.CELEBRATE:
+            return RUN_FRAMES[0]
+        return self._hero.sprite()
+
+    def girl_sprite(self, *, seated: bool = False) -> str:
+        """Get the girl sprite for the current phase.
+
+        Args:
+        seated: When `True`, always render the squashed pose (paused row).
+        """
+        if seated or self._phase is DuetPhase.MEET:
+            return GIRL_RUN_FRAMES[1]
+        if self._phase is DuetPhase.CELEBRATE:
+            return GIRL_RUN_FRAMES[0]
+        return self._girl.sprite()
+
+    def state(self) -> SlimeState | None:
+        """Snapshot the hero's position, or `None` when it never appeared."""
+        return self._hero.state() if self._hero.placed else None
+
+
+def run_duet_segment(
+    duet: SlimeDuet,
+    prefix_cells: int,
+    width: int,
+    *,
+    advance: bool = False,
+    seated: bool = False,
+) -> DuetFrame | None:
+    """Build the padded duet segments appended after the status hint.
 
     Args:
-    runner: The hop state machine driving the slime.
-    prefix_cells: Display width of the rendered status line before the slime.
-    width: Display width of the row the slime hops across.
-    advance: When `True`, move the slime one cell before rendering.
+    duet: The encounter state machine driving both slimes.
+    prefix_cells: Display width of the rendered status line before the duet.
+    width: Display width of the row the duet plays out across.
+    advance: When `True`, move the duet one tick before rendering.
+    seated: When `True`, render both slimes squashed and motionless (paused).
 
     Returns:
-    Padding spaces plus the sprite, or `None` when the row is too narrow
-    (or the prefix already reaches the sprite).
+    The frame segments, or `None` when the row is too narrow even for the
+    hero (or the prefix already reaches it).
     """
     min_x = prefix_cells + 2
     max_x = width - SLIME_SPRITE_WIDTH
     if max_x < min_x:
         return None
+    duet_span = 2 * SLIME_SPRITE_WIDTH + HEART_SPRITE_WIDTH
+    room = max_x - min_x + 1
+    meet_x = min_x + (room - duet_span) // 2 if room >= duet_span else None
     if advance:
-        runner.advance(min_x, max_x)
-    pad = runner.x - prefix_cells
-    if pad < 1:
+        duet.advance(min_x, max_x, meet_x)
+    hero_pad = duet.hero_x - prefix_cells
+    if hero_pad < 1:
         return None
-    return " " * pad + runner.sprite()
+    if meet_x is None or duet.girl_x is None:
+        return DuetFrame(slime_segment=" " * hero_pad + duet.hero_sprite(seated=seated))
+    heart: str | None = HEART_SPRITE if duet.heart_visible else None
+    heart_width = len(heart) if heart is not None else 0
+    girl_pad = duet.girl_x - (duet.hero_x + SLIME_SPRITE_WIDTH + heart_width)
+    if girl_pad < 0:
+        return DuetFrame(slime_segment=" " * hero_pad + duet.hero_sprite(seated=seated))
+    return DuetFrame(
+        slime_segment=" " * hero_pad + duet.hero_sprite(seated=seated),
+        heart_segment=heart,
+        girl_segment=" " * girl_pad + duet.girl_sprite(seated=seated),
+    )
 
 
-def sleeping_slime_segment(state: SlimeState, prefix_cells: int, width: int) -> str | None:
-    """Build the padded sleeping-slime segment for the tip row.
+def sleeping_duet_segment(state: SlimeState, prefix_cells: int, width: int) -> DuetFrame | None:
+    """Build the padded sleeping-duet segments for the tip row.
 
-    The slime rests at the column where it stopped, nudged right when a
-    longer tip would overlap it.
+    The hero rests at the column where it stopped; the girl curls up right
+    next to it. The pair is nudged right when a longer tip would overlap it.
 
     Args:
     state: Resting position captured when the loop ended.
-    prefix_cells: Display width of the rendered tip text before the slime.
+    prefix_cells: Display width of the rendered tip text before the pair.
     width: Display width of the tip row.
 
     Returns:
-    Padding spaces plus the sleeping sprite, or `None` when the row is too
-    narrow to fit both the tip and the slime.
+    The frame segments, or `None` when even the hero cannot fit.
     """
-    min_x = prefix_cells + 1
-    max_x = width - len(SLEEP_SPRITE)
-    if max_x < min_x:
+    hero_min_x = prefix_cells + 1
+    pair_width = len(SLEEP_SPRITE) + 1 + len(GIRL_SLEEP_SPRITE)
+    x = min(max(state.x, hero_min_x), width - len(SLEEP_SPRITE))
+    if x < hero_min_x:
         return None
-    x = min(max(state.x, min_x), max_x)
-    return " " * (x - prefix_cells) + SLEEP_SPRITE
+    girl_pad = 1
+    if x + pair_width > width:
+        # Only the hero fits — the girl waits off-row.
+        return DuetFrame(slime_segment=" " * (x - prefix_cells) + SLEEP_SPRITE)
+    return DuetFrame(
+        slime_segment=" " * (x - prefix_cells) + SLEEP_SPRITE,
+        girl_segment=" " * girl_pad + GIRL_SLEEP_SPRITE,
+    )

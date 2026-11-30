@@ -394,6 +394,9 @@ class ThemeColors:
     card_running_muted: str
     """Dimmer yellow used for the running dot's flash-off frame (spinner tick)."""
 
+    companion: str
+    """Slime companion accent — the pink slime girl on the thinking row."""
+
     def __post_init__(self) -> None:
         """Validate that every field is a valid hex color.
 
@@ -457,6 +460,7 @@ DARK_COLORS = ThemeColors(
     card_error=CARD_ERROR_DARK,
     card_running=CARD_RUNNING_DARK,
     card_running_muted=CARD_RUNNING_MUTED_DARK,
+    companion=LC_PINK,
 )
 """Color set for the dark LangChain theme."""
 
@@ -485,6 +489,7 @@ LIGHT_COLORS = ThemeColors(
     card_error=CARD_ERROR_LIGHT,
     card_running=CARD_RUNNING_LIGHT,
     card_running_muted=CARD_RUNNING_MUTED_LIGHT,
+    companion=LC_LIGHT_PINK,
 )
 """Color set for the light LangChain theme."""
 
@@ -907,6 +912,8 @@ def _colors_from_textual_theme(app: object) -> ThemeColors:
         card_error=base.card_error,
         card_running=base.card_running,
         card_running_muted=base.card_running_muted,
+        # No Textual equivalent — always use base palette.
+        companion=base.companion,
     )
 
 
