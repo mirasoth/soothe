@@ -124,3 +124,66 @@ async def test_inconsistent_mutation_is_dropped_on_load(isolated_display_db) -> 
     await ledger.ensure_loaded()
     assert ledger.card_count() == 1
     assert ledger.snapshot()[0].content == "ok"
+
+
+@pytest.mark.asyncio
+async def test_history_segments_incremental_after_appends() -> None:
+    """Segments appended after cold load appear without a full re-fold."""
+    from soothe.display.card_ledger import build_goal_boundary_mutation
+
+    ledger = LoopCardLedger(loop_id="loop_g")
+    await ledger.append_many(cards_to_mutations([_user_card("goal-1"), _tool_card("read_file")]))
+
+    # No boundaries yet: everything is the live tail.
+    segments, live = ledger.history_segments()
+    assert segments == []
+    assert [card.content for card in live] == ["goal-1", ""]
+
+    boundary = build_goal_boundary_mutation(
+        seq=ledger.next_seq(),
+        goal_index=0,
+        goal_text="goal-1",
+        status="completed",
+        goal_completion_text="done-1",
+    )
+    await ledger.append(boundary)
+    await ledger.append_many(cards_to_mutations([_user_card("goal-2")]))
+
+    segments, live = ledger.history_segments()
+    assert len(segments) == 1
+    marker, segment_cards = segments[0]
+    assert marker.data["goal_text"] == "goal-1"
+    # The archived segment froze the pre-boundary cards (tool card content is "").
+    assert [card.type for card in segment_cards] == [MessageType.USER, MessageType.TOOL]
+    assert [card.content for card in live] == ["goal-2"]
+
+    # Repeated fetches are stable (cached archived cards, fresh live tail).
+    again_segments, again_live = ledger.history_segments()
+    assert again_segments == segments
+    assert [card.content for card in again_live] == ["goal-2"]
+
+
+@pytest.mark.asyncio
+async def test_history_segments_after_replace_with() -> None:
+    """replace_with (live-segment rewrite) keeps archived segments intact."""
+    from soothe.display.card_ledger import build_goal_boundary_mutation
+
+    ledger = LoopCardLedger(loop_id="loop_h")
+    await ledger.append_many(cards_to_mutations([_user_card("goal-1")]))
+    await ledger.append(
+        build_goal_boundary_mutation(
+            seq=ledger.next_seq(),
+            goal_index=0,
+            goal_text="goal-1",
+            status="completed",
+            goal_completion_text="done-1",
+        )
+    )
+    await ledger.append_many(cards_to_mutations([_user_card("draft")]))
+    await ledger.replace_with(cards_to_mutations([_user_card("final")]))
+
+    segments, live = ledger.history_segments()
+    assert len(segments) == 1
+    assert segments[0][0].data["goal_text"] == "goal-1"
+    assert [card.type for card in segments[0][1]] == [MessageType.USER]
+    assert [card.content for card in live] == ["final"]

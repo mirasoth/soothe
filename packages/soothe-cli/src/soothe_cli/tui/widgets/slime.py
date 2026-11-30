@@ -4,12 +4,13 @@ Two slimes share the blank area right of the status hint: the green hero
 hops the left half, the pink slime girl the right half. Occasionally they
 approach each other — usually squashing together around a floating heart
 and celebrating with a synchronized stretch hop, but sometimes they lose
-nerve and part again without meeting. After a celebration the girl may
-also wander off the right edge for a while; while she is away the hero
-has the whole row to himself, and she walks back in from the edge later.
-While the loop runs the duet keeps hopping; when the loop ends both are
-handed to the tip row and doze off, flattened, where they stopped — the
-girl curled up right next to the hero.
+nerve, brush past each other at the center, and keep going: each ends up
+on the other's side of the row until the next encounter swaps them back.
+After a celebration the girl may also wander off the right edge for a
+while; while she is away the hero has the whole row to himself, and she
+walks back in from the edge later. While the loop runs the duet keeps
+hopping; when the loop ends both are handed to the tip row and doze off,
+flattened, where they stopped — the girl curled up right next to the hero.
 
 Sprites are authored as ASCII pixel grids (``#`` / ``.``) and converted to
 braille characters at import time — each braille cell encodes a 2x4 pixel
@@ -164,17 +165,20 @@ class SlimeState:
 
 @dataclass(frozen=True, slots=True)
 class DuetFrame:
-    """One rendered frame of the duet, in left-to-right segment order.
+    """One rendered frame of the duet as padded left-to-right segments.
 
     Attributes:
-    slime_segment: Hero pad + sprite (green), or `None` when hidden.
-    heart_segment: Heart sprite shown between the pair, or `None`.
-    girl_segment: Girl pad + sprite (pink), or `None` when hidden.
+    actors: `(role, segment)` pairs ordered by column — roles are
+    `"hero"` / `"girl"` / `"heart"`, so consumers can color each actor
+    regardless of which side of the row it currently occupies.
     """
 
-    slime_segment: str | None
-    heart_segment: str | None = None
-    girl_segment: str | None = None
+    actors: tuple[tuple[str, str], ...]
+
+
+ROLE_HERO: Final = "hero"
+ROLE_GIRL: Final = "girl"
+ROLE_HEART: Final = "heart"
 
 
 class DuetPhase(enum.Enum):
@@ -210,8 +214,8 @@ _GIRL_ABSENT_CHANCE: Final = 0.25
 """Chance the girl walks off after a celebration (and at duet start)."""
 
 _GIRL_ABSENT_TICKS_MIN: Final = 20
-_GIRL_ABSENT_TICKS_MAX: Final = 60
-"""Absence span in ticks (4–12s at 5fps) when the girl walks off."""
+_GIRL_ABSENT_TICKS_MAX: Final = 900
+"""Absence span in ticks (4–180s at 5fps) when the girl walks off."""
 
 
 def _chance(probability: float) -> bool:
@@ -337,6 +341,7 @@ class SlimeDuet:
         self._wander_ticks = 0
         self._serial = 0
         self._pass_by = False
+        self._swapped = False
         self._absent_ticks = _absent_duration() if _chance(_GIRL_ABSENT_CHANCE) else 0
 
     @property
@@ -406,6 +411,14 @@ class SlimeDuet:
             self._hero.advance(min_x, max_x)
             return
         girl_min_x = meet_x + SLIME_SPRITE_WIDTH + HEART_SPRITE_WIDTH
+        if self._swapped:
+            # After a near-miss the pair has crossed: the hero roams the right
+            # half and the girl the left half until the next encounter.
+            hero_min_x, hero_max_x = girl_min_x, max_x
+            girl_lo, girl_hi = min_x, meet_x
+        else:
+            hero_min_x, hero_max_x = min_x, meet_x
+            girl_lo, girl_hi = girl_min_x, max_x
         if self._phase is DuetPhase.WANDER:
             if self._absent_ticks > 0:
                 # The girl is away: the hero has the whole row to himself.
@@ -416,40 +429,53 @@ class SlimeDuet:
                     self._enter_girl(max_x)
                     self._phase = DuetPhase.ENTER
                 return
-            self._hero.advance(min_x, meet_x)
+            self._hero.advance(hero_min_x, hero_max_x)
             # On the girl's placement tick `advance` parks her without a hop,
             # so the first render shows the stretch frame.
-            self._girl.advance(girl_min_x, max_x)
+            self._girl.advance(girl_lo, girl_hi)
             self._girl_x = self._girl.x
             self._wander_ticks += 1
             if self._wander_ticks >= _AUTO_ENCOUNTER_TICKS:
                 self.request_encounter()
         elif self._phase is DuetPhase.ENTER:
-            self._hero.advance(min_x, meet_x)
-            if self._girl.step_toward(girl_min_x, girl_min_x, max_x):
+            self._hero.advance(hero_min_x, hero_max_x)
+            # Walk in from the right edge to the inner anchor of whichever
+            # half is currently hers.
+            enter_target = girl_min_x if not self._swapped else meet_x
+            if self._girl.step_toward(enter_target, min_x, max_x):
                 self._phase = DuetPhase.WANDER
                 self._wander_ticks = 0
             self._girl_x = self._girl.x
         elif self._phase is DuetPhase.EXIT:
-            self._hero.advance(min_x, meet_x)
-            self._girl.step_toward(max_x, girl_min_x, max_x)
+            self._hero.advance(hero_min_x, hero_max_x)
+            self._girl.step_toward(max_x, min_x, max_x)
             self._girl_x = self._girl.x
             if self._girl_x >= max_x:
                 self._girl_x = None
                 self._absent_ticks = _absent_duration()
                 self._phase = DuetPhase.WANDER
         elif self._phase is DuetPhase.APPROACH:
-            hero_done = self._hero.step_toward(meet_x, min_x, meet_x)
-            girl_done = self._girl.step_toward(girl_min_x, girl_min_x, max_x)
+            if self._pass_by:
+                # Near miss: each walks clear across to the other side's
+                # anchor, brushing past the other at the center.
+                hero_target = girl_min_x if not self._swapped else meet_x
+                girl_target = meet_x if not self._swapped else girl_min_x
+            else:
+                # Meeting: standard anchors, hero left of the heart, girl right.
+                hero_target, girl_target = meet_x, girl_min_x
+            hero_done = self._hero.step_toward(hero_target, min_x, max_x)
+            girl_done = self._girl.step_toward(girl_target, min_x, max_x)
             self._girl_x = self._girl.x
             if hero_done and girl_done:
                 if self._pass_by:
-                    # Near miss: they walk up to each other and part again,
-                    # no heart ever floating between them.
+                    # They keep going — each now lives on the other's side of
+                    # the row, no heart ever floating between them.
+                    self._swapped = not self._swapped
                     self._phase = DuetPhase.WANDER
                     self._cooldown = _ENCOUNTER_COOLDOWN_TICKS
                     self._wander_ticks = 0
                 else:
+                    self._swapped = False
                     self._phase = DuetPhase.MEET
                     self._phase_ticks = _MEET_TICKS
         elif self._phase is DuetPhase.MEET:
@@ -514,8 +540,8 @@ def run_duet_segment(
     seated: When `True`, render both slimes squashed and motionless (paused).
 
     Returns:
-    The frame segments, or `None` when the row is too narrow even for the
-    hero (or the prefix already reaches it).
+    The frame, or `None` when the row is too narrow even for the hero (or
+    the prefix already reaches it).
     """
     min_x = prefix_cells + 2
     max_x = width - SLIME_SPRITE_WIDTH
@@ -529,18 +555,22 @@ def run_duet_segment(
     hero_pad = duet.hero_x - prefix_cells
     if hero_pad < 1:
         return None
-    if meet_x is None or duet.girl_x is None:
-        return DuetFrame(slime_segment=" " * hero_pad + duet.hero_sprite(seated=seated))
-    heart: str | None = HEART_SPRITE if duet.heart_visible else None
-    heart_width = len(heart) if heart is not None else 0
-    girl_pad = duet.girl_x - (duet.hero_x + SLIME_SPRITE_WIDTH + heart_width)
-    if girl_pad < 0:
-        return DuetFrame(slime_segment=" " * hero_pad + duet.hero_sprite(seated=seated))
-    return DuetFrame(
-        slime_segment=" " * hero_pad + duet.hero_sprite(seated=seated),
-        heart_segment=heart,
-        girl_segment=" " * girl_pad + duet.girl_sprite(seated=seated),
-    )
+    actors: list[tuple[int, str, str]] = [(duet.hero_x, ROLE_HERO, duet.hero_sprite(seated=seated))]
+    if meet_x is not None and duet.girl_x is not None:
+        actors.append((duet.girl_x, ROLE_GIRL, duet.girl_sprite(seated=seated)))
+    actors.sort(key=lambda actor: actor[0])
+    segments: list[tuple[str, str]] = []
+    cursor = prefix_cells
+    for x, role, sprite in actors:
+        pad = max(0, x - cursor)
+        segments.append((role, " " * pad + sprite))
+        cursor = x + len(sprite)
+        if role == ROLE_HERO and duet.heart_visible and len(actors) == 2:
+            # The heart floats right after the hero (girl sits right of it in
+            # the meet pose, where the anchors fix the ordering).
+            segments.append((ROLE_HEART, HEART_SPRITE))
+            cursor += len(HEART_SPRITE)
+    return DuetFrame(actors=tuple(segments))
 
 
 def sleeping_duet_segment(state: SlimeState, prefix_cells: int, width: int) -> DuetFrame | None:
@@ -555,18 +585,19 @@ def sleeping_duet_segment(state: SlimeState, prefix_cells: int, width: int) -> D
     width: Display width of the tip row.
 
     Returns:
-    The frame segments, or `None` when even the hero cannot fit.
+    The frame, or `None` when even the hero cannot fit.
     """
     hero_min_x = prefix_cells + 1
     pair_width = len(SLEEP_SPRITE) + 1 + len(GIRL_SLEEP_SPRITE)
     x = min(max(state.x, hero_min_x), width - len(SLEEP_SPRITE))
     if x < hero_min_x:
         return None
-    girl_pad = 1
     if x + pair_width > width:
         # Only the hero fits — the girl waits off-row.
-        return DuetFrame(slime_segment=" " * (x - prefix_cells) + SLEEP_SPRITE)
+        return DuetFrame(actors=((ROLE_HERO, " " * (x - prefix_cells) + SLEEP_SPRITE),))
     return DuetFrame(
-        slime_segment=" " * (x - prefix_cells) + SLEEP_SPRITE,
-        girl_segment=" " * girl_pad + GIRL_SLEEP_SPRITE,
+        actors=(
+            (ROLE_HERO, " " * (x - prefix_cells) + SLEEP_SPRITE),
+            (ROLE_GIRL, " " + GIRL_SLEEP_SPRITE),
+        )
     )

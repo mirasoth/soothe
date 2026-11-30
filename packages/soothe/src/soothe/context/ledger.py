@@ -17,6 +17,13 @@ class _LedgerEntry:
 
     message: BaseMessage
     phase: str | None = None
+    _dump_cache: dict | None = None
+    """Cached ``message.model_dump()`` for persistence snapshots.
+
+    Ledger messages are immutable once recorded (graph-state updates create
+    new message instances, and compaction replaces entries wholesale), so the
+    dump can be computed once per entry instead of per save.
+    """
 
 
 @dataclass
@@ -82,6 +89,21 @@ class LedgerManager:
             return [(e.message, e.phase) for e in self._entries]
         phase_set = set(phases)
         return [(e.message, e.phase) for e in self._entries if e.phase in phase_set]
+
+    def dump_entries(self) -> list[tuple[dict, str | None, str]]:
+        """Return ``(dump, phase, message_type)`` per entry for persistence.
+
+        Each entry's ``model_dump`` is computed once and memoized on the
+        entry, so repeated saves only serialize newly recorded messages.
+        """
+        out: list[tuple[dict, str | None, str]] = []
+        for entry in self._entries:
+            dump = entry._dump_cache
+            if dump is None:
+                dump = entry.message.model_dump()
+                entry._dump_cache = dump
+            out.append((dump, entry.phase, type(entry.message).__name__))
+        return out
 
     def clear(self) -> None:
         """Remove all entries."""

@@ -33,6 +33,7 @@ class PgsqlContextPersistence:
         self._loop_id = loop_id
         self._config = config
         self._loop_writer: Any = None
+        self._pool_wrapper: Any = None
 
     async def _ensure_loop_writer(self) -> Any:
         if self._loop_writer is not None:
@@ -53,12 +54,15 @@ class PgsqlContextPersistence:
         if self._config is None:
             msg = "PgsqlContextPersistence requires SootheConfig"
             raise RuntimeError(msg)
-        from soothe.sloop.checkpoints.shared_pool import SharedPostgreSQLPool
-
-        wrapper = await SharedPostgreSQLPool.get_shared_instance(self._config)
+        wrapper = self._pool_wrapper
         if wrapper is None:
-            msg = "Shared PostgreSQL pool unavailable for CE reads"
-            raise RuntimeError(msg)
+            from soothe.sloop.checkpoints.shared_pool import SharedPostgreSQLPool
+
+            wrapper = await SharedPostgreSQLPool.get_shared_instance(self._config)
+            if wrapper is None:
+                msg = "Shared PostgreSQL pool unavailable for CE reads"
+                raise RuntimeError(msg)
+            self._pool_wrapper = wrapper
         pool = wrapper.get_pool()
         if pool is None:
             msg = "Shared PostgreSQL pool is not open"

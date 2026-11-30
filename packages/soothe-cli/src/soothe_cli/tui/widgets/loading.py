@@ -215,12 +215,14 @@ class LoadingWidget(Static):
             advance=advance_slime,
             seated=self._paused,
         )
-        if duet is not None and duet.slime_segment is not None:
-            parts.append(Content.styled(duet.slime_segment, colors.success))
-            if duet.heart_segment is not None:
-                parts.append(Content.styled(duet.heart_segment, colors.companion))
-            if duet.girl_segment is not None:
-                parts.append(Content.styled(duet.girl_segment, colors.companion))
+        if duet is not None:
+            role_colors = {
+                "hero": colors.success,
+                "girl": colors.companion,
+                "heart": colors.companion,
+            }
+            for role, segment in duet.actors:
+                parts.append(Content.styled(segment, role_colors[role]))
         return Content.assemble(*parts)
 
     def _refresh_line(self, *, advance_slime: bool = False) -> None:
@@ -517,12 +519,8 @@ class TipRow(Static):
             sleeping = sleeping_duet_segment(
                 self._slime_state, prefix_cells, self.content_size.width
             )
-            if sleeping is not None and sleeping.slime_segment is not None:
-                body = Content.assemble(body, Content.styled(sleeping.slime_segment, colors.muted))
-                if sleeping.girl_segment is not None:
-                    body = Content.assemble(
-                        body, Content.styled(sleeping.girl_segment, colors.muted)
-                    )
+            for _role, segment in sleeping.actors if sleeping is not None else ():
+                body = Content.assemble(body, Content.styled(segment, colors.muted))
         self.update(body)
 
     def on_mount(self) -> None:

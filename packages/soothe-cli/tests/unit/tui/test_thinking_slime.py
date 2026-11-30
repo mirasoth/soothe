@@ -25,6 +25,7 @@ from soothe_cli.tui.widgets.slime import (
     RUN_FRAMES,
     SLEEP_SPRITE,
     SLIME_SPRITE_WIDTH,
+    DuetFrame,
     DuetPhase,
     SlimeDuet,
     SlimeRunner,
@@ -50,6 +51,11 @@ def _plain(renderable: object) -> str:
     if hasattr(renderable, "plain"):
         return str(renderable.plain)  # type: ignore[attr-defined]
     return str(renderable)
+
+
+def _segment(frame: DuetFrame, role: str) -> str | None:
+    """Padded segment for `role` in a frame, or `None` when not rendered."""
+    return next((segment for frame_role, segment in frame.actors if frame_role == role), None)
 
 
 @pytest.fixture(autouse=True)
@@ -200,11 +206,11 @@ def test_duet_wanders_in_two_halves_without_heart() -> None:
     girl_min_x = meet_x + SLIME_SPRITE_WIDTH + HEART_SPRITE_WIDTH
     frame = run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
     assert frame is not None
-    assert frame.slime_segment is not None
-    assert frame.slime_segment.endswith(RUN_FRAMES[0])
-    assert frame.girl_segment is not None
-    assert frame.girl_segment.endswith(GIRL_RUN_FRAMES[0])
-    assert frame.heart_segment is None
+    assert _segment(frame, "hero") is not None
+    assert _segment(frame, "hero").endswith(RUN_FRAMES[0])  # type: ignore[union-attr]
+    assert _segment(frame, "girl") is not None
+    assert _segment(frame, "girl").endswith(GIRL_RUN_FRAMES[0])  # type: ignore[union-attr]
+    assert _segment(frame, "heart") is None
     assert duet.phase is DuetPhase.WANDER
     for _ in range(10):
         run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
@@ -217,9 +223,9 @@ def test_duet_degrades_to_hero_only_on_narrow_rows() -> None:
     duet = SlimeDuet()
     frame = run_duet_segment(duet, prefix_cells=30, width=40, advance=True)
     assert frame is not None
-    assert frame.slime_segment is not None
-    assert frame.girl_segment is None
-    assert frame.heart_segment is None
+    assert _segment(frame, "hero") is not None
+    assert _segment(frame, "girl") is None
+    assert _segment(frame, "heart") is None
     assert duet.girl_x is None
 
 
@@ -254,24 +260,24 @@ def test_duet_encounter_walks_meets_celebrates_and_cooldowns() -> None:
     # MEET: heart floats between them, both squash.
     frame = run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
     assert frame is not None
-    assert frame.heart_segment == HEART_SPRITE
-    assert frame.slime_segment.endswith(RUN_FRAMES[1])
-    assert frame.girl_segment.endswith(GIRL_RUN_FRAMES[1])
+    assert _segment(frame, "heart") == HEART_SPRITE
+    assert _segment(frame, "hero").endswith(RUN_FRAMES[1])  # type: ignore[union-attr]
+    assert _segment(frame, "girl").endswith(GIRL_RUN_FRAMES[1])  # type: ignore[union-attr]
 
     # CELEBRATE: synchronized stretch hop, heart still up.
     run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
     assert duet.phase is DuetPhase.CELEBRATE
     frame = run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
     assert frame is not None
-    assert frame.heart_segment == HEART_SPRITE
-    assert frame.slime_segment.endswith(RUN_FRAMES[0])
+    assert _segment(frame, "heart") == HEART_SPRITE
+    assert _segment(frame, "hero").endswith(RUN_FRAMES[0])  # type: ignore[union-attr]
 
     # Back to WANDER; heart gone; an immediate encounter request is cooled down.
     run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
     assert duet.phase is DuetPhase.WANDER
     frame = run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
     assert frame is not None
-    assert frame.heart_segment is None
+    assert _segment(frame, "heart") is None
     assert duet.request_encounter() is False
 
 
@@ -308,8 +314,8 @@ def test_duet_hero_sprite_seated_pose() -> None:
     assert duet.girl_sprite(seated=True) == GIRL_RUN_FRAMES[1]
 
 
-def test_duet_pass_by_skips_the_heart(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A near-miss encounter walks the pair together and parts them, no heart."""
+def test_duet_pass_by_crosses_and_swaps_sides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A near-miss brushes them past each other and swaps their wander halves."""
     monkeypatch.setattr(
         slime_module, "_chance", lambda probability: probability > _GIRL_ABSENT_CHANCE
     )
@@ -328,14 +334,34 @@ def test_duet_pass_by_skips_the_heart(monkeypatch: pytest.MonkeyPatch) -> None:
         if duet.phase is DuetPhase.WANDER:
             break
     assert duet.phase is DuetPhase.WANDER
-    # They walked right up to each other's anchor, but no heart ever showed.
-    assert duet.hero_x == meet_x
-    assert duet.girl_x == girl_min_x
+    # They crossed: the hero now lives on the right, the girl on the left.
+    assert duet.hero_x == girl_min_x
+    assert duet.girl_x == meet_x
     frame = run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
     assert frame is not None
-    assert frame.heart_segment is None
+    assert _segment(frame, "heart") is None
     # Cooldown still applies after a near-miss.
     assert duet.request_encounter() is False
+
+    # Wandering continues inside the swapped halves (hero right, girl left).
+    for _ in range(10):
+        run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+        assert duet.hero_x >= girl_min_x
+        assert duet.girl_x is not None and duet.girl_x <= meet_x
+
+    # Wait out the cooldown — the next near-miss encounter crosses them back
+    # to their original halves.
+    for _ in range(50):
+        run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+        if duet.phase is DuetPhase.APPROACH:
+            break
+    assert duet.phase is DuetPhase.APPROACH
+    for _ in range(40):
+        run_duet_segment(duet, prefix_cells=prefix_cells, width=width, advance=True)
+        if duet.phase is DuetPhase.WANDER:
+            break
+    assert duet.hero_x == meet_x
+    assert duet.girl_x == girl_min_x
 
 
 def test_duet_girl_absent_at_start_then_walks_back_in(
@@ -415,9 +441,9 @@ def test_sleep_segment_rests_at_saved_column_with_girl_beside() -> None:
     """The hero stays at the captured column; the girl curls up right of it."""
     frame = sleeping_duet_segment(SlimeState(x=40), prefix_cells=10, width=80)
     assert frame is not None
-    assert frame.slime_segment == " " * 30 + SLEEP_SPRITE
-    assert frame.girl_segment == " " + GIRL_SLEEP_SPRITE
-    assert frame.heart_segment is None
+    assert _segment(frame, "hero") == " " * 30 + SLEEP_SPRITE
+    assert _segment(frame, "girl") == " " + GIRL_SLEEP_SPRITE
+    assert _segment(frame, "heart") is None
 
 
 def test_sleep_segment_shifts_right_when_tip_grows_over_it() -> None:
@@ -425,7 +451,7 @@ def test_sleep_segment_shifts_right_when_tip_grows_over_it() -> None:
     frame = sleeping_duet_segment(SlimeState(x=5), prefix_cells=20, width=80)
     assert frame is not None
     # Starts at min_x = prefix + 1, i.e. one gap column after the tip text.
-    assert frame.slime_segment == " " + SLEEP_SPRITE
+    assert _segment(frame, "hero") == " " + SLEEP_SPRITE
 
 
 def test_sleep_segment_girl_hidden_when_only_hero_fits() -> None:
@@ -433,8 +459,8 @@ def test_sleep_segment_girl_hidden_when_only_hero_fits() -> None:
     # pair width = 7 + 1 + 7 = 15 → prefix 26, width 38 leaves hero at 27..33, pair needs 27..41.
     frame = sleeping_duet_segment(SlimeState(x=27), prefix_cells=26, width=38)
     assert frame is not None
-    assert frame.slime_segment is not None
-    assert frame.girl_segment is None
+    assert _segment(frame, "hero") is not None
+    assert _segment(frame, "girl") is None
 
 
 def test_sleep_segment_fully_hidden_when_row_tiny() -> None:

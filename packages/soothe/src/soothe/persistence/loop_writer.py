@@ -32,6 +32,9 @@ T = TypeVar("T")
 _writer_singleton: LoopPersistenceWriter | None = None
 _writer_init_lock = threading.Lock()
 
+# Upper bound for the released-loops filter set (cleared when exceeded).
+_RELEASED_LOOPS_MAX = 10_000
+
 
 class PersistWriteMode(StrEnum):
     """Checkpoint write granularity."""
@@ -87,6 +90,14 @@ class LoopPersistenceWriter:
         self._inflight_done.set()
         self._write_lock = asyncio.Lock()
         self._released_loops: set[str] = set()
+        # Cached checkpoint-write backend (rebuilt when the shared pool is
+        # reset and hands out a different pool instance).
+        self._pg_backend: Any | None = None
+        self._pg_backend_pool: Any | None = None
+
+    def _pg_write_backend(self) -> Any | None:
+        """Return the cached PostgreSQL write backend, if any."""
+        return self._pg_backend
 
     @classmethod
     def bind_main_loop(cls, loop: asyncio.AbstractEventLoop) -> None:
@@ -425,6 +436,10 @@ class LoopPersistenceWriter:
     async def release_loop(self, loop_id: str, *, timeout: float | None = None) -> None:
         """Flush pending writes for loop and mark released (bounded)."""
         timeout = timeout if timeout is not None else self._close_timeout_seconds
+        if len(self._released_loops) >= _RELEASED_LOOPS_MAX:
+            # Bound daemon lifetime growth: the set only filters stale
+            # non-durable writes, so a reset is behaviorally harmless.
+            self._released_loops.clear()
         self._released_loops.add(loop_id)
         try:
             async with asyncio.timeout(timeout):
@@ -585,17 +600,23 @@ class LoopPersistenceWriter:
         *,
         write_mode: PersistWriteMode,
     ) -> None:
-        from soothe.sloop.checkpoints.postgres_backend import (
-            PostgreSQLPersistenceBackend,
-        )
-
         pool = self._shared_pool.get_pool()
         if pool is None:
             msg = "Shared PostgreSQL pool unavailable"
             raise RuntimeError(msg)
 
-        backend = PostgreSQLPersistenceBackend(dsn="", pool_size=0, shared_pool=self._shared_pool)
-        backend._pool = pool  # noqa: SLF001
+        backend = self._pg_write_backend()
+        if backend is None or self._pg_backend_pool is not pool:
+            from soothe.sloop.checkpoints.postgres_backend import (
+                PostgreSQLPersistenceBackend,
+            )
+
+            backend = PostgreSQLPersistenceBackend(
+                dsn="", pool_size=0, shared_pool=self._shared_pool
+            )
+            backend._pool = pool  # noqa: SLF001
+            self._pg_backend = backend
+            self._pg_backend_pool = pool
 
         self._inflight += 1
         self._inflight_done.clear()

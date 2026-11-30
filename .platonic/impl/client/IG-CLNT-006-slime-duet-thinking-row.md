@@ -88,8 +88,12 @@ WANDER ──(encounter trigger)──▶ APPROACH ──┬─(70%)──▶ ME
   On arrival a `_PASS_BY_CHANCE` (30%) roll decides the outcome.
 - **MEET** (2 ticks): both render land (squash) frames, `HEART_SPRITE` sits between.
 - **CELEBRATE** (2 ticks): both render jump (stretch) frames, heart stays.
-- **Near-miss** (30% of encounters): the pair reaches the anchors and parts again
-  immediately — no heart ever appears; the encounter cooldown still applies.
+- **Near-miss** (30% of encounters): each slime walks clear across to the other
+  side's anchor, brushing past the other at the center — no heart ever appears;
+  the encounter cooldown still applies, and the pair **swaps wander halves** (the
+  girl now roams the left half) until the next encounter crosses them back. The
+  swap is why `DuetFrame` carries ordered `(role, segment)` actors instead of
+  fixed hero/girl fields: which color sits on which side now depends on the swap.
 - **EXIT** (25% roll after a celebration, also rolled once at duet start): the girl
   walks off the right edge and is absent for a random 20–60 ticks (4–12 s); she then
   walks back in (`ENTER`) from the edge to her wander half.
@@ -199,9 +203,9 @@ event); the clock already auto-stops when its four consumers unsubscribe.
   110/80/60 confirms the pair renders after the handoff at all widths.
 - 2026-11-30 (user request: more variety): encounters now roll — 30% end in a shy
   near-miss (both walk to the anchors, part again, no heart, cooldown applies) — and
-  a 25% roll (after each celebration, plus once at duet start) sends the girl off
-  the right edge (`EXIT`) for a random 20–60-tick absence during which the hero roams
-  the full row; she returns via `ENTER` walking in from the edge. All randomness is
+  a   25% roll (after each celebration, plus once at duet start) sends the girl off
+  the right edge (`EXIT`) for a random 20–900-tick absence (4–180 s) during which
+  the hero roams the full row; she returns via `ENTER` walking in from the edge. All randomness is
   stubbed through module-level `_chance` / `_absent_duration` in tests (autouse
   deterministic fixture); a seeded random smoke shows pass-bys, absences, and normal
   meetings interleaving.

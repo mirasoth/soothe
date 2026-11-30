@@ -46,6 +46,11 @@ class LoopCardLedger:
         self._lock = asyncio.Lock()
         self._loaded = False
         self._mutations: list[CardMutation] = []
+        # Incremental segment fold: boundaries and their (immutable) card
+        # lists are maintained as mutations arrive instead of re-folding the
+        # whole persisted log on every history fetch.
+        self._boundaries: list[CardMutation] = []
+        self._segment_cards: list[list[MessageData]] = []
 
     @property
     def loop_id(self) -> str:
@@ -90,11 +95,36 @@ class LoopCardLedger:
             self._store.append_mutations(self._loop_id, [header])
             mutations = [header]
 
+        self._recompute_segments(mutations, drop_inconsistent=True)
+
+    def _recompute_segments(
+        self,
+        mutations: list[CardMutation],
+        *,
+        drop_inconsistent: bool,
+    ) -> None:
+        """Fold ``mutations`` into live state plus archived segments.
+
+        Args:
+            mutations: Full mutation log, in sequence order.
+            drop_inconsistent: When True, log-and-skip mutations that fail to
+                fold (cold loads tolerate legacy inconsistencies); when False,
+                inconsistencies raise (internal writes must be consistent).
+        """
         ledger = InMemoryCardLedger(loop_id=self._loop_id)
+        boundaries: list[CardMutation] = []
+        segment_cards: list[list[MessageData]] = []
         for mutation in mutations:
+            if mutation.op == "goal_boundary":
+                boundaries.append(mutation)
+                segment_cards.append(ledger.snapshot())
+                ledger.apply(mutation)
+                continue
             try:
                 ledger.apply(mutation)
             except ValueError as exc:
+                if not drop_inconsistent:
+                    raise
                 logger.warning(
                     "Dropping inconsistent card mutation seq=%d for loop %s: %s",
                     mutation.seq,
@@ -103,6 +133,16 @@ class LoopCardLedger:
                 )
         self._inner = ledger
         self._mutations = mutations
+        self._boundaries = boundaries
+        self._segment_cards = segment_cards
+
+    def _apply_mutation_incremental(self, mutation: CardMutation) -> None:
+        """Apply one freshly persisted mutation to the incremental fold."""
+        if mutation.op == "goal_boundary":
+            self._boundaries.append(mutation)
+            self._segment_cards.append(self._inner.snapshot())
+        self._inner.apply(mutation)
+        self._mutations.append(mutation)
 
     async def append(self, mutation: CardMutation) -> None:
         if not self._loaded:
@@ -112,8 +152,7 @@ class LoopCardLedger:
             # in-memory ledger ahead of disk (memory would otherwise never
             # reload, diverging until restart).
             await asyncio.to_thread(self._store.append_mutations, self._loop_id, [mutation])
-            self._inner.apply(mutation)
-            self._mutations.append(mutation)
+            self._apply_mutation_incremental(mutation)
 
     async def append_many(self, mutations: Iterable[CardMutation]) -> None:
         items = list(mutations)
@@ -125,8 +164,7 @@ class LoopCardLedger:
             # Persist before applying: memory must never run ahead of disk.
             await asyncio.to_thread(self._store.append_mutations, self._loop_id, items)
             for mutation in items:
-                self._inner.apply(mutation)
-            self._mutations.extend(items)
+                self._apply_mutation_incremental(mutation)
 
     async def replace_with(self, mutations: Iterable[CardMutation]) -> None:
         """Rewrite the live segment's card mutations in the persisted log.
@@ -147,11 +185,7 @@ class LoopCardLedger:
                 resequenced.append(dataclasses.replace(mutation, seq=seq))
             all_mutations = [*prefix, *resequenced]
             await asyncio.to_thread(self._store.replace_mutations, self._loop_id, all_mutations)
-            ledger = InMemoryCardLedger(loop_id=self._loop_id)
-            for mutation in all_mutations:
-                ledger.apply(mutation)
-            self._inner = ledger
-            self._mutations = all_mutations
+            self._recompute_segments(all_mutations, drop_inconsistent=False)
             self._loaded = True
 
     def _live_segment_start(self) -> int:
@@ -168,31 +202,15 @@ class LoopCardLedger:
         """Fold the persisted log into ``(boundary marker, cards)`` segments.
 
         Returns the archived segments plus the live tail cards (the fold
-        after the last boundary). Mutation-level splitting keeps segment
-        folds independent, so card ids that repeat across goals never
-        collapse into one another.
+        after the last boundary). Archived segments are maintained
+        incrementally as mutations arrive, so repeated history fetches are
+        O(live segment) instead of O(full mutation log). Mutation-level
+        splitting keeps segment folds independent, so card ids that repeat
+        across goals never collapse into one another.
         """
-        boundaries: list[CardMutation] = []
-        segment_cards: list[list[MessageData]] = []
-        fold = InMemoryCardLedger(loop_id=self._loop_id)
-        for mutation in self._mutations:
-            if mutation.op == "goal_boundary":
-                boundaries.append(mutation)
-                segment_cards.append(fold.snapshot())
-                fold = InMemoryCardLedger(loop_id=self._loop_id)
-                continue
-            try:
-                fold.apply(mutation)
-            except ValueError as exc:
-                logger.warning(
-                    "Dropping inconsistent card mutation seq=%d for loop %s: %s",
-                    mutation.seq,
-                    self._loop_id,
-                    exc,
-                )
         return (
-            list(zip(boundaries, segment_cards, strict=True)),
-            fold.snapshot(),
+            list(zip(self._boundaries, self._segment_cards, strict=True)),
+            self._inner.snapshot(),
         )
 
     def to_mutations_snapshot(

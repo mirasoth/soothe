@@ -1130,12 +1130,15 @@ class ContextEngine:
         self._save_dirty = False
 
     def persistence_snapshot(self) -> tuple[Any, list[dict[str, Any]]]:
-        """Return DAG and ledger payloads for unified goal-boundary persist."""
+        """Return DAG and ledger payloads for unified goal-boundary persist.
+
+        Per-entry dumps are memoized on the ledger entries, so repeated
+        snapshots only serialize newly recorded messages.
+        """
         ledger_data: list[dict[str, Any]] = []
-        for msg, phase in self._ledger.entries():
-            dump = msg.model_dump()
+        for dump, phase, msg_type in self._ledger.dump_entries():
             dump["_phase"] = phase
-            dump["_msg_type"] = type(msg).__name__
+            dump["_msg_type"] = msg_type
             ledger_data.append(dump)
         return self._dag, ledger_data
 
