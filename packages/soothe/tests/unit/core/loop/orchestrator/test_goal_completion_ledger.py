@@ -16,7 +16,7 @@ from soothe.context.planning_models import CompletionStrategy
 from soothe.context.store_sqlite import SqliteContextPersistence
 from soothe.sloop.engine.completion.synthesis import SynthesisGenerator
 from soothe.sloop.orchestrator.runtime_context import LoopPhaseScratch, LoopRuntimeContext
-from soothe.sloop.state.schemas import LoopState, PlanResult
+from soothe.sloop.state.schemas import FollowOn, LoopState, PlanResult
 from soothe.sloop.stations.completion.finalize import node_goal_completion
 from soothe.sloop.utils.messages import LoopAIMessage, LoopHumanMessage
 
@@ -969,7 +969,7 @@ async def test_plan_mode_approve_skips_summary() -> None:
     exec goal should produce a user-facing summary. So finalize must NOT run a
     synthesis stream, write a ``goal_completion`` ledger pair, or surface a
     ``full_output`` — but it must still emit ``completed`` carrying
-    ``follow_on_exec`` so the daemon enqueues the exec goal.
+    ``follow_on`` so the daemon enqueues the exec goal.
     """
     ce = _make_ce()
     loop_state = LoopState(goal="count one to five", thread_id="thr-plan")
@@ -1024,11 +1024,15 @@ async def test_plan_mode_approve_skips_summary() -> None:
         ce=ce,
         goal=goal,
     )
-    # follow_on_exec is set only on plan-mode approve.
-    ctx.scratch.follow_on_exec = {
-        "goal_prompt": "count one to five",
-        "plan_path": "/ws/.soothe/plans/p.md",
-    }
+    # follow_on is set only on plan-mode approve.
+    ctx.scratch.follow_on = FollowOn(
+        follow_on_id="fol_test000001",
+        kind="exec",
+        goal_prompt="count one to five",
+        plan_path="/ws/.soothe/plans/p.md",
+        interaction_mode="agent",
+        confirmation="auto",
+    )
 
     async def fail_gen(self, goal, state):  # noqa: ARG002
         raise AssertionError("plan-mode approve must not run synthesis")
@@ -1054,7 +1058,7 @@ async def test_plan_mode_approve_skips_summary() -> None:
     assert gc_ai[0].content == "## Plan: count\n1, 2, 3, 4, 5"
     assert gc_ai[1].content == "Plan approved by operator."
 
-    # completed event carries follow_on_exec and empty full_output.
+    # completed event carries follow_on and empty full_output.
     completed_payload = next(
         (c.args[1] for c in ctx.emit.await_args_list if c.args and c.args[0] == "completed"),
         None,
@@ -1063,10 +1067,7 @@ async def test_plan_mode_approve_skips_summary() -> None:
     assert completed_payload["result"].full_output == ""
     assert completed_payload["result"].status == "done"
     assert completed_payload["skip_goal_completion_wire_duplicate"] is True
-    assert completed_payload["result"].follow_on_exec == {
-        "goal_prompt": "count one to five",
-        "plan_path": "/ws/.soothe/plans/p.md",
-    }
+    assert completed_payload["result"].follow_on is ctx.scratch.follow_on
 
 
 @pytest.mark.asyncio
@@ -1193,3 +1194,129 @@ async def test_synthesis_usage_reaches_terminal_token_total() -> None:
     assert loop_state.total_tokens_used == 1200
     sm.update_goal_tokens.assert_awaited_once()
     assert sm.update_goal_tokens.await_args.kwargs["total_tokens"] == 1200
+
+
+@pytest.mark.asyncio
+async def test_ask_completion_carries_user_confirmed_follow_on() -> None:
+    """Unified follow-on ask producer: an ask completion parks a user-confirmed handoff.
+
+    The handoff re-runs the original request in agent mode; the daemon parks it
+    (confirmation="user") and the client follow-up bar decides. Agent-mode and
+    plan-mode completions carry no ask handoff.
+    """
+    from soothe.context.models import StepExecution, StepNode
+
+    ce = _make_ce()
+    loop_state = LoopState(goal="diagnose the flaky test", thread_id="thr-ask")
+    goal = GoalNode(description="diagnose the flaky test")
+    ce._dag.add_goal(goal)
+    loop_state.bind_ce(ce, goal.id)
+    await ce.add_step(goal.id, StepNode(id="S1", description="diagnose the flaky test"))
+    await ce.complete_step(
+        goal.id,
+        "S1",
+        StepExecution(
+            tool_call_count=1,
+            output_messages=[
+                {"role": "assistant", "content": "Diagnosis: the fixture leaks state."}
+            ],
+        ),
+    )
+    plan_result = PlanResult(
+        status="done",
+        goal_progress="complete",
+        require_goal_completion=False,
+        full_output="Diagnosis: the fixture leaks state.",
+        evidence_summary="",
+    )
+    pm = StepPlanManagerAdapter(subengine=ce.planning.step, goal_id=goal.id)
+    pm.determine_completion_strategy = Mock(return_value=CompletionStrategy.LEDGER_DIRECT)
+
+    strange_loop = Mock()
+    strange_loop.loop_planner = Mock()
+    strange_loop.loop_planner._model = Mock()
+    strange_loop.core_agent = Mock()
+
+    sm = Mock()
+    sm.record_iteration = AsyncMock()
+    sm.finalize_goal = AsyncMock()
+    sm.update_goal_tokens = AsyncMock()
+
+    ctx = _ctx(
+        loop_state=loop_state,
+        plan_manager=pm,
+        strange_loop=strange_loop,
+        state_manager=sm,
+        plan_result=plan_result,
+        ce=ce,
+        goal=goal,
+    )
+
+    await node_goal_completion(ctx, {"interaction_mode": "ask"})
+
+    completed_payload = next(
+        (c.args[1] for c in ctx.emit.await_args_list if c.args and c.args[0] == "completed"),
+        None,
+    )
+    assert completed_payload is not None
+    sig = completed_payload["result"].follow_on
+    assert sig is not None
+    assert sig.confirmation == "user"
+    assert sig.kind == "exec"
+    assert sig.interaction_mode == "agent"
+    assert sig.goal_prompt == "diagnose the flaky test"
+    assert sig.plan_path is None
+    assert sig.follow_on_id.startswith("fol_")
+
+
+@pytest.mark.asyncio
+async def test_agent_completion_carries_no_ask_follow_on() -> None:
+    """Agent-mode completions do not mint a handoff — execution already ran."""
+    from soothe.context.models import StepExecution, StepNode
+
+    ce = _make_ce()
+    loop_state = LoopState(goal="create a file", thread_id="thr-agent")
+    goal = GoalNode(description="create a file")
+    ce._dag.add_goal(goal)
+    loop_state.bind_ce(ce, goal.id)
+    await ce.add_step(goal.id, StepNode(id="S1", description="create a file"))
+    await ce.complete_step(
+        goal.id,
+        "S1",
+        StepExecution(
+            tool_call_count=1,
+            output_messages=[{"role": "assistant", "content": "created"}],
+        ),
+    )
+    plan_result = PlanResult(status="done", goal_progress="complete", require_goal_completion=False)
+    pm = StepPlanManagerAdapter(subengine=ce.planning.step, goal_id=goal.id)
+    pm.determine_completion_strategy = Mock(return_value=CompletionStrategy.LEDGER_DIRECT)
+
+    strange_loop = Mock()
+    strange_loop.loop_planner = Mock()
+    strange_loop.loop_planner._model = Mock()
+    strange_loop.core_agent = Mock()
+
+    sm = Mock()
+    sm.record_iteration = AsyncMock()
+    sm.finalize_goal = AsyncMock()
+    sm.update_goal_tokens = AsyncMock()
+
+    ctx = _ctx(
+        loop_state=loop_state,
+        plan_manager=pm,
+        strange_loop=strange_loop,
+        state_manager=sm,
+        plan_result=plan_result,
+        ce=ce,
+        goal=goal,
+    )
+
+    await node_goal_completion(ctx, {})
+
+    completed_payload = next(
+        (c.args[1] for c in ctx.emit.await_args_list if c.args and c.args[0] == "completed"),
+        None,
+    )
+    assert completed_payload is not None
+    assert completed_payload["result"].follow_on is None

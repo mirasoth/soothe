@@ -5,8 +5,8 @@
 errors with "Goal completion reached without plan result" when it is None).
 The plan-mode path skips DISPATCH, so the branches that normally set
 ``plan_result`` never ran. These tests pin the contract that approve leaves a
-terminal ``PlanResult`` and the follow-on exec signal on scratch so finalize
-proceeds and enqueues the exec goal.
+terminal ``PlanResult`` and the unified follow-on handoff on scratch so
+finalize proceeds and the daemon enqueues the exec goal.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ def _build_ctx(
         plan_draft_path=plan_path,
         plan_draft_markdown=plan_markdown,
         plan_review_comments=None,
-        follow_on_exec=None,
+        follow_on=None,
         plan_result=None,
         plan_rejected=False,
         decompose_proposals=[],
@@ -94,16 +94,26 @@ def test_approve_sets_terminal_plan_result_on_scratch() -> None:
     assert (pr.full_output or "").strip()  # plan body carried as the goal answer
 
 
-def test_approve_stashes_follow_on_exec_signal() -> None:
-    """approve stashes goal_prompt + plan_path for the daemon to enqueue the exec goal."""
+def test_approve_stashes_follow_on_handoff() -> None:
+    """approve stashes the unified follow-on handoff for the daemon enqueue branch."""
     ctx = _build_ctx()
     out = handle_plan_mode_review_answer(ctx, _state(_approve_answer_state()))
 
     assert out["plan_approved_follow_on"] is True
-    sig = ctx.scratch.follow_on_exec
+    sig = ctx.scratch.follow_on
     assert sig is not None
-    assert sig["plan_path"] == ctx.scratch.plan_draft_path
-    assert sig["goal_prompt"]  # resolved from loop_state.goal
+    assert sig.plan_path == ctx.scratch.plan_draft_path
+    assert sig.goal_prompt  # resolved from loop_state.goal
+    # Unified contract: plan approve is the auto-confirmed exec producer.
+    assert sig.kind == "exec"
+    assert sig.confirmation == "auto"
+    assert sig.interaction_mode == "agent"
+    assert sig.follow_on_id.startswith("fol_")
+    # Each approve mints a distinct handoff id (consume-once key for the daemon).
+    other_ctx = _build_ctx()
+    other_out = handle_plan_mode_review_answer(other_ctx, _state(_approve_answer_state()))
+    assert other_out["plan_approved_follow_on"] is True
+    assert other_ctx.scratch.follow_on.follow_on_id != sig.follow_on_id
 
 
 def test_approve_clears_clarification_channels() -> None:
@@ -115,14 +125,14 @@ def test_approve_clears_clarification_channels() -> None:
     assert out["relay_state"]["inbox"] == []
 
 
-def test_reject_terminates_without_follow_on_exec() -> None:
+def test_reject_terminates_without_follow_on() -> None:
     """Reject finalizes the current goal and does not execute the plan."""
     ctx = _build_ctx()
     out = handle_plan_mode_review_answer(ctx, _state(_reject_answer_state()))
 
     assert out["plan_rejected_terminal"] is True
     assert out["relay_state"]["answers"] == []
-    assert ctx.scratch.follow_on_exec is None
+    assert ctx.scratch.follow_on is None
 
 
 def test_reject_leaves_no_plan_result_to_report() -> None:

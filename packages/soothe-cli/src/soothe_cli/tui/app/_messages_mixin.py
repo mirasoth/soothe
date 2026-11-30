@@ -245,6 +245,18 @@ class _MessagesMixin:
                     loop_id=history_loop_id,
                 )
 
+                # Unified goal follow-on: re-surface the parked handoff bar on
+                # resume so a reconnecting client sees the same pending
+                # handoff the pre-disconnect session showed.
+                if payload.pending_follow_on:
+                    from soothe_cli.tui.widgets.messages.mode_followup_bar import ModeFollowUpBar
+
+                    self._pending_follow_on = dict(payload.pending_follow_on)
+                    with suppress(Exception):
+                        await self._mount_message(
+                            ModeFollowUpBar(follow_on=self._pending_follow_on)
+                        )
+
                 # Scroll once to bottom after history loads
                 def scroll_to_end() -> None:
                     with suppress(NoMatches):
@@ -1193,6 +1205,43 @@ class _MessagesMixin:
                 wire.clarification_mode,
                 interaction_mode=wire.interaction_mode,
             )
+
+    async def confirm_pending_follow_on(
+        self, follow_on: dict[str, Any] | None, *, as_mode: str = "agent"
+    ) -> None:
+        """Confirm a parked goal follow-on handoff (``loop_follow_on`` wire).
+
+        The daemon owns the enqueue — the continuation goal runs in agent
+        mode, or as a plan-mode goal when ``as_mode="plan"``. The adapter's
+        pending state is cleared regardless of the wire outcome: the bar is
+        gone and a failed send surfaces via the daemon-side park (the
+        operator can re-confirm from a resumed session).
+        """
+        handoff = follow_on if isinstance(follow_on, dict) else self._pending_follow_on
+        self._pending_follow_on = None
+        handoff_id = str((handoff or {}).get("follow_on_id") or "").strip()
+        session = getattr(self, "_daemon_session", None)
+        if session is None or not handoff_id:
+            self.notify(
+                "Follow-on handoff unavailable — send your message manually.",
+                severity="warning",
+                timeout=5,
+            )
+            return
+        await session.send_follow_on_confirm(handoff_id, as_mode=as_mode)
+
+    async def dismiss_pending_follow_on(self, follow_on: dict[str, Any] | None = None) -> None:
+        """Dismiss a parked goal follow-on handoff (``loop_follow_on`` wire)."""
+        handoff = follow_on if isinstance(follow_on, dict) else self._pending_follow_on
+        self._pending_follow_on = None
+        handoff_id = str((handoff or {}).get("follow_on_id") or "").strip()
+        session = getattr(self, "_daemon_session", None)
+        if session is None or not handoff_id:
+            return
+        try:
+            await session.send_follow_on_dismiss(handoff_id)
+        except Exception:  # noqa: BLE001 — dismissal must never surface as an error
+            logger.debug("follow_on_dismiss send failed", exc_info=True)
 
     def cycle_composer_mode(self) -> None:
         """Advance composer mode and refresh the status-bar badge.

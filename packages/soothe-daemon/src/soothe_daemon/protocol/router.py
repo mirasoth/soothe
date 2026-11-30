@@ -223,6 +223,15 @@ def _queue_options_from_daemon_message(msg: dict[str, Any]) -> dict[str, Any]:
         if isinstance(raw_plan_path, str) and raw_plan_path.strip()
         else None
     )
+    # Unified goal follow-on: the handoff id stamped by the engine's enqueue
+    # branch; carried on the follow-on goal's input for consume-once
+    # idempotency and goal lineage tracking.
+    raw_follow_on_id = msg.get("_follow_on_id")
+    follow_on_id: str | None = (
+        str(raw_follow_on_id).strip()
+        if isinstance(raw_follow_on_id, str) and raw_follow_on_id.strip()
+        else None
+    )
     raw_rail_id = msg.get("autopilot_rail_id")
     autopilot_rail_id: str | None = (
         str(raw_rail_id).strip() if isinstance(raw_rail_id, str) and raw_rail_id.strip() else None
@@ -243,6 +252,7 @@ def _queue_options_from_daemon_message(msg: dict[str, Any]) -> dict[str, Any]:
         "clarification_answers": clarification_answers,
         "resume_interrupted": bool(msg.get("resume_interrupted", False)),
         "approved_plan_path": approved_plan_path,
+        "follow_on_id": follow_on_id,
         "autopilot_rail_id": autopilot_rail_id,
     }
 
@@ -2601,6 +2611,42 @@ class MessageRouter:
 
         await self._send_response(client_id, request_id, {"applied": applied})
 
+    async def _handle_loop_follow_on(self, client_id: Any, msg: dict[str, Any]) -> None:
+        """Follow-on handoff control signal (confirm / dismiss) — never a turn.
+
+        Validates the wire shape and enqueues a durable dispatcher entry; the
+        loop worker's control-plane branch consumes it without binding a
+        checkpoint or broadcasting ``running``.
+        """
+        d = self._daemon
+        request_id = msg.get("request_id")
+        loop_id = str(msg.get("loop_id") or "").strip()
+        action = str(msg.get("action") or "").strip()
+        follow_on_id = str(msg.get("follow_on_id") or "").strip()
+        if not loop_id or action not in ("confirm", "dismiss") or not follow_on_id:
+            await d._send_client_message(
+                client_id,
+                build_error_response(
+                    ErrorCode.INVALID_REQUEST,
+                    "loop_id, follow_on_id and action (confirm|dismiss) required",
+                    request_id=request_id,
+                ),
+            )
+            return
+        as_mode = str(msg.get("as_mode") or "agent").strip()
+        if as_mode not in ("agent", "plan"):
+            as_mode = "agent"
+        await d._loop_input_dispatcher.enqueue(
+            loop_id,
+            {
+                "type": f"follow_on_{action}",
+                "follow_on_id": follow_on_id,
+                "as_mode": as_mode,
+                "client_id": client_id,
+            },
+        )
+        await self._send_response(client_id, request_id, {"queued": True, "action": action})
+
     async def _handle_loop_history_fetch(self, client_id: Any, msg: dict[str, Any]) -> None:
         """Return goal display snapshots plus live card tail."""
         d = self._daemon
@@ -2640,6 +2686,11 @@ class MessageRouter:
             )
             context_tokens = await self._read_loop_token_total(loop_id_str)
             payload["context_tokens"] = context_tokens
+            # Unified goal follow-on: surface the parked user-confirmed
+            # handoff so a reconnecting client re-mounts the follow-up bar.
+            parked = getattr(d, "_pending_follow_ons", {}).get(loop_id_str)
+            if isinstance(parked, dict) and parked:
+                payload["pending_follow_on"] = parked
         except Exception as exc:
             await d._send_client_message(
                 client_id,

@@ -9,6 +9,7 @@ worker rehydrates on resume.
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -43,7 +44,7 @@ class ScratchProjection:
     plan_draft_markdown: str | None = None
     plan_review_comments: str | None = None
     decompose_proposals: list[Any] = field(default_factory=list)
-    follow_on_exec: dict[str, Any] | None = None
+    follow_on: dict[str, Any] | None = None
     plan_rejected: bool = False
 
 
@@ -110,7 +111,7 @@ def project_scratch(scratch: LoopPhaseScratch) -> ScratchProjection:
         decompose_proposals=_serialize_model_list(
             getattr(scratch, "decompose_proposals", []) or []
         ),
-        follow_on_exec=dict(getattr(scratch, "follow_on_exec", {}) or {}) or None,
+        follow_on=_serialize_model(getattr(scratch, "follow_on", None)),
         plan_rejected=bool(getattr(scratch, "plan_rejected", False)),
     )
 
@@ -176,10 +177,36 @@ def hydrate_scratch(scratch: LoopPhaseScratch, projection: ScratchProjection) ->
         scratch.decompose_proposals = _hydrate_model_list(
             projection.decompose_proposals, DecompositionProposal
         )
-    if projection.follow_on_exec is not None and getattr(scratch, "follow_on_exec", None) is None:
-        scratch.follow_on_exec = dict(projection.follow_on_exec) or None
+    if projection.follow_on is not None and getattr(scratch, "follow_on", None) is None:
+        from soothe.sloop.state.schemas import FollowOn
+
+        scratch.follow_on = _deserialize_follow_on(projection.follow_on, FollowOn)
     if projection.plan_rejected and not getattr(scratch, "plan_rejected", False):
         scratch.plan_rejected = True
+
+
+def _deserialize_follow_on(raw: Any, model_cls: type) -> Any:
+    """Rebuild a ``FollowOn`` handoff from its projected dict form.
+
+    Wraps the one-release legacy relay-state shape (``follow_on_exec``:
+    ``{goal_prompt, plan_path}``, written before the unified follow_on
+    contract) so an in-flight plan approval resumed after an upgrade keeps
+    its handoff instead of silently dropping it.
+    """
+    sig = _deserialize_model(raw, model_cls)
+    if sig is not None:
+        return sig
+    if isinstance(raw, Mapping):
+        plan_path = raw.get("plan_path")
+        return model_cls(
+            follow_on_id=f"fol_legacy_{uuid.uuid4().hex[:12]}",
+            kind="exec",
+            goal_prompt=str(raw.get("goal_prompt") or ""),
+            plan_path=str(plan_path) if isinstance(plan_path, str) and plan_path else None,
+            interaction_mode="agent",
+            confirmation="auto",
+        )
+    return None
 
 
 def _fallback_plan_markdown_from_disk(path: str) -> str | None:
@@ -301,7 +328,7 @@ def build_relay_state_update(
             "plan_draft_markdown": projection.plan_draft_markdown,
             "plan_review_comments": projection.plan_review_comments,
             "decompose_proposals": projection.decompose_proposals,
-            "follow_on_exec": projection.follow_on_exec,
+            "follow_on": projection.follow_on,
             "plan_rejected": projection.plan_rejected,
         }
     return {"relay_state": state}
@@ -328,7 +355,13 @@ def hydrate_scratch_from_relay_state(
         plan_draft_markdown=scratch_state.get("plan_draft_markdown"),
         plan_review_comments=scratch_state.get("plan_review_comments"),
         decompose_proposals=list(scratch_state.get("decompose_proposals") or []),
-        follow_on_exec=scratch_state.get("follow_on_exec"),
+        follow_on=(
+            scratch_state.get("follow_on")
+            # One-release checkpoint alias: relay channels written before the
+            # follow_on rename carry the legacy key; in-flight plan approvals
+            # resumed after an upgrade must not lose their handoff.
+            or scratch_state.get("follow_on_exec")
+        ),
         plan_rejected=bool(scratch_state.get("plan_rejected", False)),
     )
     hydrate_scratch(scratch, projection)

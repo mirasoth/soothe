@@ -105,13 +105,97 @@ class DaemonHandlersMixin:
             return
         await self._message_router.dispatch(client_id, msg)
 
+    async def _handle_follow_on_signal(
+        self, loop_id: str, msg_type: str, msg: dict[str, Any]
+    ) -> None:
+        """Handle a unified goal follow-on handoff signal (never starts a turn).
+
+        - ``follow_on_park``: record a user-confirmed handoff minted by the
+          engine's follow-on branch. The registry survives daemon restarts
+          because park entries are durable dispatcher rows replayed by
+          ``recover_pending_inputs``.
+        - ``follow_on_confirm``: validate the handoff id against the parked
+          record, consume it, and enqueue the continuation goal turn (agent
+          mode, or plan mode when ``as_mode="plan"``).
+        - ``follow_on_dismiss``: drop the parked handoff.
+        """
+        follow_on_id = str(msg.get("follow_on_id") or "").strip()
+        pending = self._pending_follow_ons.get(loop_id)
+
+        if msg_type == "follow_on_park":
+            follow_on = msg.get("follow_on")
+            parked_id = str((follow_on or {}).get("follow_on_id") or "").strip()
+            if (
+                not isinstance(follow_on, dict)
+                or not parked_id
+                or not str(follow_on.get("goal_prompt") or "").strip()
+            ):
+                logger.warning("[follow_on] ignoring malformed park loop=%s", (loop_id or "?")[:16])
+                return
+            self._pending_follow_ons[loop_id] = dict(follow_on)
+            logger.info("[follow_on] parked loop=%s follow_on=%s", loop_id[:16], parked_id)
+            return
+
+        if msg_type == "follow_on_dismiss":
+            if pending and (not follow_on_id or pending.get("follow_on_id") == follow_on_id):
+                self._pending_follow_ons.pop(loop_id, None)
+                logger.info(
+                    "[follow_on] dismissed loop=%s follow_on=%s",
+                    loop_id[:16],
+                    follow_on_id or pending.get("follow_on_id"),
+                )
+            else:
+                logger.debug(
+                    "[follow_on] dismiss without matching parked handoff loop=%s", loop_id[:16]
+                )
+            return
+
+        # follow_on_confirm
+        if not pending:
+            logger.warning(
+                "[follow_on] confirm without parked handoff loop=%s id=%s",
+                loop_id[:16],
+                follow_on_id,
+            )
+            return
+        if follow_on_id and pending.get("follow_on_id") != follow_on_id:
+            logger.warning("[follow_on] confirm id mismatch loop=%s", loop_id[:16])
+            return
+        goal_prompt = str(pending.get("goal_prompt") or "").strip()
+        self._pending_follow_ons.pop(loop_id, None)
+        if not goal_prompt:
+            return
+        as_mode = str(msg.get("as_mode") or "agent").strip()
+        if as_mode not in ("agent", "plan"):
+            as_mode = "agent"
+        handoff_id = str(pending.get("follow_on_id") or "").strip() or None
+        await self._loop_input_dispatcher.enqueue(
+            loop_id,
+            {
+                "type": "input",
+                "text": goal_prompt,
+                "client_id": msg.get("client_id"),
+                "interaction_mode": "plan" if as_mode == "plan" else None,
+                "_approved_plan_path": pending.get("plan_path"),
+                "_auto_enqueued_exec": True,
+                "_follow_on_id": handoff_id,
+            },
+        )
+        logger.info(
+            "[follow_on] confirmed continuation goal loop=%s follow_on=%s as_mode=%s",
+            loop_id[:16],
+            handoff_id,
+            as_mode,
+        )
+
     async def _process_loop_input_message(self, loop_id: str, msg: dict[str, Any]) -> None:
         """Process one loop-scoped message from `LoopInputDispatcher`.
 
         Supported `msg["type"]` values for user turns: `input` (normalized queue
         payload from `loop_input` RPC) or `loop_input` (wire-shaped dict with
-        `content`). Other types are ignored with a warning except `command` and
-        `command_request`, which are handled above.
+        `content`). Other types are ignored with a warning except `command`,
+        `command_request`, and the follow-on handoff signals (`follow_on_park`,
+        `follow_on_confirm`, `follow_on_dismiss`), which never start a turn.
         """
         from soothe_daemon.runtime.loop_dispatcher import bind_execution_thread_for_loop
 
@@ -122,6 +206,11 @@ class DaemonHandlersMixin:
             set_client_id(str(client_id))
 
         msg_type = msg.get("type", "")
+        # Follow-on handoff signals are control-plane: no checkpoint binding,
+        # no running broadcast, no turn. Handle before any of those run.
+        if msg_type in ("follow_on_park", "follow_on_confirm", "follow_on_dismiss"):
+            await self._handle_follow_on_signal(loop_id, msg_type, msg)
+            return
         try:
             checkpoint_thread_id = await bind_execution_thread_for_loop(self, loop_id)
         except Exception as exc:
@@ -233,6 +322,7 @@ class DaemonHandlersMixin:
                     resume_interrupted=bool(qo.get("resume_interrupted", False)),
                     approved_plan_path=qo.get("approved_plan_path"),
                     autopilot_rail_id=qo.get("autopilot_rail_id"),
+                    follow_on_id=qo.get("follow_on_id"),
                 )
         except Exception:
             logger.exception("Daemon loop input handler error")

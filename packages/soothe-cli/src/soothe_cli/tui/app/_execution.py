@@ -1456,7 +1456,7 @@ class _ExecutionMixin:
             self._chat_input.set_cursor_active(active=True)
 
         # When a plan-approve follow-on exec goal is pending (set by
-        # ``STRANGE_LOOP_COMPLETED`` carrying ``follow_on_exec``), the daemon
+        # ``STRANGE_LOOP_COMPLETED`` carrying ``follow_on``), the daemon
         # is about to enqueue / has already enqueued the exec goal. The
         # ``_daemon_loop_is_live`` probe + worker startup below takes a
         # network round-trip during which the thinking row would otherwise

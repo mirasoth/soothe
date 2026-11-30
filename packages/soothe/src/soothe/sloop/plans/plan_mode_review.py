@@ -25,7 +25,7 @@ from soothe.sloop.plans.artifact import (
 )
 from soothe.sloop.plans.plan_synthesizer import synthesize_plan
 from soothe.sloop.relay.channel import recorded_answers
-from soothe.sloop.state.schemas import PlanResult
+from soothe.sloop.state.schemas import FollowOn, PlanResult
 from soothe.sloop.utils.goal_text import resolve_user_request
 from soothe.sloop.utils.messages import last_ledger_ai_content
 
@@ -289,7 +289,7 @@ def handle_plan_mode_review_answer(
 ) -> dict[str, Any]:
     """Handle approve / reject / refine after plan-mode review.
 
-    On approve: stash a follow-on exec signal on `ctx.scratch.follow_on_exec`
+    On approve: stash a follow-on handoff on `ctx.scratch.follow_on`
     and set `plan_approved_follow_on` so routers finalize the plan-mode goal
     (its root already completed during exploration). The daemon enqueues a
     fresh exec goal carrying the approved plan path. Record the action in the
@@ -329,7 +329,7 @@ def handle_plan_mode_review_answer(
         # plan-mode root already executed and completed (with decompose_task
         # stripped), so grounding there would leave ready_steps() empty and
         # route to an Eval step instead of executing the plan. Instead, stash
-        # a follow-on exec signal for the finalize node to attach to the
+        # a follow-on handoff for the finalize node to attach to the
         # ``completed`` event; the daemon enqueues a fresh exec goal carrying
         # the approved plan path, which DISPATCH grounds onto its own fresh
         # root in agent mode (decompose_task available).
@@ -338,16 +338,20 @@ def handle_plan_mode_review_answer(
             or ctx.loop_state.goal
             or "Execute the approved plan"
         )
-        ctx.scratch.follow_on_exec = {
-            "goal_prompt": goal_prompt,
-            "plan_path": str(path) if path else None,
-        }
+        ctx.scratch.follow_on = FollowOn(
+            follow_on_id=f"fol_{uuid.uuid4().hex[:12]}",
+            kind="exec",
+            goal_prompt=goal_prompt,
+            plan_path=str(path) if path else None,
+            interaction_mode="agent",
+            confirmation="auto",
+        )
         # Bug #4: ``route_after_plan_review`` routes approve → FINALIZE, and
         # ``node_goal_completion`` requires ``ctx.scratch.plan_result`` (it
         # fatally errors with "Goal completion reached without plan result" when
         # it is None). The plan-mode path skips DISPATCH, so the dispatch/agent
         # branches that normally set ``plan_result`` never ran. Build a terminal
-        # PlanResult here so finalize proceeds, attaches ``follow_on_exec`` to
+        # PlanResult here so finalize proceeds, attaches ``follow_on`` to
         # the ``completed`` event, and enqueues the exec goal. ``status="done"``
         # marks the plan-mode goal terminal and ``require_goal_completion=False``
         # selects the ``ledger_direct`` completion strategy — the plan body is

@@ -81,6 +81,20 @@ class _LoopHeartbeatHandle:
             await task
 
 
+def _follow_on_wire(follow_on: Any) -> dict[str, Any] | None:
+    """Serialize a scratch ``FollowOn`` handoff onto the ``completed`` wire event.
+
+    Accepts a ``FollowOn`` model (plan-mode approve producer) and returns its
+    JSON-safe dict form; ``None``/unset values pass through as ``None``.
+    """
+    dump = getattr(follow_on, "model_dump", None)
+    if callable(dump):
+        return dump(mode="json")  # type: ignore[no-any-return]
+    if isinstance(follow_on, dict):
+        return dict(follow_on)
+    return None
+
+
 def _start_loop_heartbeat(config: Any, loop_id: str) -> _LoopHeartbeatHandle:
     """Spawn a background task that ticks `updated_at` for `loop_id`.
 
@@ -1034,9 +1048,9 @@ class StrangeLoopMixin:
                             goal=display_goal,  # Pass goal for CLI trophy display
                             completion_summary=completion_summary,
                             total_steps=n_act_steps,
-                            # Bug #3: forward plan-mode approve follow-on exec
-                            # signal so the daemon auto-enqueues the exec goal.
-                            follow_on_exec=getattr(final_result, "follow_on_exec", None),
+                            # Bug #3: forward the plan-mode approve follow-on
+                            # handoff so the daemon enqueues the exec goal.
+                            follow_on=_follow_on_wire(getattr(final_result, "follow_on", None)),
                             total_tokens_used=completed_total,
                             token_usage_source=(
                                 str(event_data.get("token_usage_source") or "")

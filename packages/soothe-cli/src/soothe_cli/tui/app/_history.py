@@ -111,6 +111,7 @@ class _HistoryMixin:
             return _LoopHistoryPayload([], 0)
 
         context_tokens = int(getattr(response, "context_tokens", 0) or 0)
+        pending_follow_on = getattr(response, "pending_follow_on", None)
         goals_raw = getattr(response, "goals", []) or []
         goal_dicts = tuple(g for g in goals_raw if isinstance(g, dict))
 
@@ -123,7 +124,9 @@ class _HistoryMixin:
                 wire_cards.append(card)
 
         if not wire_cards:
-            return _LoopHistoryPayload([], context_tokens, goal_dicts)
+            return _LoopHistoryPayload(
+                [], context_tokens, goal_dicts, pending_follow_on=pending_follow_on
+            )
 
         try:
             data = [card_from_wire_dict(c) for c in wire_cards]
@@ -133,11 +136,15 @@ class _HistoryMixin:
                 loop_id,
                 exc_info=True,
             )
-            return _LoopHistoryPayload([], context_tokens, goal_dicts)
+            return _LoopHistoryPayload(
+                [], context_tokens, goal_dicts, pending_follow_on=pending_follow_on
+            )
 
         data = sanitize_resume_display_cards(merge_consecutive_assistant_cards(data))
 
-        return _LoopHistoryPayload(data, context_tokens, goal_dicts)
+        return _LoopHistoryPayload(
+            data, context_tokens, goal_dicts, pending_follow_on=pending_follow_on
+        )
 
     async def _show_goal_history(self) -> None:
         """Render structured goal history snapshots."""

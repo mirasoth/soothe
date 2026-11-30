@@ -56,6 +56,7 @@ def test_queue_options_from_daemon_message_defaults() -> None:
         "clarification_answers": None,
         "resume_interrupted": False,
         "approved_plan_path": None,
+        "follow_on_id": None,
         "autopilot_rail_id": None,
     }
 
@@ -407,3 +408,59 @@ async def test_loop_input_intake_scope_enqueues(
     body = enqueue.await_args.args[1]
     assert body["intake_scope"] == "complex"
     assert not sent or sent[-1][1].get("type") != "error"
+
+
+def test_loop_follow_on_handler_requires_shape() -> None:
+    """loop_follow_on validates loop_id, follow_on_id and action."""
+    import asyncio
+
+    captured: dict[str, Any] = {}
+
+    class _StubDaemon:
+        async def _send_client_message(self, client_id: Any, msg: dict[str, Any]) -> None:
+            captured["error"] = msg
+
+    class _StubRouter:
+        _daemon = _StubDaemon()
+
+        _handle_loop_follow_on = MessageRouter._handle_loop_follow_on
+
+        async def _send_response(self, client_id: Any, request_id: Any, payload: Any) -> None:
+            captured["response"] = payload
+
+    router = _StubRouter()
+    # Missing everything → error response, nothing enqueued.
+    asyncio.run(router._handle_loop_follow_on("c1", {}))
+    assert "error" in captured and "response" not in captured
+
+    # Missing action → error response.
+    asyncio.run(
+        router._handle_loop_follow_on("c1", {"loop_id": "loop-1", "follow_on_id": "fol_abc123"})
+    )
+    assert "error" in captured
+
+    # Valid shape → queued response + durable dispatcher entry.
+    class _StubDaemonWithDispatch(_StubDaemon):
+        _loop_input_dispatcher = SimpleNamespace(enqueue=AsyncMock())
+
+    router2 = _StubRouter()
+    router2._daemon = _StubDaemonWithDispatch()  # type: ignore[assignment]
+    asyncio.run(
+        router2._handle_loop_follow_on(
+            "c1",
+            {
+                "loop_id": "loop-1",
+                "follow_on_id": "fol_abc123",
+                "action": "confirm",
+                "as_mode": "plan",
+            },
+        )
+    )
+    assert captured["response"] == {"queued": True, "action": "confirm"}
+    dispatch = router2._daemon._loop_input_dispatcher  # type: ignore[attr-defined]
+    dispatch.enqueue.assert_awaited_once()
+    loop_id, payload = dispatch.enqueue.await_args.args
+    assert loop_id == "loop-1"
+    assert payload["type"] == "follow_on_confirm"
+    assert payload["follow_on_id"] == "fol_abc123"
+    assert payload["as_mode"] == "plan"

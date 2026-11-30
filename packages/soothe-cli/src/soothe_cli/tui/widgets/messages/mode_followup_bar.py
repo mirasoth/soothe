@@ -5,16 +5,22 @@ ladder without asking the user to Shift+Tab manually. Styled like the
 plan-review card (``StructuredAskUserWidget``): numbered options with a
 ``❯`` keyboard highlight instead of buttons.
 
-- **Draft a plan** flips the sticky composer mode to Plan (read-only
-  research → plan review);
-- **Execute in agent mode** flips it to the default agent mode.
+The bar is the client face of a parked goal follow-on handoff (unified
+follow-on contract): the daemon parked the handoff at turn terminal and the
+operator decides here.
+
+- **Execute in agent mode** confirms the handoff for agent execution
+  (``follow_on_confirm`` with ``as_mode="agent"``);
+- **Draft a plan** confirms it as a plan-mode goal (``as_mode="plan"``) —
+  the plan review approve then walks the existing exec continuation.
 
 Interaction mirrors the plan-review card: click an option row to apply it
 directly, or click the card and drive it from the keyboard (↑/↓ to move the
-highlight, Enter or ``1``/``2`` to apply, Esc to dismiss). Selecting only
-changes the sticky composer mode (badge + notify) and refocuses the chat
-input — the user still types the next turn themselves. The bar removes
-itself after a selection so the transcript stays clean.
+highlight, Enter or ``1``/``2`` to apply, Esc to dismiss). Confirming sends
+the ``loop_follow_on`` wire signal (the daemon owns the enqueue), aligns the
+sticky composer mode badge, and refocuses the chat input. Esc dismisses the
+handoff on the daemon side too. The bar removes itself after a selection so
+the transcript stays clean.
 
 Like every transcript card, the bar never steals focus from the chat input
 on mount (IG-CLNT-005); keyboard mode starts after a click on the card.
@@ -47,24 +53,24 @@ _OPTIONS: tuple[tuple[str, str, str, str], ...] = (
         _PLAN_ROW_ID,
         "plan",
         "Draft a plan",
-        "Switch to Plan mode — your next message drafts a plan for review.",
+        "Continue as a Plan-mode goal — the plan review approve then executes.",
     ),
     (
         _EXEC_ROW_ID,
         "auto",
         "Execute in agent mode",
-        "Switch to agent mode — your next message runs with full tools.",
+        "Confirm the handoff — the implementation runs now with full tools.",
     ),
 )
 
 _NOTIFY_BY_MODE: dict[str, str] = {
-    "plan": "Composer set to Plan mode — describe the goal to draft a plan.",
-    "auto": "Composer set to agent mode — describe the change to execute.",
+    "plan": "Handoff confirmed — drafting a plan for review.",
+    "auto": "Handoff confirmed — executing in agent mode.",
 }
 
 
 class ModeFollowUpBar(Vertical):
-    """Keyboard-selectable mode follow-ups under an Ask-mode answer."""
+    """Keyboard-selectable follow-on handoff confirmations under an Ask-mode answer."""
 
     can_focus = True
 
@@ -129,8 +135,9 @@ class ModeFollowUpBar(Vertical):
     }
     """
 
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(self, *, follow_on: dict[str, Any] | None = None, **kwargs: Any) -> None:
         super().__init__(**kwargs)
+        self._follow_on = dict(follow_on) if isinstance(follow_on, dict) else {}
         self._highlighted = 0
         self._applied = False
 
@@ -204,11 +211,17 @@ class ModeFollowUpBar(Vertical):
         await self._apply(index)
 
     async def action_dismiss(self) -> None:
-        """Remove the bar without changing the mode; refocus the chat input."""
+        """Dismiss the bar and the parked handoff; refocus the chat input."""
         if self._applied:
             return
         self._applied = True
         app = self.app
+        dismiss = getattr(app, "dismiss_pending_follow_on", None)
+        if callable(dismiss):
+            try:
+                await dismiss(self._follow_on)
+            except Exception:  # noqa: BLE001 — resilient adapter error handling
+                logger.debug("Failed to dismiss pending follow-on", exc_info=True)
         focus = getattr(app, "focus_primary_input", None)
         if callable(focus):
             focus()
@@ -243,11 +256,22 @@ class ModeFollowUpBar(Vertical):
         await self._apply_mode(mode, message)
 
     async def _apply_mode(self, mode: str, message: str) -> None:
-        """Flip the composer mode, surface the change, refocus input, remove."""
+        """Confirm the handoff (as_mode per the option), align badge, remove.
+
+        The composer mode flip is a badge side effect only — the daemon owns
+        the follow-on enqueue (same contract as plan-review approve).
+        """
         app = self.app
+        as_mode = "plan" if mode == "plan" else "agent"
+        confirm = getattr(app, "confirm_pending_follow_on", None)
+        if callable(confirm):
+            try:
+                await confirm(self._follow_on, as_mode=as_mode)
+            except Exception:  # noqa: BLE001 — resilient adapter error handling
+                logger.debug("Failed to confirm pending follow-on", exc_info=True)
         apply = getattr(app, "apply_composer_mode", None)
         if callable(apply):
-            apply(mode, notify_message=message)
+            apply("plan" if as_mode == "plan" else "auto", notify_message=message)
         focus = getattr(app, "focus_primary_input", None)
         if callable(focus):
             focus()

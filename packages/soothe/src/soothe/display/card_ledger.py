@@ -164,6 +164,8 @@ def build_goal_boundary_mutation(
     completed_at: str = "",
     duration_ms: int = 0,
     tokens_used: int = 0,
+    pending_follow_on: dict[str, Any] | None = None,
+    follow_on_id: str | None = None,
 ) -> CardMutation:
     """Make the marker that terminates one goal's display segment.
 
@@ -171,6 +173,10 @@ def build_goal_boundary_mutation(
     ``goal_completion_text`` carries the same bytes the client saw streamed,
     written synchronously at turn terminal so resume never depends on
     card-ingest timing.
+
+    ``pending_follow_on`` parks a user-confirmed goal handoff on the boundary
+    (unified goal follow-on); ``follow_on_id`` marks a boundary as the
+    execution of a handoff minted by the origin goal (lineage).
     """
     return CardMutation(
         seq=seq,
@@ -188,6 +194,8 @@ def build_goal_boundary_mutation(
             "completed_at": completed_at,
             "duration_ms": duration_ms,
             "tokens_used": tokens_used,
+            "pending_follow_on": pending_follow_on,
+            "follow_on_id": follow_on_id,
         },
     )
 

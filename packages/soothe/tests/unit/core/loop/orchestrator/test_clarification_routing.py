@@ -141,7 +141,7 @@ def test_route_after_clarification_routes_answered_plan_review_to_plan_review() 
     The fix routes to PLAN_REVIEW so ``handle_plan_mode_review_answer``
     (gated on ``relay_state.answer``) processes the approve and sets
     ``plan_approved_follow_on`` / ``scratch.plan_result`` /
-    ``scratch.follow_on_exec``; ``route_after_plan_review`` then routes to
+    ``scratch.follow_on``; ``route_after_plan_review`` then routes to
     FINALIZE.
     """
     from soothe.sloop.clarification.origins import ORIGIN_PLAN_MODE_REVIEW

@@ -46,6 +46,30 @@ _MAX_FULL_RESPONSE_CHARS = 100_000
 _TOOL_BATCH_TICK_S = 0.05
 
 
+def _extract_follow_on(data: Any) -> dict[str, Any] | None:
+    """Extract the unified follow-on handoff from a ``completed`` event payload.
+
+    Reads ``follow_on`` (the current wire contract). One-release alias: runner
+    packages older than the rename carry ``follow_on_exec`` (plan-mode approve
+    only) — normalized to the current shape with ``confirmation="auto"`` so
+    both producers flow through the same enqueue branch below.
+    """
+    if not isinstance(data, dict):
+        return None
+    raw = data.get("follow_on")
+    if isinstance(raw, dict) and raw:
+        return dict(raw)
+    legacy = data.get("follow_on_exec")
+    if isinstance(legacy, dict) and legacy:
+        return {
+            **legacy,
+            "kind": "exec",
+            "interaction_mode": "agent",
+            "confirmation": "auto",
+        }
+    return None
+
+
 class QueryAdmission(StrEnum):
     """Result of daemon query admission under `_query_state_lock`."""
 
@@ -1084,6 +1108,7 @@ class QueryEngine:
         resume_interrupted: bool = False,
         approved_plan_path: str | None = None,
         autopilot_rail_id: str | None = None,
+        follow_on_id: str | None = None,
     ) -> None:
         """Stream a query through subprocess workers and broadcast events."""
         d = self._daemon
@@ -1269,10 +1294,14 @@ class QueryEngine:
         phase_tagged_assistant_written = [False]
         turn_stream_end_emitted = False
         turn_cancelled = False
-        # Bug #3: plan-mode approve follow-on exec signal, captured from the
+        # Unified goal follow-on (Bug #3 generalization): captured from the
         # ``strange_loop.completed`` chunk and consumed after the stream ends
-        # to auto-enqueue the exec goal carrying the approved plan.
-        follow_on_exec: dict[str, str | None] | None = None
+        # by the single follow-on enqueue branch (any producing mode).
+        follow_on: dict[str, Any] | None = None
+        # confirmation="user" handoff parked for the goal boundary: not
+        # enqueued automatically — the operator confirms via the client
+        # follow-up bar. Read by the boundary commit below.
+        follow_on_park: dict[str, Any] | None = None
 
         async def _run_stream() -> None:
             nonlocal turn_cancelled
@@ -1377,6 +1406,7 @@ class QueryEngine:
                     resume_interrupted=resume_interrupted,
                     approved_plan_path=approved_plan_path,
                     autopilot_rail_id=autopilot_rail_id,
+                    follow_on_id=follow_on_id,
                 )
                 run_workspace = run_request.resolve_workspace_path()
                 loop_runner = d._runner_factory.create_runner(_runner_key)
@@ -1445,7 +1475,7 @@ class QueryEngine:
 
                 async def _process_stream() -> None:
                     nonlocal chunk_count, warning_sent, full_response_chars, goal_completion_chars
-                    nonlocal follow_on_exec
+                    nonlocal follow_on, follow_on_park
                     # Scope cancellation to this stream task only. The daemon keeps a
                     # single ``_current_query_task`` pointer that concurrent queries
                     # overwrite; checking that global slot caused unrelated finished
@@ -1546,9 +1576,10 @@ class QueryEngine:
                                 mode == "custom"
                                 and isinstance(data, dict)
                                 and data.get("type") == STRANGE_LOOP_COMPLETED
-                                and data.get("follow_on_exec")
                             ):
-                                follow_on_exec = data["follow_on_exec"]
+                                extracted = _extract_follow_on(data)
+                                if extracted:
+                                    follow_on = extracted
                             outputs = await coalescer.ingest(ns_tuple, mode, data)
                             if outputs:
                                 await self._broadcast_coalescer_outputs(
@@ -1573,14 +1604,43 @@ class QueryEngine:
                     )
                     await _ensure_turn_stream_end()
 
-                    # Bug #3: plan-mode approve enqueues a follow-on exec goal
-                    # carrying the approved plan (agent mode so decompose_task
-                    # is available). Runs after the plan-mode goal's stream ends
-                    # and before the worker is released to idle. Guarded by
+                    # Unified goal follow-on enqueue branch (Bug #3
+                    # generalization): consumes any ``follow_on`` handoff
+                    # regardless of the producing mode (plan approve today).
+                    # Runs after the producing goal's stream ends and before
+                    # the worker is released to idle. Guarded by
                     # turn_completed so a crash/timeout never auto-enqueues.
-                    if turn_completed_via_coalescer and follow_on_exec and effective_loop_id:
-                        exec_prompt = str(follow_on_exec.get("goal_prompt") or "").strip()
-                        exec_plan_path = follow_on_exec.get("plan_path")
+                    if turn_completed_via_coalescer and follow_on and effective_loop_id:
+                        exec_prompt = str(follow_on.get("goal_prompt") or "").strip()
+                        exec_plan_path = follow_on.get("plan_path")
+                        handoff_id = str(follow_on.get("follow_on_id") or "").strip() or None
+                        if str(follow_on.get("confirmation") or "auto") == "user":
+                            # Park instead of enqueue: the operator decides via
+                            # the client follow-up bar (follow_on_confirm /
+                            # follow_on_dismiss signals). The park is a durable
+                            # dispatcher row — restarts restore the registry.
+                            follow_on_park = dict(follow_on)
+                            try:
+                                await d._loop_input_dispatcher.enqueue(
+                                    effective_loop_id,
+                                    {
+                                        "type": "follow_on_park",
+                                        "follow_on": dict(follow_on_park),
+                                        "client_id": None,
+                                    },
+                                )
+                            except Exception:
+                                logger.exception(
+                                    "[Query] failed to persist follow-on park loop=%s",
+                                    effective_loop_id,
+                                )
+                            follow_on = None
+                            logger.info(
+                                "[Query] parked follow-on handoff loop=%s follow_on=%s",
+                                effective_loop_id,
+                                handoff_id,
+                            )
+                            return
                         if exec_prompt:
                             try:
                                 await d._loop_input_dispatcher.enqueue(
@@ -1592,15 +1652,17 @@ class QueryEngine:
                                         "interaction_mode": None,
                                         "_approved_plan_path": exec_plan_path,
                                         "_auto_enqueued_exec": True,
+                                        "_follow_on_id": handoff_id,
                                     },
                                 )
                                 logger.info(
-                                    "[Query] auto-enqueued exec goal loop=%s plan=%s",
+                                    "[Query] auto-enqueued exec goal loop=%s plan=%s follow_on=%s",
                                     effective_loop_id,
                                     exec_plan_path,
+                                    handoff_id,
                                 )
                                 # Consume so a re-entrant finally can't double-enqueue.
-                                follow_on_exec = None
+                                follow_on = None
                             except Exception:
                                 logger.exception(
                                     "[Query] failed to auto-enqueue exec goal loop=%s",
@@ -1795,11 +1857,20 @@ class QueryEngine:
                                 goal_completion_text = ""
                                 if not turn_cancelled:
                                     goal_completion_text = "".join(goal_completion_response).strip()
+                                # Parked user-confirmed handoff: cancelled turns
+                                # drop the park (no completion was produced).
+                                parked_handoff = None if turn_cancelled else follow_on_park
                                 await card_manager.commit_goal_boundary(
                                     effective_loop_id,
                                     goal_text=effective_text,
                                     goal_completion=goal_completion_text,
-                                    status="cancelled" if turn_cancelled else "completed",
+                                    status=(
+                                        "cancelled"
+                                        if turn_cancelled
+                                        else ("handed_off" if parked_handoff else "completed")
+                                    ),
+                                    pending_follow_on=parked_handoff,
+                                    follow_on_id=follow_on_id,
                                 )
                             except Exception:
                                 logger.warning(

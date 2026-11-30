@@ -58,6 +58,10 @@ class _LoopHistoryPayload:
     goals: tuple[dict[str, Any], ...] = ()
     """Goal display snapshots from ``loop_history_fetch`` (RFC-631)."""
 
+    pending_follow_on: dict[str, Any] | None = None
+    """Parked user-confirmed goal handoff surfaced by the daemon (unified
+    follow-on) — re-mounts the client follow-up bar on resume."""
+
 
 def _new_loop_id() -> str:
     """Deferred-import wrapper around `sessions.generate_loop_id`.

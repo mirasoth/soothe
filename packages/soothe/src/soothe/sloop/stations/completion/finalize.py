@@ -7,6 +7,7 @@ import contextlib
 import gc
 import logging
 import time
+import uuid
 from typing import Any
 
 from soothe.config.models import CompletionRulesConfig
@@ -23,7 +24,8 @@ from soothe.sloop.engine.completion.synthesis_projection import (
 )
 from soothe.sloop.orchestrator.phase_status import emit_plan_phase_status
 from soothe.sloop.orchestrator.runtime_context import LoopRuntimeContext
-from soothe.sloop.state.schemas import LoopState
+from soothe.sloop.state.schemas import FollowOn, LoopState
+from soothe.sloop.utils.goal_text import resolve_user_request
 from soothe.sloop.utils.messages import (
     LoopAIMessage,
     LoopHumanMessage,
@@ -357,12 +359,12 @@ async def _finalize_plan_mode_approve(
     So this path skips goal-completion synthesis, the `goal_completion`
     Human/AI ledger pair, and any `full_output` — the user must NOT see a
     summary here. Only the follow-on exec goal (enqueued by the daemon from
-    the `follow_on_exec` signal carried on the `completed` event) should
+    the `follow_on` signal carried on the `completed` event) should
     produce a user-facing summary.
 
     Keeps the bookkeeping the rest of `node_goal_completion` does: iteration
     checkpoint, state clear, CE goal finalization, tail persistence, and the
-    `completed` wire event (carrying `follow_on_exec`).
+    `completed` wire event (carrying `follow_on`).
     """
     state = ctx.loop_state
     state_manager = ctx.state_manager
@@ -413,14 +415,14 @@ async def _finalize_plan_mode_approve(
     # No synthesis, no ``goal_completion`` ledger pair, no ``full_output``.
     # The plan body already in the ledger is this goal's terminal record.
     # Empty ``full_output`` + ``skip_goal_completion_wire_duplicate`` ensures
-    # the runner surfaces nothing to the user; ``follow_on_exec`` is carried
+    # the runner surfaces nothing to the user; ``follow_on`` is carried
     # so the daemon enqueues the exec goal after this goal terminates.
     updated_result = plan_result.model_copy(
         update={
             "full_output": "",
             "status": "done",
             "evidence_summary": "",
-            "follow_on_exec": getattr(ctx.scratch, "follow_on_exec", None),
+            "follow_on": getattr(ctx.scratch, "follow_on", None),
         }
     )
     await ctx.emit(
@@ -612,13 +614,13 @@ async def node_goal_completion(
     # goal-completion synthesis summary. The plan body is already the terminal
     # ledger entry (recorded by ``_record_plan_completion_ledger`` at
     # plan-draft time in ``node_plan_review``); only the follow-on exec goal
-    # (enqueued by the daemon from ``follow_on_exec``) should produce a
-    # user-facing summary. ``follow_on_exec`` is set only by
+    # (enqueued by the daemon from ``follow_on``) should produce a
+    # user-facing summary. ``follow_on`` is set only by
     # ``handle_plan_mode_review_answer`` on approve; None for every other
     # completion path (including the exec goal itself, whose scratch starts
     # fresh). Short-circuit here before constructing the SynthesisGenerator.
-    follow_on_exec = getattr(ctx.scratch, "follow_on_exec", None)
-    if follow_on_exec is not None:
+    follow_on = getattr(ctx.scratch, "follow_on", None)
+    if follow_on is not None:
         return await _finalize_plan_mode_approve(
             ctx,
             graph_state=graph_state,
@@ -861,16 +863,33 @@ async def node_goal_completion(
     seeded_evidence = (plan_result.evidence_summary or "").strip()
     if not seeded_evidence and (final_output or "").strip():
         seeded_evidence = str(final_output).strip()[:2048]
+    # Unified goal follow-on (ask producer): an ask-mode goal ends with its
+    # answer delivered, so execution is always pending the operator's explicit
+    # confirm. The handoff re-runs the original request in agent mode; the
+    # daemon parks it (confirmation="user") and the client follow-up bar
+    # decides. No prose sniffing — the operator is the decision authority.
+    ask_follow_on: FollowOn | None = None
+    if graph_state.get("interaction_mode") == "ask":
+        ask_prompt = (resolve_user_request(state) or state.goal or "").strip()
+        if ask_prompt:
+            ask_follow_on = FollowOn(
+                follow_on_id=f"fol_{uuid.uuid4().hex[:12]}",
+                kind="exec",
+                goal_prompt=ask_prompt,
+                plan_path=None,
+                interaction_mode="agent",
+                confirmation="user",
+            )
     updated_result = plan_result.model_copy(
         update={
             "full_output": final_output,
             "status": "done",
             "evidence_summary": seeded_evidence or plan_result.evidence_summary,
-            # Bug #3: carry the plan-mode approve follow-on exec signal so the
-            # daemon enqueues the exec goal after this plan-mode goal ends.
-            # ``ctx.scratch.follow_on_exec`` is set by handle_plan_mode_review_answer
-            # on approve and is None for every other completion path.
-            "follow_on_exec": getattr(ctx.scratch, "follow_on_exec", None),
+            # Bug #3: carry the follow-on handoff so the daemon runs its single
+            # follow-on branch after this goal ends. ``ctx.scratch.follow_on``
+            # is set by handle_plan_mode_review_answer on approve (auto); ask
+            # completions get the user-confirmed handoff above.
+            "follow_on": getattr(ctx.scratch, "follow_on", None) or ask_follow_on,
         }
     )
 

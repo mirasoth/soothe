@@ -301,10 +301,12 @@ class StrangeLoopCompletedEvent(LifecycleEvent):
     completion_summary: str = ""
     # Layer-2 act steps completed in this thread (for goal-done line when pipeline has 0).
     total_steps: int = 0
-    # Bug #3: plan-mode approve follow-on exec signal. When present, the daemon
-    # auto-enqueues a fresh exec goal carrying the approved plan (goal_prompt +
-    # plan_path) after this goal's stream ends. None for non-plan-mode goals.
-    follow_on_exec: dict[str, str | None] | None = None
+    # Unified goal follow-on handoff (plan-mode approve producer today). When
+    # present, the daemon runs its single follow-on enqueue branch: auto
+    # confirmation enqueues a fresh goal (goal_prompt [+ plan_path]) after this
+    # goal's stream ends; user confirmation parks the handoff. None when the
+    # goal carries no handoff.
+    follow_on: dict[str, Any] | None = None
     # Authoritative cumulative loop consumption at turn end (TUI reconciliation).
     total_tokens_used: int = 0
     # Provenance of the cumulative total: "actual" (provider usage) or

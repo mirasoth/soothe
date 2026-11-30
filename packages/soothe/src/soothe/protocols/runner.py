@@ -111,6 +111,10 @@ class LoopRunRequest:
     # so DISPATCH grounds the plan body (read from disk) onto the exec goal's
     # fresh root. None for normal goals.
     approved_plan_path: str | None = None
+    # Unified goal follow-on: the handoff id stamped by the daemon's follow-on
+    # enqueue branch. Marks the turn as a continuation of the goal that minted
+    # the handoff (boundary lineage); None for normal goals.
+    follow_on_id: str | None = None
     # RFC-231: builtin rail id → the runner forwards it to
     # ``StrangeLoop.run_with_progress(autopilot_rail_id=…)`` so a
     # ``LoopRailInterpreter`` is bound for this goal. Set by the

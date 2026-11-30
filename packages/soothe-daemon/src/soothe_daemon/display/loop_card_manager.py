@@ -611,6 +611,8 @@ class LoopCardManager:
         completed_at: str | None = None,
         duration_ms: int = 0,
         tokens_used: int = 0,
+        pending_follow_on: dict[str, Any] | None = None,
+        follow_on_id: str | None = None,
     ) -> None:
         """Append the goal boundary marker that terminates the live segment.
 
@@ -618,6 +620,12 @@ class LoopCardManager:
         client (RFC-631 successor), so the report survives daemon restarts
         regardless of card-ingest lag. The write is a single synchronous
         ledger append (persist-before-apply).
+
+        ``pending_follow_on`` carries a parked user-confirmed handoff (unified
+        goal follow-on) — the boundary's status is ``handed_off`` and the
+        client follow-up bar re-surfaces it on resume. ``follow_on_id`` on a
+        continuation turn marks the boundary as the execution of the handoff
+        minted by the origin goal.
         """
         from datetime import UTC, datetime
 
@@ -637,6 +645,8 @@ class LoopCardManager:
             completed_at=completed_at or datetime.now(UTC).isoformat(),
             duration_ms=duration_ms,
             tokens_used=tokens_used,
+            pending_follow_on=pending_follow_on,
+            follow_on_id=follow_on_id,
         )
         await ledger.append(marker)
         # Straggler buffer entries belong to the finished goal; drop them so

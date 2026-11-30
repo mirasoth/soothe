@@ -112,6 +112,10 @@ class SootheDaemon(DaemonHandlersMixin):
         self._stop_event: asyncio.Event | None = None
         max_queue_size = self._daemon_config.max_input_queue_size
         self._loop_input_dispatcher = LoopInputDispatcher(self, max_queue_size=max_queue_size)
+        # Unified goal follow-on: parked user-confirmed handoffs keyed by
+        # loop_id (populated by the durable follow_on_park dispatcher rows so
+        # daemon restarts restore the registry via recover_pending_inputs).
+        self._pending_follow_ons: dict[str, dict[str, Any]] = {}
         self._cleanup_task: asyncio.Task[None] | None = None
         self._postgres_pool_task: asyncio.Task[None] | None = None
         self._inactivity_check_task: asyncio.Task[None] | None = None

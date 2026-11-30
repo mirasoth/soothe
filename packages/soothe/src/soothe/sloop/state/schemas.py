@@ -289,6 +289,55 @@ def trailing_numeric_suffix_from_step_id(step_id: str) -> int | None:
     return None
 
 
+class FollowOn(BaseModel):
+    """Goal handoff signal carried on the ``completed`` event.
+
+    Unified contract for every interaction mode that ends a goal with work
+    still pending (plan-mode approve today; ask verdict in the follow-on
+    design). The daemon consumes ``follow_on`` through one enqueue branch
+    regardless of the producing mode.
+
+    - ``confirmation="auto"``: the daemon enqueues immediately after the
+      producing goal's stream ends (plan approve — the review card already
+      confirmed the user's intent).
+    - ``confirmation="user"``: the daemon parks the handoff as a pending
+      goal handoff; execution starts only on an explicit client confirm.
+    """
+
+    follow_on_id: str = Field(
+        description=(
+            "Unique handoff id (``fol_<hex>``). Stamped on the enqueued goal "
+            "input as ``_follow_on_id`` so the daemon can enforce "
+            "consume-once idempotency across replays and re-entrant enqueues."
+        ),
+    )
+    kind: Literal["exec"] = Field(
+        default="exec",
+        description="Handoff kind. ``exec`` continues into a mutating execution goal.",
+    )
+    goal_prompt: str = Field(
+        description="Runner-built continuation prompt for the follow-on goal.",
+    )
+    plan_path: str | None = Field(
+        default=None,
+        description=(
+            "Approved plan artifact path for DISPATCH grounding. Set by the "
+            "plan-mode producer only; None otherwise."
+        ),
+    )
+    interaction_mode: Literal["agent", "plan", "ask"] = Field(
+        default="agent",
+        description="Interaction mode of the follow-on goal's turn.",
+    )
+    confirmation: Literal["auto", "user"] = Field(
+        default="auto",
+        description=(
+            "``auto`` enqueues without further user action; ``user`` parks "
+            "the handoff until the client confirms it."
+        ),
+    )
+
+
 class PlanResult(BaseModel):
     """Plan phase output with full reasoning chain.
 
@@ -338,15 +387,15 @@ class PlanResult(BaseModel):
     Default False elsewhere.
     """
 
-    follow_on_exec: dict[str, str | None] | None = Field(
+    follow_on: FollowOn | None = Field(
         default=None,
         description=(
-            "Plan-mode approve signal: enqueue a follow-on exec goal carrying "
-            "the approved plan. Keys: `goal_prompt` (goal text for the exec "
-            "goal) and `plan_path` (approved plan artifact path for DISPATCH "
-            "grounding). Set only on plan-mode approve; None otherwise. Rides "
-            "the `completed` event to the runner/daemon, which enqueues the "
-            "exec goal after the plan-mode goal terminates."
+            "Goal handoff signal (unified follow-on contract): enqueue a "
+            "follow-on goal when this goal terminates. Set by the plan-mode "
+            "approve producer today (kind=exec, confirmation=auto, carrying "
+            "the approved plan path); None otherwise. Rides the `completed` "
+            "event to the runner/daemon, which owns the single enqueue path "
+            "and guard line for every producing mode."
         ),
     )
 

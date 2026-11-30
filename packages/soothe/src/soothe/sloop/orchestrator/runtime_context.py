@@ -12,6 +12,7 @@ from soothe.sloop.state.checkpoint import StrangeLoopCheckpoint
 from soothe.sloop.state.execution_checkpoint import GoalIndexEntry
 from soothe.sloop.state.schemas import (
     AgentDecision,
+    FollowOn,
     LoopState,
     PlanResult,
 )
@@ -45,10 +46,11 @@ class LoopPhaseScratch:
     plan_review_comments: str | None = None
     # RFC-904: proposals from the just-finished THREAD wave.
     decompose_proposals: list[Any] = field(default_factory=list)
-    # Plan-mode approve (Bug #3): follow-on exec goal signal. Set by
+    # Unified goal follow-on (plan-mode approve producer today). Set by
     # ``handle_plan_mode_review_answer`` on approve; the finalize node attaches
-    # it to the ``completed`` event so the daemon enqueues the exec goal.
-    follow_on_exec: dict[str, str | None] | None = None
+    # it to the ``completed`` event so the daemon runs its single follow-on
+    # enqueue branch (mode-agnostic, guard-owned).
+    follow_on: FollowOn | None = None
     # Plan-mode reject: terminate the goal with no completion synthesis and no
     # user-facing report. Set by ``handle_plan_mode_review_answer`` on reject.
     plan_rejected: bool = False

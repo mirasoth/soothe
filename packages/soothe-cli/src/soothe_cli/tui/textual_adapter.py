@@ -288,6 +288,12 @@ class TextualUIAdapter:
         self._goal_completion_mounted_this_turn: bool = False
         """True when a standalone ``goal_completion`` assistant card was mounted this turn."""
 
+        self._pending_follow_on: dict[str, Any] | None = None
+        """Parked user-confirmed goal handoff (unified follow-on) awaiting the
+        operator's confirm/dismiss on the client follow-up bar. Set from the
+        ``completed`` event (``follow_on.confirmation == "user"``) or from the
+        resume history fetch; consumed by confirm/dismiss."""
+
         self._tool_to_step: dict[str, CognitionStepMessage] = {}
         """tool_call_id → step card while awaiting a matching ``ToolMessage``."""
 
@@ -346,7 +352,7 @@ class TextualUIAdapter:
         self._plan_approve_follow_on_pending: bool = False
         """True while a plan-approve follow-on exec goal is in flight.
 
-        Set when ``STRANGE_LOOP_COMPLETED`` arrives carrying ``follow_on_exec``
+        Set when ``STRANGE_LOOP_COMPLETED`` arrives carrying ``follow_on``
         (plan approved). The daemon enqueues a fresh exec goal after the
         plan-mode goal terminates. Kept True through the stream gap so the
         thinking row keeps showing "Submitting" instead of going blank during
@@ -517,6 +523,7 @@ class TextualUIAdapter:
         self._clarification_pending = False
         self._clarification_answers_pending = None
         self._plan_approve_follow_on_pending = False
+        self._pending_follow_on = None
         self._clarification_input_by_step.clear()
         dock = getattr(self, "_approval_dock", None)
         if dock is not None:
@@ -3277,6 +3284,7 @@ async def execute_task_textual(
         adapter._on_begin_loop_turn_tokens()
     ui_coalesce = TurnToolUiCoalescer()
     adapter._goal_completion_mounted_this_turn = False
+    adapter._pending_follow_on = None
     adapter._goal_tree_message = None
     tool_call_buffers: dict[str | int, dict] = {}
     # Streaming tool-call args (``tool_call_chunks``) — mirrors EventProcessor /
@@ -4326,8 +4334,20 @@ async def execute_task_textual(
                                         turn_start_monotonic=start_time,
                                     )
                                     follow_on = (
-                                        data.get("follow_on_exec")
+                                        # Unified follow-on handoff; the second
+                                        # key is the one-release alias for
+                                        # runner packages predating the rename.
+                                        (data.get("follow_on") or data.get("follow_on_exec"))
                                         if isinstance(data, dict)
+                                        else None
+                                    )
+                                    # Park user-confirmed handoffs for the
+                                    # follow-up bar; auto handoffs (plan
+                                    # approve) execute without the bar.
+                                    adapter._pending_follow_on = (
+                                        dict(follow_on)
+                                        if isinstance(follow_on, dict)
+                                        and follow_on.get("confirmation") == "user"
                                         else None
                                     )
                                     # Skip the terminal footer when a follow-on exec
@@ -4370,7 +4390,7 @@ async def execute_task_textual(
                                         goal_completed_logged = True
                                     # Loop is done even if the WS turn stream is slow to
                                     # close — do not leave the thinking row spinning.
-                                    # Exception: plan-approve carries ``follow_on_exec``
+                                    # Exception: plan-approve carries ``follow_on``
                                     # so the daemon is about to enqueue the exec goal.
                                     # Keep the "Submitting" spinner alive so the thinking
                                     # row stays active through the plan→exec transition;
@@ -4968,17 +4988,19 @@ async def execute_task_textual(
             if adapter._set_spinner and not clarification_pending:
                 await adapter._set_spinner(None)
 
-        # Ask-mode follow-up: after a completed ask turn (answer card
-        # mounted, loop not suspended), offer one-click transitions to Plan
-        # or agent mode instead of leaving the user to Shift+Tab manually.
+        # Ask-mode follow-up: after a completed ask turn carrying a parked
+        # user-confirmed handoff (answer card mounted, loop not suspended),
+        # mount the follow-up bar so the operator confirms execution (agent
+        # or plan mode) or dismisses the handoff.
         if (
             adapter.interaction_mode == "ask"
             and not skip_safety_net
             and not getattr(adapter, "_clarification_pending", False)
             and adapter._goal_completion_mounted_this_turn
+            and adapter._pending_follow_on
         ):
             try:
-                await adapter._mount_message(ModeFollowUpBar())
+                await adapter._mount_message(ModeFollowUpBar(follow_on=adapter._pending_follow_on))
             except Exception:  # noqa: BLE001 — resilient adapter error handling
                 logger.debug("Failed to mount ask-mode follow-up bar", exc_info=True)
 
