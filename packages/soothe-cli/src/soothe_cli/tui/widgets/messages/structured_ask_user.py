@@ -1022,9 +1022,10 @@ class StructuredAskUserWidget(Vertical):
         self._update_option_highlight()
         self._update_tab_highlight()
         self._update_submit_state()
-        # IG-CLNT-005: no focus steal, ever. Cards live in the approval dock
-        # so the chat input stays typable while approvals pend; focus arrives
-        # via Ctrl+R (action_focus_approvals) or a click.
+        # IG-CLNT-005: the widget never self-focuses on mount; the approval
+        # dock's focus coordinator auto-focuses the interactive head card on
+        # push/promote so the operator can answer with ↑/↓/Enter right away.
+        # Focus returns to the chat input via Tab or a click after answering.
 
     def _render_plan_body(self) -> None:
         """Render the plan body markdown via the themed renderer."""

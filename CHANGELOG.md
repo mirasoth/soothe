@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Auto-focus every docked clarification card: plan review, ask_user, and tool approval head cards now take keyboard focus the moment they land (or are promoted), in any composer mode — the operator answers with ↑/↓/Enter immediately instead of hunting for focus with Tab. The card holds a protected focus region until answered (turn teardown cannot steal focus back); Tab, click, and Ctrl+R still move focus away or return it, and an already-submitted card re-pushed by a late re-emit stays inert.
+
 ## [v1.3.12] - 2026-11-28
 
 ### Fixed

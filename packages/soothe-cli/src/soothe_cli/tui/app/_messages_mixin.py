@@ -1372,7 +1372,7 @@ class _MessagesMixin:
             self._schedule_widget_focus(target, priority=self._focus_priority_for(target))
             return
         if self._chat_input and not self.screen.is_modal:
-            # Coordinator-routed: a manual tool-approval protected region
+            # Coordinator-routed: a docked card's protected region
             # blocks this weakest request (IG-CLNT-005 contract).
             self._chat_input.request_input_focus(reason="primary input fallback")
 

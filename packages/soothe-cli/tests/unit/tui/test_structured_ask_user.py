@@ -287,13 +287,13 @@ async def test_submitted_title_shows_answered_from_human() -> None:
 
 @pytest.mark.asyncio
 async def test_widget_does_not_steal_focus_on_mount() -> None:
-    """IG-CLNT-005: mounting the card never steals focus.
+    """IG-CLNT-005: the widget never self-focuses on mount.
 
-    Cards live in the approval dock so the chat input stays typable while
-    approvals pend; focus arrives via Ctrl+R (action_focus_approvals) or a
-    click — never automatically. The harness places a competing focusable
-    input before the card: if the card stole focus on mount, focus would
-    move off the input.
+    Autofocus is owned by the approval dock's focus coordinator (push/promote
+    of the interactive head card), not by the widget itself — so mounting a
+    card outside the dock (e.g. hydration into the transcript) is inert. The
+    harness places a competing focusable input before the card: if the card
+    stole focus on mount, focus would move off the input.
     """
     from textual.containers import Vertical
     from textual.widgets import Input
@@ -973,7 +973,7 @@ async def test_submit_disarms_duplicate_card_with_same_questions() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Focus model — no steal on mount (IG-CLNT-005); entry via Ctrl+R or click
+# Focus model — widget never self-focuses (IG-CLNT-005); dock drives autofocus
 # ---------------------------------------------------------------------------
 
 

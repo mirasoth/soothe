@@ -253,36 +253,30 @@ class ApprovalDockBar(Vertical):
                 self.call_after_refresh(self._clamp_to_viewport)
 
     def _autofocus_head(self) -> None:
-        """Focus the head card for manual-mode tool approvals.
+        """Focus the head card whenever it becomes interactive.
 
-        In manual mode the operator is the sole decision maker, so a tool
-        approval card becomes the focused region the moment it lands (and
-        again on promote). The request is arbitrated by the app's focus
-        coordinator: convergence retries cover the mount/layout window, and
-        the head card is claimed as a protected region so weaker automatic
-        requests (turn teardown chat-input refocus) cannot steal focus back
-        until the card is answered (IG-CLNT-005). Clicking the chat input or
-        Tab moves focus back — user moves always win. Auto/bypass/plan/ask
-        and ask_user clarifications never claim or steal focus.
+        Every docked card is an operator decision point, so the head card
+        takes focus the moment it lands (and again on promote), regardless
+        of origin (plan review / ask_user / tool approval) or composer mode.
+        The request is arbitrated by the app's focus coordinator:
+        convergence retries cover the mount/layout window, and the head
+        card is claimed as a protected region so weaker automatic requests
+        (turn teardown chat-input refocus) cannot steal focus back until
+        the card is answered (IG-CLNT-005). Clicking the chat input or Tab
+        moves focus back — user moves always win.
         """
         if not self._cards:
             return
         head = self._cards[0]
-        if str(getattr(head, "_origin_node", "") or "") != "tool_approval":
-            return
-        if str(getattr(self.app, "_composer_mode", "auto") or "") != "manual":
+        if bool(getattr(head, "_submitted", False)):
             return
         coordinator = self._coordinator()
         if coordinator is None:
             with suppress(Exception):
                 head.focus(scroll_visible=False)
             return
-        coordinator.claim_region(
-            head, FocusPriority.APPROVAL_HEAD, reason="manual tool approval head"
-        )
-        coordinator.request_focus(
-            head, FocusPriority.APPROVAL_HEAD, reason="manual tool approval head"
-        )
+        coordinator.claim_region(head, FocusPriority.APPROVAL_HEAD, reason="docked head card")
+        coordinator.request_focus(head, FocusPriority.APPROVAL_HEAD, reason="docked head card")
 
     def _coordinator(self) -> FocusCoordinator | None:
         """The app's focus coordinator, or None in harnesses without one."""

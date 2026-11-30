@@ -13,10 +13,10 @@ focus attempt. Two primitives replace the scattered fixed-delay schemes
   uncertain mount → compose → layout window (any fixed delay is too early on
   slow terminals and redundant on fast ones).
 - :meth:`FocusCoordinator.claim_region` / :meth:`FocusCoordinator.release_region`
-  — a protected region (e.g. the manual-mode tool-approval head card,
+  — a protected region (e.g. the docked clarification head card,
   IG-CLNT-005). While a stronger claim is active, weaker requests are dropped
   outright: turn teardown must not reclaim focus for the chat input while a
-  manual approval awaits a decision.
+  card awaits a decision.
 
 User-driven focus moves (click, Tab, Ctrl+R, intra-card navigation via
 explicit ``focus()``) bypass the coordinator; the coordinator only arbitrates
@@ -55,8 +55,8 @@ unbounded."""
 class FocusPriority(IntEnum):
     """Focus-request authority; lower numeric value = stronger claim.
 
-    The ordering encodes the IG-CLNT-005 contract: a manual-mode tool-approval
-    head card outranks every automatic focus mover; chat-input convenience is
+    The ordering encodes the IG-CLNT-005 contract: the docked head card
+    outranks every automatic focus mover; chat-input convenience is
     the weakest request and loses to any pending stronger request or active
     stronger claim.
     """
@@ -65,7 +65,7 @@ class FocusPriority(IntEnum):
     """Reserved for modal screens, which manage their own focus."""
 
     APPROVAL_HEAD = 10
-    """Manual-mode tool-approval head card (the operator is the decider)."""
+    """Docked clarification/approval head card (the operator is the decider)."""
 
     CLARIFICATION_INPUT = 20
     """Active clarification / plan-review answer field."""

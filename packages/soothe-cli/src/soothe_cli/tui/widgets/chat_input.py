@@ -511,7 +511,7 @@ class ChatTextArea(TextArea):
             has_focus: Whether the app input should be focused.
 
         Focus moves through the app's focus coordinator (weakest CHAT_INPUT
-        authority), so a manual-mode tool approval card — which holds focus
+        authority), so a docked approval card — which holds focus
         until answered (IG-CLNT-005 autofocus contract) — blocks cursor
         reactivation (turn teardown, shell cleanup) from stealing it back.
         """
