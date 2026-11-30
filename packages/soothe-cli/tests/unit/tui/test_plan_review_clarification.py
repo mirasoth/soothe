@@ -344,17 +344,24 @@ async def test_comment_input_inline_beside_refine_option() -> None:
 
 @pytest.mark.asyncio
 async def test_plan_review_body_preview_is_bounded_and_scrollable() -> None:
-    """The plan body preview is a bounded, internally scrollable region.
+    """The plan body preview is a bounded, internally scrollable region with
+    a readable minimum height.
 
-    Historical bug: the preview grew with the plan body, pushing the option
-    rows below the approval dock's visible region (options unreachable —
-    the global stylesheet hides scrollbars) and inflating the docked bottom
-    container so the chat input drifted off the screen bottom.
+    Historical bugs: (1) the preview grew with the plan body, pushing the
+    option rows below the approval dock's visible region (options unreachable
+    — the global stylesheet hides scrollbars) and inflating the docked bottom
+    container so the chat input drifted off the screen bottom; (2) a
+    scrollable `height: auto` child resolved to its *minimum* content height
+    while the dock measured its auto-height children, crushing short plans to
+    a few unreadable lines with no min-height floor.
     """
     css = StructuredAskUserWidget.DEFAULT_CSS
     block = css.split("StructuredAskUserWidget .saq-body-box {")[1].split("}")[0]
     decls = [line.strip() for line in block.splitlines() if ";" in line]
-    assert "max-height: 10;" in decls
+    # A min-height floor keeps short plans readable; the matching cap keeps
+    # long plans bounded and scrolling once content exceeds the region.
+    assert "min-height: 12;" in decls
+    assert "max-height: 12;" in decls
     assert "overflow-y: auto;" in decls
     # vh units must not appear in declarations: they do not resolve while the
     # auto-height docked container measures its children (inflates it).
@@ -374,6 +381,39 @@ async def test_plan_review_body_preview_is_bounded_and_scrollable() -> None:
         body = w.query_one(".saq-body")
         rendered = str(getattr(body, "renderable", "") or "")
         assert "step 0" in rendered or "step 59" in rendered or body.display
+
+
+@pytest.mark.asyncio
+async def test_plan_review_body_preview_has_min_height_and_scrolls_when_over() -> None:
+    """Short plans never collapse below the floor; long plans scroll.
+
+    Regression: without a min-height floor, a scrollable `height: auto`
+    preview was crushed to its minimum content height during the dock's
+    auto-height measurement. The min/max pair pins the region to a fixed
+    readable size and defers overflow to the internal scrollbar.
+    """
+    short = _make_plan_review_widget(
+        body_markdown="# Plan\n\nDo things.",
+        id="clarify-short-body",
+    )
+    app = _WidgetApp(short)
+    async with app.run_test(size=(80, 34)) as pilot:
+        await pilot.pause()
+        box = app.query_one(".saq-body-box", Vertical)
+        assert box.region.height == 12  # min-height floor, not crushed
+        assert box.max_scroll_y == 0  # fits without scrolling
+
+    long_plan = "# Plan\n\n" + "\n".join(f"- step {i}" for i in range(60))
+    long_widget = _make_plan_review_widget(
+        body_markdown=long_plan,
+        id="clarify-long-body",
+    )
+    app2 = _WidgetApp(long_widget)
+    async with app2.run_test(size=(80, 34)) as pilot:
+        await pilot.pause()
+        box = app2.query_one(".saq-body-box", Vertical)
+        assert box.region.height == 12  # capped at the floor
+        assert box.max_scroll_y > 0  # scrollable when content exceeds it
 
 
 def test_approval_dock_css_has_no_viewport_relative_caps() -> None:
@@ -479,7 +519,9 @@ async def test_plan_review_card_keeps_options_visible_in_dock() -> None:
             )
         assert status.region.y + status.region.height == screen_h - 1
         body_box = app.query_one(".saq-body-box", Vertical)
-        assert body_box.region.height <= 11
+        # Bounded to the readable floor (min/max both 12) so options stay
+        # inside the dock's visible region; long plans scroll internally.
+        assert body_box.region.height == 12
 
 
 @pytest.mark.asyncio

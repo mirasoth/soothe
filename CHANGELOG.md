@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fix the plan-review preview collapsing to a few unreadable lines inside the approval dock: a scrollable `height: auto` child resolves to its minimum content height during the dock's auto-height measurement, so the `saq-body-box` now pins a 12-row min/max height (absolute rows — vh/% do not resolve in that measurement) and scrolls once the plan body exceeds it; short plans stay readable and option rows never drift below the dock's visible region.
+
 ### Changed
 
 - Auto-focus every docked clarification card: plan review, ask_user, and tool approval head cards now take keyboard focus the moment they land (or are promoted), in any composer mode — the operator answers with ↑/↓/Enter immediately instead of hunting for focus with Tab. The card holds a protected focus region until answered (turn teardown cannot steal focus back); Tab, click, and Ctrl+R still move focus away or return it, and an already-submitted card re-pushed by a late re-emit stays inert.

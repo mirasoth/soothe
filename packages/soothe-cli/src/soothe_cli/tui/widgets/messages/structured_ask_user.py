@@ -416,12 +416,17 @@ class StructuredAskUserWidget(Vertical):
 
     StructuredAskUserWidget .saq-body-box {
         height: auto;
-        /* Bounded, scrollable plan preview. Without a cap the card's natural
-        height grows with the plan body, pushing the option rows below the
-        approval dock's visible region (options become unreachable) and
-        inflating the docked bottom container. The cap uses absolute rows —
-        vh/% do not resolve during the parent's auto-height measurement. */
-        max-height: 10;
+        /* Bounded, scrollable plan preview with a readable minimum height.
+        A scrollable `height: auto` child resolves to its *minimum* content
+        height while the approval dock measures its auto-height children —
+        without a floor the plan is crushed to a few unreadable lines. The
+        min/max pair pins the preview to a fixed readable region: short plans
+        never collapse below it and long plans scroll once content exceeds it.
+        Both use absolute rows — vh/% do not resolve during the parent's
+        auto-height measurement. Keep 12 <= the dock's max-height (30) minus
+        the rest of the card (separator, path, title, options, footer). */
+        min-height: 12;
+        max-height: 12;
         padding: 0 1;
         margin: 0 0 1 0;
         border: solid $primary 40%;
