@@ -57,6 +57,42 @@ async def test_stream_and_collect_forwards_step_heartbeat_custom_event() -> None
 
 
 @pytest.mark.asyncio
+async def test_stream_and_collect_stamps_step_id_into_message_metadata() -> None:
+    """``messages`` wire events carry the owning step's id stamped on metadata.
+
+    Parallel-wave steps are direct top-level CoreAgent streams whose LLM
+    chunks all share the root namespace ``()`` — the stamped key is the step
+    attribution reasoning routing consults downstream.
+    """
+    from langchain_core.messages import AIMessageChunk
+
+    reasoning_chunk = AIMessageChunk(
+        content="",
+        additional_kwargs={"reasoning_content": "considering the router mesh"},
+    )
+    base_meta = {"langgraph_node": "agent"}
+
+    async def fake_stream() -> AsyncIterator[StreamEvent]:
+        yield ((), "messages", (reasoning_chunk, base_meta))
+
+    executor = Executor(MagicMock())
+    wire_rows = [
+        row
+        async for row in executor._stream_and_collect(fake_stream(), step_id="NMF-01")
+        if row.event is not None
+    ]
+
+    assert wire_rows, "expected a messages wire event"
+    _ns, mode, data = wire_rows[0].event
+    assert mode == "messages"
+    _msg, meta = data
+    assert meta["step_id"] == "NMF-01"
+    assert meta["langgraph_node"] == "agent"
+    # The base metadata dict must not be mutated in place.
+    assert base_meta == {"langgraph_node": "agent"}
+
+
+@pytest.mark.asyncio
 async def test_interrupt_resume_emits_raw_tuple_on_heartbeat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

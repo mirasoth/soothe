@@ -112,6 +112,7 @@ from soothe.sloop.engine.execute.tool_call_id import (
     _rewrite_tool_call_ids_to_unified,
     _rewrite_tool_message_tool_call_id,
     _SubgraphNamespaceTaskBinder,
+    stamped_step_metadata,
 )
 from soothe.sloop.relay.inbox import RelayInbox
 from soothe.sloop.relay.outbox import build_auto_resume_payload
@@ -141,7 +142,9 @@ from soothe.utils.messages import (
     extract_text_from_message_content,
     join_text_fragments,
 )
-from soothe.ux.execute_namespace import is_step_level_execute_namespace_key
+from soothe.ux.execute_namespace import (
+    is_step_level_execute_namespace_key,
+)
 
 if TYPE_CHECKING:
     from soothe_nano.protocols.core_agent import CoreAgentProtocol
@@ -3855,6 +3858,8 @@ class Executor:
                     and isinstance(data_chunk, (list, tuple))
                     and len(data_chunk) >= 2
                 ):
+                    stamped_meta = stamped_step_metadata(data_chunk[1], step_id)
+                    emit_chunk = (_ns_chunk, mode_chunk, (data_chunk[0], stamped_meta))
                     msg0 = data_chunk[0]
                     task_idx: int | None = None
                     if _ns_chunk and not is_step_level_execute_namespace_key(_ns_chunk):
@@ -3882,7 +3887,7 @@ class Executor:
                         )
                         wire_msg = _stringify_tool_call_chunk_args_on_message(enriched_msg)
                         if wire_msg is not msg0:
-                            emit_chunk = (_ns_chunk, mode_chunk, (wire_msg, data_chunk[1]))
+                            emit_chunk = (_ns_chunk, mode_chunk, (wire_msg, stamped_meta))
                         tool_update_events = enrich_wire_updates_with_collector(
                             wire_updates_from_ai_message(enriched_msg),
                             tool_args,
@@ -3920,7 +3925,7 @@ class Executor:
                             task_idx=task_idx,
                         )
                         if modified_msg is not msg0:
-                            emit_chunk = (_ns_chunk, mode_chunk, (modified_msg, data_chunk[1]))
+                            emit_chunk = (_ns_chunk, mode_chunk, (modified_msg, stamped_meta))
                         if _ns_chunk and is_step_level_execute_namespace_key(_ns_chunk):
                             execute_ns_tool_stop = _aggregate_tool_message(modified_msg)
                 if not suppress_wire:

@@ -14,6 +14,16 @@ is an integer branch index, NOT a subgraph namespace like 'tools:*'.
 These must be classified as step-level (s: prefix) to display on step cards.
 """
 
+STEP_ID_METADATA_KEY = "step_id"
+"""``messages`` chunk metadata key stamped with the owning step's id.
+
+Parallel-wave step streams are direct top-level CoreAgent streams, so their
+LLM chunks all carry the root namespace ``()`` — namespace-based routing
+cannot attribute them to a step. The executor stamps this key onto the
+metadata pair element; it is the step attribution downstream routing
+(reasoning / step text) consults first.
+"""
+
 
 def _first_segment(ns_key: tuple[str, ...]) -> str:
     """Return the first namespace segment (stripped)."""
@@ -98,6 +108,7 @@ def is_step_level_execute_namespace_key(ns_key: tuple[str, ...]) -> bool:
 
 
 __all__ = [
+    "STEP_ID_METADATA_KEY",
     "is_execute_namespace_key",
     "is_parallel_branch_namespace",
     "is_root_execute_namespace_key",

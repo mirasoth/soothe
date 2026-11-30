@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fix parallel execute waves piling every step's thinking section onto the last-started step's card: each wave step is a direct top-level CoreAgent stream whose LLM chunks all carry the root namespace `()`, and the TUI's root-namespace binding points at whichever step started last, so reasoning and step-text routing had no per-step attribution (tool events escaped via their unified `{step_id}:s:` call ids). The executor now stamps the owning step id onto `messages` chunk metadata (`STEP_ID_METADATA_KEY` in `soothe.ux.execute_namespace`, mirrored in the client twin), and TUI reasoning, scoped step-text, and execute-step prose routing resolve through the stamp first; stamped resolutions never bind the shared root namespace key, so unstamped chunks keep their existing fallback behavior.
+
 ## [v1.3.14] - 2026-11-30
 
 ### Fixed

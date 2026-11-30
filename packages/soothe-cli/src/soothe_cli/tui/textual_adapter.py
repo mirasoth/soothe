@@ -75,6 +75,7 @@ from soothe_client.display.message_processing import (
     tool_ids_touched_by_stream_message,
 )
 from soothe_client.display.tool_result import extract_tool_result_payload
+from soothe_client.ux.execute_namespace import STEP_ID_METADATA_KEY
 from soothe_client.ux.loop_stream import (
     LOOP_ASSISTANT_OUTPUT_PHASES,
     assistant_output_phase,
@@ -1095,26 +1096,56 @@ def _is_step_reasoning_candidate(
     )
 
 
+def _step_card_from_message_metadata(
+    adapter: TextualUIAdapter,
+    metadata: Any,
+) -> Any | None:
+    """Resolve the step card stamped on a ``messages`` chunk's metadata.
+
+    Parallel waves re-emit every step's LLM chunks under the root namespace
+    ``()`` (each step is a direct top-level CoreAgent stream), so
+    namespace-based routing cannot attribute them. The executor stamps the
+    owning step id onto the metadata pair element; resolve through it first.
+    Deliberately does not cache into ``_step_by_namespace`` — the root key is
+    shared by every step in the wave.
+    """
+    if not isinstance(metadata, dict):
+        return None
+    sid = str(metadata.get(STEP_ID_METADATA_KEY) or "").strip()
+    if not sid:
+        return None
+    _, widget = _lookup_step_card(adapter, sid)
+    return widget
+
+
 def _resolve_step_card_for_scoped_text(
     adapter: TextualUIAdapter,
     router: StepTaskRouter,
     ns_key: tuple[str, ...],
     message: Any = None,
+    metadata: Any = None,
 ) -> Any | None:
     """Resolve the step card that owns untagged assistant text (step reasoning).
 
     Step-scoped assistant text — the CoreAgent (deepagents) reply emitted after
     a tool call — arrives without a loop ``phase``, so it cannot be attributed
-    through the phase-based paths. Resolution mirrors token accounting: bound
-    namespace first, then step id inferred from ``tool_calls``, then the single
-    active step. When the fallback resolves a card the namespace is bound so
-    later chunks of the same message hit the direct lookup.
+    through the phase-based paths. Resolution mirrors token accounting: the
+    step id stamped on message metadata (parallel-wave attribution) first,
+    then the bound namespace, then step id inferred from ``tool_calls``, then
+    the single active step. When the metadata key is absent and the fallback
+    resolves a card the namespace is bound so later chunks of the same message
+    hit the direct lookup; stamped resolutions never bind because the root
+    namespace is shared across wave steps.
 
     Returns ``None`` when no unambiguous step card exists (intake chatter,
-    parallel waves without a binding) so callers keep their current behavior.
+    parallel waves without a binding or stamp) so callers keep their current
+    behavior.
     """
     if not is_step_card_tool_scope(ns_key=ns_key):
         return None
+    stamped = _step_card_from_message_metadata(adapter, metadata)
+    if stamped is not None:
+        return stamped
     step_w = adapter._step_by_namespace.get(ns_key)
     if step_w is None:
         step_w = _resolve_token_target_card(adapter, router, ns_key, message=message)
@@ -3620,7 +3651,18 @@ async def execute_task_textual(
                             if isinstance(ak, dict):
                                 reasoning_text = str(ak.get("reasoning_content") or "")
                         if reasoning_text:
-                            step_w_reasoning = adapter._step_by_namespace.get(ns_key)
+                            # Parallel waves re-emit every step's LLM chunks under
+                            # the root namespace `()`, so the namespace lookup (and
+                            # every fallback below) attributes them to whichever
+                            # step started last. The executor stamps the owning
+                            # step id onto the metadata; consult it first.
+                            step_w_reasoning = (
+                                _step_card_from_message_metadata(adapter, metadata)
+                                if is_step_scope
+                                else None
+                            )
+                            if step_w_reasoning is None:
+                                step_w_reasoning = adapter._step_by_namespace.get(ns_key)
                             if step_w_reasoning is None:
                                 # The reasoning chunk may arrive from an execute
                                 # subgraph namespace that hasn't been bound to a
@@ -3858,7 +3900,7 @@ async def execute_task_textual(
                                     phase_loop=phase_loop,
                                 ):
                                     step_w_reasoning = _resolve_step_card_for_scoped_text(
-                                        adapter, router, ns_key, message
+                                        adapter, router, ns_key, message, metadata
                                     )
                                     if step_w_reasoning is not None and hasattr(
                                         step_w_reasoning, "append_reasoning_delta"
@@ -3870,7 +3912,13 @@ async def execute_task_textual(
                                 if not text:
                                     continue
                                 if phase_loop == "execute_step" and is_main_agent and text.strip():
-                                    step_w = adapter._step_by_namespace.get(ns_key)
+                                    step_w = (
+                                        _step_card_from_message_metadata(adapter, metadata)
+                                        if is_step_scope
+                                        else None
+                                    )
+                                    if step_w is None:
+                                        step_w = adapter._step_by_namespace.get(ns_key)
                                     if step_w is not None:
                                         step_w.append_execute_assistant_delta(text)
                                     # Never mount standalone assistant cards for execute-step prose

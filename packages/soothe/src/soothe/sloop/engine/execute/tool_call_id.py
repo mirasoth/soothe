@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass, field
+from typing import Any
 
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolMessage
 from soothe_nano.wire.task_namespace import (
@@ -14,6 +15,23 @@ from soothe_nano.wire.task_namespace import (
     normalize_unified_tool_call_id,
     parse_unified_tool_call_id,
 )
+
+from soothe.ux.execute_namespace import STEP_ID_METADATA_KEY
+
+
+def stamped_step_metadata(metadata: Any, step_id: str) -> dict[str, Any]:
+    """Copy a ``messages`` stream metadata element stamped with the step id.
+
+    Parallel-wave step streams are direct top-level CoreAgent streams whose
+    LLM chunks all carry the root namespace ``()``; namespace-based routing
+    cannot attribute them to a step. The stamped key gives reasoning and
+    step-text routing an explicit step attribution (same role the unified
+    tool call ids play for tool events).
+    """
+    base = dict(metadata) if isinstance(metadata, dict) else {}
+    if step_id:
+        base[STEP_ID_METADATA_KEY] = step_id
+    return base
 
 
 def _make_step_tool_call_id(step_id: str, raw_tid: str, call_idx: int) -> str:

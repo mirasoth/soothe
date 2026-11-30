@@ -1,4 +1,8 @@
-"""Token usage routing to step cards (and intake-only orphan SubAgent cards)."""
+"""Token usage routing to step cards (and intake-only orphan SubAgent cards).
+
+Also covers parallel-wave step attribution: reasoning/step-text resolution
+through the step id stamped on message metadata.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +12,9 @@ from soothe_cli.runtime.state.step_router import StepTaskRouter
 from soothe_cli.tui.textual_adapter import (
     TextualUIAdapter,
     _register_execute_namespace_binding,
+    _resolve_step_card_for_scoped_text,
     _resolve_token_target_card,
+    _step_card_from_message_metadata,
 )
 from soothe_cli.tui.widgets.messages import CognitionStepMessage
 
@@ -173,3 +179,81 @@ def test_register_execute_namespace_binding_resolves_parallel_token_routing() ->
     target = _resolve_token_target_card(adapter, router, ns_a)
     assert target is step_a
     assert target is not step_b
+
+
+# --- Parallel-wave step attribution via stamped message metadata -------------
+# Wave steps stream as direct top-level CoreAgent streams, so every LLM chunk
+# arrives under the root namespace `()`; the executor stamps the owning step id
+# onto the metadata pair element. Reasoning/step-text routing resolves through
+# the stamp first because the root-namespace binding points at whichever step
+# started last.
+
+
+def test_step_card_from_message_metadata_routes_stamped_step() -> None:
+    """A stamped step id resolves to its own card even when root ns points elsewhere."""
+    adapter = _make_adapter()
+    step_a = CognitionStepMessage("ABC-01", "Step A", id="step-a")
+    step_b = CognitionStepMessage("ABC-02", "Step B", id="step-b")
+    adapter._current_step_messages["ABC-01"] = step_a
+    adapter._current_step_messages["ABC-02"] = step_b
+    # STEP_STARTED overwrites the root binding — the last-started step owns it.
+    adapter._step_by_namespace[()] = step_b
+
+    target = _step_card_from_message_metadata(adapter, {"step_id": "ABC-01"})
+    assert target is step_a
+    assert target is not step_b
+
+    # Wire variant (dash/underscore) of the stamped id also resolves.
+    wire_target = _step_card_from_message_metadata(adapter, {"step_id": "ABC_02"})
+    assert wire_target is step_b
+
+
+def test_step_card_from_message_metadata_requires_usable_stamp() -> None:
+    """Non-dict metadata or a blank stamp resolves to None."""
+    adapter = _make_adapter()
+    step_a = CognitionStepMessage("ABC-01", "Step A", id="step-a")
+    adapter._current_step_messages["ABC-01"] = step_a
+
+    assert _step_card_from_message_metadata(adapter, None) is None
+    assert _step_card_from_message_metadata(adapter, {}) is None
+    assert _step_card_from_message_metadata(adapter, {"step_id": ""}) is None
+    assert _step_card_from_message_metadata(adapter, {"step_id": None}) is None
+
+
+def test_resolve_step_card_for_scoped_text_prefers_stamp_without_binding() -> None:
+    """Stamped resolution must not cache into the shared root namespace key.
+
+    Binding `()` to one wave step's card would misattribute every later
+    unstamped chunk to it, recreating the cross-step contamination.
+    """
+    adapter = _make_adapter()
+    router = StepTaskRouter()
+    step_a = CognitionStepMessage("ABC-01", "Step A", id="step-a")
+    step_b = CognitionStepMessage("ABC-02", "Step B", id="step-b")
+    adapter._current_step_messages["ABC-01"] = step_a
+    adapter._current_step_messages["ABC-02"] = step_b
+    router.on_step_started("ABC-01")
+    router.on_step_started("ABC-02")
+    adapter._step_by_namespace[()] = step_b
+
+    target = _resolve_step_card_for_scoped_text(
+        adapter, router, (), message=None, metadata={"step_id": "ABC-01"}
+    )
+    assert target is step_a
+    # The root binding stays untouched (still the last-started step).
+    assert adapter._step_by_namespace[()] is step_b
+
+
+def test_resolve_step_card_for_scoped_text_unknown_stamp_falls_back() -> None:
+    """A stamp naming an unmounted step falls back to the bound namespace."""
+    adapter = _make_adapter()
+    router = StepTaskRouter()
+    step_b = CognitionStepMessage("ABC-02", "Step B", id="step-b")
+    adapter._current_step_messages["ABC-02"] = step_b
+    router.on_step_started("ABC-02")
+    adapter._step_by_namespace[()] = step_b
+
+    target = _resolve_step_card_for_scoped_text(
+        adapter, router, (), message=None, metadata={"step_id": "ZZZ-99"}
+    )
+    assert target is step_b
