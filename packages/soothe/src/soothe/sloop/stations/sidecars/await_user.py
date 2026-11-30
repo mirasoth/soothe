@@ -179,6 +179,21 @@ async def node_await_clarification(
         },
     )
 
+    # IG-LOOP-021 park hygiene: the goal was parked (sloop record) before
+    # the policy answered; an answered request — human or veritas — must
+    # clear the park so later completion gates see a live status instead of
+    # a stale `awaiting_clarification` (bf99: veritas auto-answered while the
+    # record stayed parked, and the completion path raced it).
+    goal_record = getattr(ctx, "goal_record", None)
+    if goal_record is not None and ctx.state_manager is not None:
+        try:
+            await ctx.state_manager.mark_goal_clarification_resolved(goal_record)
+        except Exception:
+            logger.warning(
+                "[await_clarification] mark_goal_clarification_resolved failed",
+                exc_info=True,
+            )
+
     unblocked = await ctx.resolve_parked_clarification(list(answer.answers))
     if unblocked:
         goal_id = getattr(request.loop_state, "goal_id", None) or getattr(ctx, "ce_goal_id", None)

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fix a clarification answer to an already-resolved (or raced) ask degrading to a goal with an empty original request — the bf99 re-ask incident: goal completion is now gated while a clarification is parked (sloop goal finalize, CE goal completion, and the turn's goal boundary all hold `awaiting_clarification` instead of completing underneath a pending ask), an answered request clears the goal park so the status stays live, and an orphaned answer arriving when the loop is not parked is converted daemon-side into a seeded continuation goal carrying the origin request plus the operator's answers (deterministic `fol_clar_*` id, duplicate submission dropped) instead of a bare answer-text goal. The fallback CE goal creation seeds its description from the loop's prior goal and logs loudly rather than creating an empty goal.
+- Fix the accumulated status-bar token total resetting to 0 at every turn boundary (and reading 0 during long first steps): when provider stream chunks carry no `usage_metadata` (endpoints that ignore `stream_options.include_usage`), the turn-end fold now commits the authoritative per-goal total learned from StrangeLoop lifecycle events into the loop baseline instead of dropping it — including on the interrupt path — so the accumulated display is monotonic across turns.
+- Fix TUIs attached to an already-running loop never updating their token display: the passive background event consumer now merges `total_tokens_used` from `step.completed` / `strange_loop.completed` / `plan.phase` frames (active turns already did this in their own stream loop).
+- Fix the plan quick-view panel (Orchestrating) placement: it now mounts inside the bottom chrome directly above the thinking row (below the approval dock and queued-goals bar), so it always sits between the thinking row and the other containers instead of above the ask-user container.
+
 ## [v1.3.13] - 2026-11-30
 
 ### Fixed

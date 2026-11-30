@@ -1,6 +1,6 @@
 # loop RFC Index (LOOP)
 
-**Last Updated**: 2026-10-30  |  **RFCs**: 29
+**Last Updated**: 2026-11-30  |  **RFCs**: 29
 
 | ID | Title | Kind | Status |
 |----|-------|------|--------|

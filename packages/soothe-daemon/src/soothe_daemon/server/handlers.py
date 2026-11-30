@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
 from typing import Any
 
@@ -188,6 +189,97 @@ class DaemonHandlersMixin:
             as_mode,
         )
 
+    async def _convert_orphan_clarification_answer(
+        self,
+        loop_id: str,
+        *,
+        answer_text: str,
+        answer_list: list[str] | None,
+    ) -> dict[str, Any] | None:
+        """IG-LOOP-021: convert an orphaned clarification answer to a continuation.
+
+        An answer is orphaned when the loop's last goal boundary is not parked
+        ``awaiting_clarification`` — the ask was consumed (auto-answered) or
+        the goal completed underneath it (bf99 incident: the operator
+        answered a card whose pending clarification had already been
+        auto-answered; the answer then degraded to a bare goal text with no
+        original request in context and the same question was re-asked).
+
+        Instead, seed a continuation goal through the same envelope the
+        unified follow-on consumer uses: ``goal_prompt`` = origin goal text
+        (last boundary) + an embedded answers block, ``follow_on_id`` =
+        ``fol_clar_*`` derived deterministically from the loop + answers so a
+        duplicate submission is dropped (a prior continuation turn commits a
+        boundary carrying the same id).
+
+        Returns the rewritten input (``text`` / ``follow_on_id``), or ``None``
+        when the loop is parked (in-place resume, unchanged path).
+        """
+        card_manager = getattr(self, "_card_manager", None)
+        if card_manager is None:
+            return None
+        try:
+            ledger = await card_manager.ensure_for_loop(loop_id)
+            boundaries = ledger.boundaries
+        except Exception:
+            logger.warning(
+                "[clar-orphan] failed to read goal boundaries loop=%s",
+                loop_id[:16],
+                exc_info=True,
+            )
+            return None
+        if not boundaries:
+            # No boundary yet: the first goal is still running and the
+            # in-place resume owns the answer.
+            return None
+        last = boundaries[-1]
+        last_data = last.data if isinstance(last.data, dict) else {}
+        if str(last_data.get("status") or "") == "awaiting_clarification":
+            return None
+        origin_goal_text = str(last_data.get("goal_text") or "").strip()
+        answers = [str(a).strip() for a in (answer_list or []) if str(a).strip()]
+        if not answers and answer_text.strip():
+            answers = [answer_text.strip()]
+        if not answers:
+            return None
+        answers_blob = "\n".join(answers)
+        digest = hashlib.sha256(f"{loop_id}:{answers_blob}".encode()).hexdigest()
+        handoff_id = f"fol_clar_{digest[:12]}"
+        for boundary in boundaries:
+            b_data = boundary.data if isinstance(boundary.data, dict) else {}
+            if str(b_data.get("follow_on_id") or "") == handoff_id:
+                logger.warning(
+                    "[clar-orphan] duplicate clarification answer dropped loop=%s "
+                    "follow_on=%s (continuation already committed)",
+                    loop_id[:16],
+                    handoff_id,
+                )
+                return {"duplicate": True}
+        if not origin_goal_text:
+            # No origin text on the boundary: keep the in-place path — the
+            # seeded continuation needs the original request to be useful.
+            logger.warning(
+                "[clar-orphan] last boundary carries no goal text loop=%s; "
+                "leaving the answer on the in-place path",
+                loop_id[:16],
+            )
+            return None
+        prompt = (
+            f"{origin_goal_text}\n\n"
+            "Clarification answers received from the operator (the original ask "
+            "was already resolved by the time the answer arrived; these are the "
+            "operator's decisions — apply them, do not re-ask):\n"
+            + "\n".join(f"- {answer}" for answer in answers)
+        )
+        logger.info(
+            "[clar-orphan] converting orphaned clarification answer to "
+            "continuation goal loop=%s follow_on=%s origin_boundary_seq=%d",
+            loop_id[:16],
+            handoff_id,
+            last.seq,
+        )
+        return {"text": prompt, "follow_on_id": handoff_id}
+
     async def _process_loop_input_message(self, loop_id: str, msg: dict[str, Any]) -> None:
         """Process one loop-scoped message from `LoopInputDispatcher`.
 
@@ -300,8 +392,31 @@ class DaemonHandlersMixin:
                 intent_hint = qo["intent_hint"]
                 raw_att = msg.get("attachments")
                 attachments = raw_att if isinstance(raw_att, list) and raw_att else None
+                prompt_for_query = prompt_text
+                clarification_answer = bool(qo.get("clarification_answer", False))
+                clarification_answers = qo.get("clarification_answers")
+                follow_on_id = qo.get("follow_on_id")
+                if clarification_answer:
+                    # IG-LOOP-021: an answer for a goal that is not parked
+                    # `awaiting_clarification` is orphaned — convert it to a
+                    # seeded continuation goal instead of letting it degrade
+                    # to a bare goal text (empty original request in context).
+                    orphan = await self._convert_orphan_clarification_answer(
+                        loop_id,
+                        answer_text=prompt_text,
+                        answer_list=clarification_answers,
+                    )
+                    if orphan is None:
+                        pass  # parked (or unreadable): in-place resume path
+                    elif orphan.get("duplicate"):
+                        return
+                    else:
+                        prompt_for_query = str(orphan["text"])
+                        clarification_answer = False
+                        clarification_answers = None
+                        follow_on_id = orphan["follow_on_id"]
                 await self._query_engine.run_query(
-                    prompt_text,
+                    prompt_for_query,
                     loop_id=loop_id,
                     preferred_subagent=qo["preferred_subagent"],
                     intake_scope=qo.get("intake_scope"),
@@ -317,12 +432,12 @@ class DaemonHandlersMixin:
                     response_schema_strict=qo.get("response_schema_strict"),
                     clarification_mode=qo.get("clarification_mode"),
                     interaction_mode=qo.get("interaction_mode"),
-                    clarification_answer=bool(qo.get("clarification_answer", False)),
-                    clarification_answers=qo.get("clarification_answers"),
+                    clarification_answer=clarification_answer,
+                    clarification_answers=clarification_answers,
                     resume_interrupted=bool(qo.get("resume_interrupted", False)),
                     approved_plan_path=qo.get("approved_plan_path"),
                     autopilot_rail_id=qo.get("autopilot_rail_id"),
-                    follow_on_id=qo.get("follow_on_id"),
+                    follow_on_id=follow_on_id,
                 )
         except Exception:
             logger.exception("Daemon loop input handler error")

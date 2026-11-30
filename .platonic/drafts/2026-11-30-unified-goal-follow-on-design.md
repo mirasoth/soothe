@@ -1,6 +1,8 @@
 # Unified Goal Follow-On — One Path, One Guard for Plan and Ask
 
-**Status**: Draft (Slices 1-3 implemented 2026-11-30; see "Implementation Status")
+**Status**: Draft (Slices 1-4 and 5 implemented 2026-11-30; slice 5 —
+clarification orphan conversion — speced in RFC-LOOP-023 §13a / IG-LOOP-021;
+see "Implementation Status")
 **Date**: 2026-11-30
 **Origin**: Loop `01a22a69-1ef6-7760-9aad-41e0710cb308` ("b308") diagnosis: a
 goal run in ask mode produced a diagnosis whose completion text said
@@ -83,6 +85,10 @@ plan:  plan_mode_review approve ──► follow_on{kind:exec, mode:agent,
                                       confirmation:auto, plan_path}
 ask:   node_goal_completion ──► follow_on{kind:exec, mode:agent,
         (verdict ≠ implemented)    confirmation:user, goal_prompt}
+clarification: daemon orphan-  ──► follow_on{kind:exec, mode:agent,
+        answer conversion            confirmation:auto, goal_prompt=
+        (answer for an already-      origin goal text + Q&A,
+        terminal goal; slice 5)      follow_on_id=fol_clar_*}
                 │
                 ▼  single completed wire event carries `follow_on`
         ┌─────────────── DAEMON (one consumer, one guard line) ───────────────┐
@@ -92,6 +98,8 @@ ask:   node_goal_completion ──► follow_on{kind:exec, mode:agent,
         │   confirmation=auto  → enqueue exec goal now                         │
         │   confirmation=user  → persist pending handoff on goal record        │
         │                         (goal boundary mutation: handed_off)         │
+        │ clarification orphan (input-time): answer + goal not parked →        │
+        │                         same enqueue branch with fol_clar_* id       │
         │ follow-on-confirm signal from client → enqueue (same branch)         │
         │ enqueue payload: text=goal_prompt, interaction_mode=follow_on.mode,  │
         │                  _follow_on_id=<id> (idempotency), _continues_goal=  │
@@ -204,6 +212,7 @@ Both are routed through the daemon's follow-on branch; neither carries text.
 | 2 | Ask producer: structured verdict in ask template + `node_goal_completion` attaches `confirmation="user"` follow_on; daemon parks pending handoff + `handed_off` boundary state; confirm/dismiss signals; ModeFollowUpBar rewire | Medium; spans runner, daemon, CLI |
 | 3 | Lineage folding: `continues_goal` in boundary + segment folding/goal-tree grouping for continuation turns | Medium; display layer |
 | 4 (optional) | `kind: "plan"` follow_on so "Draft a plan" is a first-class handoff instead of a re-issued exec | Can defer |
+| 5 | Clarification orphan conversion (park-integrity companion): an answer arriving for an already-terminal goal converts to a `confirmation="auto"` follow_on enqueue with `fol_clar_*` id and a seeded `goal_prompt` (origin goal text + Q&A); pairs with the completion park gate so an parked goal is never completed underneath a pending ask | Speced in RFC-LOOP-023 §13a / IG-LOOP-021; incident bf99 |
 
 Each slice is independently shippable; slice 1 alone changes no user-visible
 behavior (existing tests pin plan approve e2e).
@@ -293,6 +302,20 @@ behavior (existing tests pin plan approve e2e).
   hooks `confirm_pending_follow_on` / `dismiss_pending_follow_on`; the bar
   re-mounts on resume from the `loop_history_fetch` response's
   `pending_follow_on` field.
+
+### Slice 5 (implemented 2026-11-30, IG-LOOP-021)
+
+- **Clarification orphan conversion** — a clarification answer arriving for a
+  goal that already reached a terminal state (the bf99 incident: a
+  human-deferred ask was orphaned when the coverage path completed the goal
+  underneath it). The daemon's input-time branch converts the answer into a
+  `confirmation="auto"` follow_on enqueue (`follow_on_id=fol_clar_<hash>`,
+  `goal_prompt` = origin goal text + embedded Q&A block) through the same
+  consumer line. Companion park gate (goal completion forbidden while a
+  human-deferred clarification is unanswered; boundary may commit
+  `awaiting_clarification`) and the CE goal-creation seed invariant are
+  specified normatively in RFC-LOOP-023 §13a; implementation plan is
+  [IG-LOOP-021](../impl/loop/IG-LOOP-021-clarification-park-integrity.md).
 
 ### Verification (slices 2–4)
 

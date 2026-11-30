@@ -944,6 +944,24 @@ class StrangeLoopStateManager:
             goal_record: Goal execution record to finalize.
             skip_persist: When True, only apply in-memory updates (tail uses durable persist).
         """
+        # IG-LOOP-021 INV-1 backstop: a goal parked for an unanswered,
+        # human-deferred clarification must never be completed. With
+        # ``mark_goal_clarification_resolved`` clearing the park on every
+        # answered request, this status is live — seeing it here means the
+        # completion path raced a pending ask (bf99 class) and must hold.
+        resolved_goal = (
+            self._resolve_goal_in_history(self._checkpoint, goal_record)
+            if self._checkpoint is not None
+            else None
+        )
+        if resolved_goal is not None and resolved_goal.status == "awaiting_clarification":
+            logger.warning(
+                "finalize_goal refused: goal %s is parked awaiting clarification "
+                "(unanswered ask) — holding the park instead of completing",
+                resolved_goal.goal_id,
+            )
+            return
+
         self._apply_goal_finalize_memory(goal_record)
         if skip_persist:
             logger.info(
@@ -1113,6 +1131,37 @@ class StrangeLoopStateManager:
                     target_goal.status,
                 )
 
+        checkpoint.updated_at = datetime.now(UTC)
+        await self.save(checkpoint, include_goal_history=True)
+
+    async def mark_goal_clarification_resolved(
+        self,
+        goal_record: GoalIndexEntry | None,
+    ) -> None:
+        """Clear a clarification park after the request is answered.
+
+        IG-LOOP-021 park hygiene: ``mark_goal_awaiting_clarification`` parks
+        the goal before the policy answers, so an answered request (human or
+        veritas) must transition the status back to ``running`` — otherwise
+        the status stays stale and later completion gates false-positive on
+        an already-resolved park (bf99: the goal record still said
+        ``awaiting_clarification`` after veritas auto-answered, while the
+        goal was legitimately completing).
+
+        Args:
+            goal_record: Goal index entry to un-park. `None` -> no-op.
+        """
+        if self._checkpoint is None:
+            return
+        checkpoint = self._checkpoint
+        if goal_record is not None:
+            target_goal = self._resolve_goal_in_history(checkpoint, goal_record)
+            if target_goal is not None and target_goal.status == "awaiting_clarification":
+                target_goal.status = "running"
+                logger.info(
+                    "mark_goal_clarification_resolved: goal=%s",
+                    target_goal.goal_id,
+                )
         checkpoint.updated_at = datetime.now(UTC)
         await self.save(checkpoint, include_goal_history=True)
 

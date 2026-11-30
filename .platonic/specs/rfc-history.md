@@ -2,7 +2,7 @@
 
 This document tracks the chronological evolution of RFCs in the Soothe project.
 
-**Last Updated**: 2026-11-23
+**Last Updated**: 2026-11-30
 **Total RFCs**: 98 (79 active + 19 archived)
 
 > Summary statistics (by status and kind) live in [rfc-index.md](rfc-index.md).
@@ -11,6 +11,39 @@ This document tracks the chronological evolution of RFCs in the Soothe project.
 > `rfc-index.md`.
 
 ## Recent Changes
+
+### 2026-11-30 (RFC-LOOP-023 §13a park integrity)
+
+- **RFC-LOOP-023 — Revised**: §13a Park Integrity and Orphaned-Answer
+  Continuation added (Proposed ahead of code). Root cause: the bf99 incident
+  (loop `01a22b19-…bf99`, 2026-11-30) — a human-deferred `ask_user` parked
+  mid-execute is not turn-terminal; the coverage eval auto-answered a
+  clarification, the goal completed, the boundary committed `completed`
+  underneath the pending ask, and the operator's answer then found no pending
+  clarification and no resumable CE goal. The resume fallback created a CE
+  goal with an **empty description**; the continuation ran with no original
+  request and no Q&A in context, planned work contradicting the answer, and
+  re-asked the already-answered question.
+  - INV-1 park precedence: goal completion and boundary commit are gated
+    while a human-deferred clarification is unanswered; the boundary may
+    commit `status="awaiting_clarification"` (new terminal boundary status,
+    folding surfaces the pending question card as the segment tail).
+  - INV-2 no empty-context answer: in-place resume (unchanged) or
+    daemon-side orphaned-answer conversion into a follow-on continuation
+    goal (`fol_clar_*` id, `goal_prompt` = origin goal text + embedded Q&A)
+    through the unified follow-on consumer line; CE goal creation fallback
+    must seed a non-empty description.
+  - INV-3 loud consistency: terminal transitions attempted while parked are
+    refused loudly; the runner-side "no pending clarification" fallback logs
+    at ERROR as unreachable defense in depth.
+  - §7 gains constraint 8 (park integrity; sloop goal record + relay inbox
+    head are the durable source of truth for the park, not the graph
+    snapshot's pending flag).
+  - Implementation tracked in
+    [IG-LOOP-021](../impl/loop/IG-LOOP-021-clarification-park-integrity.md)
+    (completion park gate, daemon orphan conversion, CE seed, boundary
+    vocabulary + folding, repro-first tests). Unified follow-on draft gains
+    slice 5 (clarification orphan producer).
 
 ### 2026-11-23 (RFC-CORE-011 os_sandbox backend)
 

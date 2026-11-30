@@ -204,9 +204,16 @@ async def invoke_strange_loop_graph(ctx: LoopRuntimeContext) -> None:
                         loop_id,
                     )
             else:
-                logger.warning(
-                    "[runner] clarification_answer flag set but no pending clarification "
-                    "in state (loop=%s); falling back to normal invocation",
+                # IG-LOOP-021 defense in depth: the daemon-side orphan
+                # conversion (input-time follow-on continuation) should make
+                # this unreachable. An orphaned answer that still lands here
+                # degrades to a bare goal text — log loudly so the gap is
+                # visible, and preserve today's fallback behavior.
+                logger.error(
+                    "[runner] orphaned clarification answer: clarification_answer flag set "
+                    "but no pending clarification in state (loop=%s) — the ask was "
+                    "consumed or the goal completed underneath it; falling back to "
+                    "normal invocation with the answer text",
                     loop_id,
                 )
         except Exception:

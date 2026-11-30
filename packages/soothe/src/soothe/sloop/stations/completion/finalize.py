@@ -59,6 +59,42 @@ def _goal_completion_ledger_human_content() -> str:
     )
 
 
+async def _finalize_ce_goal_if_unparked(ctx: LoopRuntimeContext) -> None:
+    """Complete the CE goal unless it is parked for an unanswered ask.
+
+    IG-LOOP-021 INV-1: a CE goal in ``awaiting_clarification`` holds an
+    unanswered, human-deferred clarification; completing it (the state
+    machine allows the transition) would orphan the pending ask — the answer
+    would then find no resumable goal and degrade to an empty-context
+    continuation (bf99 incident). The park is cleared by the answer path
+    (``resolve_parked_clarification``), so seeing it here means the
+    completion raced the ask and must hold.
+    """
+    ce = ctx.ce
+    goal_id = ctx.ce_goal_id
+    if ce is None or not goal_id:
+        return
+    get_goal = getattr(ce, "get_goal", None)
+    if callable(get_goal):
+        try:
+            goal = await get_goal(goal_id)
+        except Exception:
+            logger.warning(
+                "[goal_completion] CE get_goal failed for park check (goal=%s)",
+                goal_id,
+                exc_info=True,
+            )
+            goal = None
+        if goal is not None and getattr(goal, "status", None) == "awaiting_clarification":
+            logger.warning(
+                "[goal_completion] CE goal %s is parked awaiting clarification; "
+                "refusing to complete — holding the park for the pending ask",
+                goal_id,
+            )
+            return
+    await ce.finalize_goal(goal_id, status="completed")
+
+
 def _append_goal_completion_ledger_pair(
     *,
     state: LoopState,
@@ -408,7 +444,7 @@ async def _finalize_plan_mode_approve(
 
     if ctx.ce is not None:
         try:
-            await ctx.ce.finalize_goal(ctx.ce_goal_id, status="completed")
+            await _finalize_ce_goal_if_unparked(ctx)
         except Exception:
             logger.warning("[goal_completion] CE goal finalization failed", exc_info=True)
 
@@ -688,7 +724,7 @@ async def node_goal_completion(
     # RFC-624 Phase 4: in-memory goal finalization only; disk persist runs after ``completed``.
     if ctx.ce is not None:
         try:
-            await ctx.ce.finalize_goal(ctx.ce_goal_id, status="completed")
+            await _finalize_ce_goal_if_unparked(ctx)
         except Exception:
             logger.warning("[goal_completion] CE goal finalization failed", exc_info=True)
 

@@ -59,6 +59,34 @@ def _hydrate_previous_plan_from_ce(state: LoopState, ce_goal: Any) -> None:
         )
 
 
+async def _latest_prior_goal_description(ce_instance: Any, *, loop_id: str) -> str:
+    """Seed text for a fallback CE goal creation: the loop's prior goal text.
+
+    IG-LOOP-021: used only when the planning/execution goal is empty and no
+    CE goal is resumable (orphaned clarification answer). Picks the most
+    recently updated goal assigned to this loop with a non-empty description.
+    Best-effort: any failure returns "".
+    """
+    try:
+        goals = await ce_instance.list_goals()
+    except Exception:
+        logger.debug("[Goal] list_goals for seed fallback failed", exc_info=True)
+        return ""
+    candidates = [
+        goal
+        for goal in goals
+        if getattr(goal, "assigned_loop_id", None) == loop_id
+        and str(getattr(goal, "description", "") or "").strip()
+    ]
+    if not candidates:
+        return ""
+    candidates.sort(
+        key=lambda goal: str(getattr(goal, "updated_at", "") or ""),
+        reverse=True,
+    )
+    return str(candidates[0].description).strip()
+
+
 class StrangeLoop:
     """Agentic goal execution via the DISPATCH / THREAD graph.
 
@@ -797,8 +825,34 @@ class StrangeLoop:
                         )
 
             if ce_goal is None:
+                # IG-LOOP-021 seed invariant: never create a CE goal with an
+                # empty description. A clarification-answer turn deliberately
+                # carries no goal text (`execution_goal = ""` above) and the
+                # CE restore may find no resumable goal (bf99: the origin
+                # goal completed underneath the pending ask) — in that case
+                # seed from the loop's most recent prior goal so downstream
+                # consumers (decompose / executor / veritas) still see the
+                # original request instead of an empty one.
+                ce_description = resolve_planning_goal(state) or execution_goal
+                if not ce_description:
+                    ce_description = await _latest_prior_goal_description(
+                        ce_instance, loop_id=state_manager.loop_id
+                    )
+                    if ce_description:
+                        logger.info(
+                            "[Goal] seeded CE goal description from the loop's prior "
+                            "goal (loop=%s)",
+                            state_manager.loop_id,
+                        )
+                if not ce_description:
+                    logger.error(
+                        "[Goal] creating CE goal with empty description (loop=%s): no "
+                        "planning goal, execution goal, or restorable prior goal — "
+                        "downstream consumers will see an empty original request",
+                        state_manager.loop_id,
+                    )
                 ce_goal = await ce_instance.create_goal(
-                    resolve_planning_goal(state) or execution_goal,
+                    ce_description,
                     generating_reasoning="StrangeLoop goal",
                     source="user",
                     max_iterations=max_iterations,

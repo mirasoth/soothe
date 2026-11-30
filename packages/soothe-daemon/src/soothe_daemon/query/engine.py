@@ -1302,6 +1302,14 @@ class QueryEngine:
         # enqueued automatically — the operator confirms via the client
         # follow-up bar. Read by the boundary commit below.
         follow_on_park: dict[str, Any] | None = None
+        # IG-LOOP-021 park flags (read by the boundary commit): a
+        # clarification requested but never answered within the turn, or a
+        # hard defer to the human, means the turn ended parked — the goal
+        # boundary must say ``awaiting_clarification`` instead of
+        # ``completed`` so the segment tail surfaces the pending ask and the
+        # answer-side orphan detection has a durable park signal.
+        clarification_inflight = False
+        clarification_park = False
 
         async def _run_stream() -> None:
             nonlocal turn_cancelled
@@ -1476,6 +1484,7 @@ class QueryEngine:
                 async def _process_stream() -> None:
                     nonlocal chunk_count, warning_sent, full_response_chars, goal_completion_chars
                     nonlocal follow_on, follow_on_park
+                    nonlocal clarification_inflight, clarification_park
                     # Scope cancellation to this stream task only. The daemon keeps a
                     # single ``_current_query_task`` pointer that concurrent queries
                     # overwrite; checking that global slot caused unrelated finished
@@ -1570,7 +1579,12 @@ class QueryEngine:
                             # Bug #3: capture plan-mode approve follow-on exec
                             # signal from the completed event before coalescer
                             # ingestion (coalescer doesn't surface payload fields).
-                            from soothe_nano.core.events import STRANGE_LOOP_COMPLETED
+                            from soothe_nano.core.events import (
+                                LOOP_CLARIFICATION_ANSWERED,
+                                LOOP_CLARIFICATION_DEFERRED,
+                                LOOP_CLARIFICATION_REQUESTED,
+                                STRANGE_LOOP_COMPLETED,
+                            )
 
                             if (
                                 mode == "custom"
@@ -1580,6 +1594,19 @@ class QueryEngine:
                                 extracted = _extract_follow_on(data)
                                 if extracted:
                                     follow_on = extracted
+                            # IG-LOOP-021: track the clarification park state
+                            # for the boundary commit. `clarification_deferred`
+                            # is sticky (a hard defer ends the turn); an
+                            # in-flight request counts only when it was never
+                            # answered within the turn.
+                            if mode == "custom" and isinstance(data, dict):
+                                evt_type = data.get("type")
+                                if evt_type == LOOP_CLARIFICATION_REQUESTED:
+                                    clarification_inflight = True
+                                elif evt_type == LOOP_CLARIFICATION_ANSWERED:
+                                    clarification_inflight = False
+                                elif evt_type == LOOP_CLARIFICATION_DEFERRED:
+                                    clarification_park = True
                             outputs = await coalescer.ingest(ns_tuple, mode, data)
                             if outputs:
                                 await self._broadcast_coalescer_outputs(
@@ -1860,15 +1887,31 @@ class QueryEngine:
                                 # Parked user-confirmed handoff: cancelled turns
                                 # drop the park (no completion was produced).
                                 parked_handoff = None if turn_cancelled else follow_on_park
+                                # IG-LOOP-021: a turn that ended with an
+                                # unanswered clarification parks the goal —
+                                # the boundary says so instead of "completed"
+                                # so the pending ask stays durable (segment
+                                # tail) and orphan detection at answer time
+                                # has its signal.
+                                boundary_status = "completed"
+                                if turn_cancelled:
+                                    boundary_status = "cancelled"
+                                elif parked_handoff is not None:
+                                    boundary_status = "handed_off"
+                                elif clarification_park or clarification_inflight:
+                                    boundary_status = "awaiting_clarification"
+                                    logger.info(
+                                        "[Query] goal boundary parked awaiting "
+                                        "clarification loop=%s deferred=%s inflight=%s",
+                                        effective_loop_id[:16],
+                                        clarification_park,
+                                        clarification_inflight,
+                                    )
                                 await card_manager.commit_goal_boundary(
                                     effective_loop_id,
                                     goal_text=effective_text,
                                     goal_completion=goal_completion_text,
-                                    status=(
-                                        "cancelled"
-                                        if turn_cancelled
-                                        else ("handed_off" if parked_handoff else "completed")
-                                    ),
+                                    status=boundary_status,
                                     pending_follow_on=parked_handoff,
                                     follow_on_id=follow_on_id,
                                 )

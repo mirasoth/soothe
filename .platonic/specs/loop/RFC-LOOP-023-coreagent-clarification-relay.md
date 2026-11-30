@@ -6,7 +6,7 @@
 **Kind**: Architecture Design
 **Created**: 2026-06-02
 **Authors**: Soothe Team
-**Updated**: 2026-10-30
+**Updated**: 2026-11-30
 **Depends on**: RFC-LOOP-010, RFC-LOOP-017, RFC-PLUG-001, RFC-PLUG-002, RFC-DAEM-002
 **Supersedes**: Empty-answer auto-resume behavior previously encoded in `sloop/engine/graph_interrupt.py::build_auto_resume_payload` for `type=="ask_user"` interrupts.
 
@@ -302,6 +302,7 @@ GoalStatus = Enum(
 6. **Reentrant state (IG-LOOP-003).** The `pending_clarification` channel is the re-entry contract: everything needed to resume (plan draft, path, refinement comments, origin) MUST be serialized into this graph channel before parking, so a fresh worker can reconstruct context via `aget_state`. The CE goal status `awaiting_clarification` is the source of truth for parking — `resolve_clarification_resume_ce_goal` matches both `"active"` and `"awaiting_clarification"` goals so a worker crash during plan-mode review doesn't lose the parked state. Cancel ≠ terminal: a cancel during a long-running operation (synthesis, refinement) cancels the in-flight LLM call, not the goal's clarification status. See IG-LOOP-003 for the full design.
 6. **Detection is structured-only.** Only `ask_user` LangGraph interrupts are detected. Plain-text questions in assistant messages are not treated as clarifications, eliminating heuristic false positives.
 7. **Mode toggle is hot-swappable.** Changing Manual ↔ Auto in the TUI replaces the policy for *future* requests; in-flight requests complete under the previous policy.
+8. **Park integrity (§13a).** A human-deferred clarification is a hard park: goal completion and boundary commit are gated while it is unanswered, and an answer for an already-terminal goal continues via a seeded follow-on goal — never an empty-context fallback. The sloop goal record and relay inbox head (not the graph snapshot's pending flag) are the durable source of truth for the park.
 
 ---
 
@@ -893,6 +894,67 @@ Per project rule, `config/templates/soothe.yml` (symlink to the packaged
 
 ---
 
+## 13a. Park Integrity and Orphaned-Answer Continuation
+
+**Status**: Implemented — see
+[IG-LOOP-021](../../impl/loop/IG-LOOP-021-clarification-park-integrity.md)
+(landed 2026-11-30).
+
+Incident class (loop bf99, 2026-11-30): a human-deferred clarification parked
+mid-execute is not turn-terminal — the wave's sibling steps, the coverage eval,
+and the completion stations keep running and may complete the goal underneath
+the park (CE goal `completed`, boundary committed `completed`). The operator's
+answer then finds no pending clarification and no resumable goal; the resume
+fallback creates a fresh CE goal with an **empty description** and the answer
+lands as a bare goal text — the continuation runs with no original request and
+no Q&A in context, plans work that contradicts the answer, and re-asks the
+already-answered question. Plan-mode review is immune because its park is the
+turn terminal and its answer mints a follow-on continuation seeded with full
+context (unified goal follow-on design, 2026-11-30).
+
+Normative invariants:
+
+1. **Park precedence (INV-1)**: while a goal holds an unanswered,
+   human-deferred clarification, the goal must not be completed. The terminal
+   transition is held: the goal boundary commits with
+   `status="awaiting_clarification"` and the CE goal stays
+   `awaiting_clarification`. Veritas arbitration for other origins
+   (`coverage_gate`, `execute`) resolves its own request only and never
+   un-parks a goal it did not park.
+2. **No empty-context answer (INV-2)**: a clarification answer never degrades
+   to an empty-context goal. Two legal paths —
+   - *in-place resume* when the graph holds an unanswered pending
+     clarification and the CE goal is resumable (unchanged; RFC §7.6);
+   - *orphaned-answer continuation* when the origin goal already reached a
+     terminal state: the daemon converts the answer into a continuation goal
+     through the unified follow-on consumer branch — `goal_prompt` = origin
+     goal text + embedded Q&A block, consume-once `follow_on_id`
+     (`fol_clar_*`), boundary lineage linking the continuation to the origin
+     goal. The continuation is self-contained: consumers (decompose,
+     executor, veritas) read the origin request and the operator's decisions
+     from the goal description.
+3. **Loud consistency (INV-3)**: a terminal transition attempted while the
+   sloop goal status is `awaiting_clarification` (or the relay inbox holds a
+   parked human-bound head) is refused with a loud warning — never a silent
+   overwrite. The runner-side "no pending clarification in state" fallback
+   (`invoke_strange_loop_graph`) logs at ERROR when it detects an orphaned
+   answer, as the unreachable defense-in-depth line behind the daemon
+   conversion.
+
+Boundary vocabulary: `awaiting_clarification` is a legal terminal boundary
+status (additive, alongside `completed` / `handed_off`). Segment folding treats
+it as segment-terminal and surfaces the pending question card as the segment
+tail; the answer continuation folds under the same segment via `follow_on_id`.
+
+CE goal creation fallback: when a clarification resume finds no resumable CE
+goal and must create one, the description is seeded from the restored goal
+state (planning goal, execution goal, or goal-record text, in that order).
+A CE goal with an empty description is a loud warning, never a silent
+`""` (bf99: `Created goal 22407171: ""` → all downstream consumers saw
+"原请求与目标均为空").
+
+---
+
 ## 14. Integration Points
 
 | External System | Integration Type | Data Exchange |
@@ -965,6 +1027,13 @@ Integration:
 
 ## Changelog
 
+- 2026-11-30: §13a Park integrity and orphaned-answer continuation —
+  invariants INV-1/INV-2/INV-3, `awaiting_clarification` boundary status,
+  daemon-side orphaned-answer → follow-on continuation, CE goal creation
+  fallback must seed a non-empty description. Implemented (IG-LOOP-021):
+  goal-finalize/CE-completion/boundary gates hold while parked; an answered
+  request clears the sloop park; the daemon converts orphaned answers to
+  seeded continuation goals (`fol_clar_*`, duplicate-dropped).
 - 2026-10-30: `tool_approval` decision flow superseded by the RFC-LOOP-030
   four-layer funnel (severity-tiered nano hard rules → loop-scoped grants →
   veritas with the built-in Jev decision fast path → human relay). Relay

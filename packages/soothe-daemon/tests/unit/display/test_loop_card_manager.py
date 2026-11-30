@@ -463,6 +463,41 @@ async def test_fetch_loop_history_segments_goals_and_keeps_live_tail(
 
 
 @pytest.mark.asyncio
+async def test_fetch_loop_history_parked_boundary_status(
+    isolated_display_db,
+) -> None:
+    """IG-LOOP-021: a turn parked on an unanswered ask commits an
+    ``awaiting_clarification`` boundary — the segment folds terminal, the
+    status passes through, and the cards stay as-is (the pending question
+    card is the segment tail; no completion report repair runs).
+    """
+    manager = LoopCardManager(SimpleNamespace(_runner=MagicMock()))
+    await _seed_messages(
+        manager,
+        "loop_parked",
+        [
+            HumanMessage(content="download the case"),
+            AIMessage(content="Which videos should I deploy?"),
+        ],
+    )
+    await manager.commit_goal_boundary(
+        "loop_parked",
+        goal_text="download the case",
+        goal_completion="",
+        status="awaiting_clarification",
+    )
+
+    payload = await manager.fetch_loop_history("loop_parked")
+    goals = payload["goals"]
+    assert len(goals) == 1
+    assert goals[0]["status"] == "awaiting_clarification"
+    assert goals[0]["goal_completion"] == ""
+    goal_texts = " ".join(str(c.get("content")) for c in goals[0]["display_cards"])
+    assert "Which videos should I deploy?" in goal_texts
+    assert payload["live_cards"] == []
+
+
+@pytest.mark.asyncio
 async def test_commit_goal_boundary_survives_ingest_race(
     isolated_display_db,
     monkeypatch,
