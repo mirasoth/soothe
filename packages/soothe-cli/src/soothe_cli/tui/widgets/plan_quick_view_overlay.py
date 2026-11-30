@@ -122,10 +122,11 @@ class PlanQuickViewOverlay(Vertical):
     preferred visibility is on (`CLIConfig.plan_panel_default_visible`,
     default False). Auto-hides once the loop reaches a terminal footer
     (`set_loop_finished` / `set_interrupted`). Toggle with `Ctrl+t`.
-    Mounted as a Screen sibling between `#chat` and
-    `#bottom-app-container` so expanding it shrinks the transcript
-    instead of floating over the sticky bottom chrome. Snapshots in-memory
-    goal tree state on the UI adapter (not mounted in the main message list).
+    Mounted inside `#bottom-app-container`, directly above `#thinking-status`
+    (below the approval dock and queued-goals bar) so expanding it shrinks the
+    transcript instead of floating over the sticky bottom chrome. Snapshots
+    in-memory goal tree state on the UI adapter (not mounted in the main
+    message list).
     """
 
     DEFAULT_CSS = """

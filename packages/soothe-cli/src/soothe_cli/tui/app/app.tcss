@@ -76,11 +76,12 @@ Screen {
     padding-top: 0;
 }
 
-/* Sticky bottom chrome — thinking row, ChatInput, and status bar.
+/* Sticky bottom chrome — approval dock, queued-goals bar, plan quick-view,
+   thinking row, ChatInput, and status bar.
    Docked so Screen scroll (e.g. ChatInput.scroll_visible) cannot clip the
-   thinking row above the input. Plan quick-view is a non-docked sibling
-   above this container so expanding it shrinks #chat instead of covering
-   the chrome. */
+   thinking row above the input. Plan quick-view lives inside this container,
+   directly above the thinking row (below the approval dock and queued-goals
+   bar), so expanding it shrinks #chat instead of covering the chrome. */
 #bottom-app-container {
     dock: bottom;
     height: auto;

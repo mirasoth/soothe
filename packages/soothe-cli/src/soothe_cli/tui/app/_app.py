@@ -515,15 +515,14 @@ class SootheApp(
                     id="welcome-banner",
                 )
                 yield Container(id="messages")
-        # In-flow plan panel: sits above the sticky bottom chrome so Ctrl+t
-        # never covers the thinking row or chat input. Auto-shows while a goal
-        # is executing when CLIConfig.plan_panel_default_visible is True
-        # (--plan-panel); default is False (hidden, Ctrl+t to open).
+        # In-flow plan panel lives inside #bottom-app-container, directly
+        # above the thinking row (below the approval dock and queued-goals
+        # bar) so it always sits between the thinking row and the other
+        # bottom containers. Expanding it shrinks #chat instead of covering
+        # the chrome. Auto-shows while a goal is executing when
+        # CLIConfig.plan_panel_default_visible is True (--plan-panel);
+        # default is False (hidden, Ctrl+t to open).
         plan_visible = getattr(self._daemon_config, "plan_panel_default_visible", False)
-        yield PlanQuickViewOverlay(
-            id="plan-quick-view-overlay",
-            default_visible=plan_visible,
-        )
         with Container(id="bottom-app-container"):
             # Approval dock (IG-CLNT-005) — inside the docked bottom container,
             # directly above the queued-goals bar. Hidden while empty; holds
@@ -532,12 +531,17 @@ class SootheApp(
             # as the queue bar below (Textual overlaps same-edge docks).
             yield ApprovalDockBar(id="approval-dock")
             # Queued goals bar — inside the docked bottom container, above
-            # the thinking row and chat input. Hidden when the queue is
-            # empty; shows all pending queued goals as selectable rows.
-            # Placed inside #bottom-app-container (rather than as a separate
-            # docked sibling) because Textual does not stack multiple
-            # docked-to-same-edge widgets — they overlap instead.
+            # the plan quick-view, thinking row and chat input. Hidden when
+            # the queue is empty; shows all pending queued goals as
+            # selectable rows. Placed inside #bottom-app-container (rather
+            # than as a separate docked sibling) because Textual does not
+            # stack multiple docked-to-same-edge widgets — they overlap
+            # instead.
             yield QueuedGoalsBar(id="queued-goals")
+            yield PlanQuickViewOverlay(
+                id="plan-quick-view-overlay",
+                default_visible=plan_visible,
+            )
             with Container(id="thinking-status"):
                 yield TipRow(id="tip-row")
             yield ChatInput(

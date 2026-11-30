@@ -538,24 +538,29 @@ def test_plan_panel_css_is_in_flow_not_layered() -> None:
     assert "margin: 0 1 1" not in expanded
 
 
-def test_soothe_app_compose_places_plan_panel_above_bottom_chrome() -> None:
-    """Plan panel is a Screen sibling above #bottom-app-container, not nested in it."""
+def test_soothe_app_compose_places_plan_panel_adjacent_to_thinking_row() -> None:
+    """Plan panel is nested in #bottom-app-container, directly above the thinking row.
+
+    Ordering inside the bottom chrome: approval dock → queued-goals bar →
+    plan quick-view → thinking-status, so the expanded panel always sits
+    between the thinking row and the other containers (ask-user dock, queue
+    bar) instead of above the ask-user container.
+    """
     from pathlib import Path
 
     source = (Path(__file__).resolve().parents[3] / "src/soothe_cli/tui/app/_app.py").read_text(
         encoding="utf-8"
     )
-    plan_yield = source.index("PlanQuickViewOverlay(")
-    bottom_open = source.index('Container(id="bottom-app-container")')
-    thinking = source.index('Container(id="thinking-status")')
-    assert plan_yield < bottom_open < thinking
-    # Thinking row lives inside bottom chrome, not beside the plan panel.
     assert 'with Container(id="bottom-app-container"):' in source
+    bottom_open = source.index('with Container(id="bottom-app-container"):')
     bottom_block = source[bottom_open : source.index("yield StatusBar", bottom_open)]
-    assert "PlanQuickViewOverlay" not in bottom_block
-    assert "thinking-status" in bottom_block
-    assert "plan_panel_default_visible" in source
+    dock = bottom_block.index("ApprovalDockBar")
+    queued = bottom_block.index("QueuedGoalsBar")
+    plan_yield = bottom_block.index("PlanQuickViewOverlay(")
+    thinking = bottom_block.index('Container(id="thinking-status")')
+    assert dock < queued < plan_yield < thinking
     assert "default_visible=plan_visible" in source
+    assert "plan_panel_default_visible" in source
 
 
 def _executing_tree(*, goal: str = "Ship it", id: str = "gt-exec") -> CognitionGoalTreeMessage:
