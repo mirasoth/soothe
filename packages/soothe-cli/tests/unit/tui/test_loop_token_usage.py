@@ -47,10 +47,10 @@ def test_reset_loop_token_usage_clears_on_loop_change() -> None:
     assert app._loop_token_total() == 0
 
 
-def test_seed_loop_token_baseline_then_accumulate() -> None:
+def test_seed_loop_token_from_checkpoint_then_accumulate() -> None:
     app = _TokenApp()
     app._lc_loop_id = "loop-resumed"
-    app._seed_loop_token_baseline("loop-resumed", 900)
+    app._seed_loop_token_from_checkpoint(900)
 
     assert app._loop_token_total() == 900
 
@@ -60,7 +60,7 @@ def test_seed_loop_token_baseline_then_accumulate() -> None:
 
 def test_begin_loop_turn_tokens_resets_goal_counters_only() -> None:
     app = _TokenApp()
-    app._seed_loop_token_baseline("loop-a", 900)
+    app._seed_loop_token_from_checkpoint(900)
     app._apply_authoritative_loop_tokens(200)
     app._begin_loop_turn_tokens()
 
@@ -80,7 +80,7 @@ def test_ensure_loop_token_scope_resets_when_loop_id_changes() -> None:
 
 def test_display_token_total_uses_inflight_without_double_counting_goal() -> None:
     app = _TokenApp()
-    app._seed_loop_token_baseline("loop-a", 1000)
+    app._seed_loop_token_from_checkpoint(1000)
     app._apply_authoritative_loop_tokens(200)
     app._inflight_turn_stats = SimpleNamespace(input_tokens=250, output_tokens=50)
 
@@ -89,7 +89,7 @@ def test_display_token_total_uses_inflight_without_double_counting_goal() -> Non
 
 def test_refresh_token_displays_updates_thinking_row_and_status_bar() -> None:
     app = _TokenApp()
-    app._seed_loop_token_baseline("loop-a", 500)
+    app._seed_loop_token_from_checkpoint(500)
     loading = SimpleNamespace(set_token_usage=MagicMock())
     status = SimpleNamespace(set_tokens=MagicMock())
     app._loading_widget = loading
@@ -108,7 +108,7 @@ def test_refresh_token_displays_updates_thinking_row_and_status_bar() -> None:
 
 def test_loop_token_breakdown_splits_baseline_and_goal() -> None:
     app = _TokenApp()
-    app._seed_loop_token_baseline("loop-a", 1000)
+    app._seed_loop_token_from_checkpoint(1000)
     app._apply_authoritative_loop_tokens(250)
 
     baseline, goal_run, display_total = app._loop_token_breakdown()
@@ -120,7 +120,7 @@ def test_loop_token_breakdown_splits_baseline_and_goal() -> None:
 
 def test_apply_authoritative_loop_tokens_does_not_mislabel_slots() -> None:
     app = _TokenApp()
-    app._seed_loop_token_baseline("loop-a", 1000)
+    app._seed_loop_token_from_checkpoint(1000)
     app._apply_authoritative_loop_tokens(500)
 
     assert app._loop_token_total() == 1500

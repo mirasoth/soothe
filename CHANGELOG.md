@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix the accumulated status-bar token total resetting to 0 at every turn boundary (and reading 0 during long first steps): when provider stream chunks carry no `usage_metadata` (endpoints that ignore `stream_options.include_usage`), the turn-end fold now commits the authoritative per-goal total learned from StrangeLoop lifecycle events into the loop baseline instead of dropping it — including on the interrupt path — so the accumulated display is monotonic across turns.
 - Fix TUIs attached to an already-running loop never updating their token display: the passive background event consumer now merges `total_tokens_used` from `step.completed` / `strange_loop.completed` / `plan.phase` frames (active turns already did this in their own stream loop).
 - Fix the plan quick-view panel (Orchestrating) placement: it now mounts inside the bottom chrome directly above the thinking row (below the approval dock and queued-goals bar), so it always sits between the thinking row and the other containers instead of above the ask-user container.
+- Register the `stream_resume` RPC in the protocol params registry: the handler, replay buffer, asyncapi entry, and client integration shipped in v1.3.9 but the (type, method) schema entry was never added, so every client `resume_stream` call was rejected with `-32602` before dispatch and silently fell back to the card-ledger reattach replay. Wire-level dispatch tests now cover the registered path.
+
+### Removed
+
+- Remove the five production-dead `SootheApp` binder delegates (`_convert_messages_to_data`, `_convert_event_to_message_data`, `_collect_cognition_card_replay`, `_convert_loop_events_to_data`, `_merge_history_sources`) — thin re-exports of `soothe_cli.display.card_binder` kept only so tests could call them via the app; tests now target the binder functions directly.
+- Remove the redundant `_seed_loop_token_baseline(loop_id, …)` token helper: its only production caller was the `_lc_loop_id`-threading wrapper `_seed_loop_token_from_checkpoint`, which now owns the logic.
 
 ## [v1.3.13] - 2026-11-30
 

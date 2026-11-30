@@ -201,6 +201,13 @@ class LoopHistoryFetchParams(ParamsBase):
     loop_id: str = Field(..., min_length=1)
 
 
+class StreamResumeParams(ParamsBase):
+    """Params for method=stream_resume, type=request (IG-DAEM-004 follow-up)."""
+
+    loop_id: str = Field(..., min_length=1)
+    last_seq: int = Field(..., ge=0, description="Replay frames strictly after this seq")
+
+
 class LoopDetachParams(ParamsBase):
     """Params for method=loop_detach, type=request."""
 
@@ -481,6 +488,7 @@ PARAMS_REGISTRY: dict[tuple[str, str | None], type[BaseModel]] = {
     ("request", "loop_execution_state_fetch"): LoopExecutionStateFetchParams,
     ("request", "loop_set_clarification_mode"): LoopSetClarificationModeParams,
     ("request", "loop_history_fetch"): LoopHistoryFetchParams,
+    ("request", "stream_resume"): StreamResumeParams,
     ("request", "job_create"): JobCreateParams,
     ("request", "job_status"): JobStatusParams,
     ("request", "job_pause"): JobPauseParams,

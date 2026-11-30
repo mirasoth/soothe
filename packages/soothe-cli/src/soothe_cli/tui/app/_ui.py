@@ -128,16 +128,6 @@ class _UIMixin:
         if lid != self._loop_token_scope_id:
             self._reset_loop_token_usage(lid)
 
-    def _seed_loop_token_baseline(
-        self,
-        loop_id: str | None,
-        baseline: int,
-        *,
-        approximate: bool = False,
-    ) -> None:
-        """Seed loop usage from checkpoint when resuming loop history."""
-        self._reset_loop_token_usage(loop_id, baseline=baseline, approximate=approximate)
-
     def _begin_loop_turn_tokens(self) -> None:
         """Reset per-goal counters; baseline from prior goals is retained."""
         self._ensure_loop_token_scope(self._lc_loop_id)
@@ -165,8 +155,8 @@ class _UIMixin:
         self._refresh_token_displays()
 
     def _seed_loop_token_from_checkpoint(self, total: int, *, approximate: bool = False) -> None:
-        """Seed loop usage from persisted checkpoint for the active loop."""
-        self._seed_loop_token_baseline(self._lc_loop_id, total, approximate=approximate)
+        """Seed loop usage from the persisted checkpoint when resuming history."""
+        self._reset_loop_token_usage(self._lc_loop_id, baseline=total, approximate=approximate)
 
     def _apply_authoritative_loop_tokens(
         self,

@@ -2837,15 +2837,27 @@ async def _report_and_persist_tokens(
                 output_tokens,
                 approximate=approximate,
             )
-    elif not approximate:
-        current_total = adapter._get_loop_token_total() if adapter._get_loop_token_total else 0
-        if current_total <= 0:
-            loop_id = _loop_id_for_remote_state(config, daemon_session)
-            estimated = await fetch_conversation_token_count(daemon_session, loop_id)
-            if estimated and adapter._seed_loop_token_from_checkpoint:
-                adapter._seed_loop_token_from_checkpoint(estimated, approximate=True)
-    elif adapter._on_refresh_token_displays:
-        adapter._on_refresh_token_displays(approximate=approximate)
+    else:
+        # Stream chunks carried no usage (providers that ignore
+        # `stream_options.include_usage`), but authoritative lifecycle
+        # events may still have raised `_loop_goal_run_tokens` for this
+        # goal. Fold it into the baseline so the accumulated total survives
+        # the turn boundary — including the interrupt path — instead of
+        # being silently dropped when `_begin_loop_turn_tokens` resets the
+        # per-goal counter on the next turn. `_on_turn_tokens(0, 0)` commits
+        # max(stream_total, goal_run), which is exactly that value, and
+        # early-returns when nothing was learned.
+        if adapter._on_turn_tokens:
+            adapter._on_turn_tokens(0, 0, approximate=approximate)
+        if not approximate:
+            current_total = adapter._get_loop_token_total() if adapter._get_loop_token_total else 0
+            if current_total <= 0:
+                loop_id = _loop_id_for_remote_state(config, daemon_session)
+                estimated = await fetch_conversation_token_count(daemon_session, loop_id)
+                if estimated and adapter._seed_loop_token_from_checkpoint:
+                    adapter._seed_loop_token_from_checkpoint(estimated, approximate=True)
+        elif adapter._on_refresh_token_displays:
+            adapter._on_refresh_token_displays(approximate=approximate)
 
     persist_tokens = adapter._get_loop_token_total() if adapter._get_loop_token_total else 0
     if persist_tokens <= 0 and (input_tokens or output_tokens):

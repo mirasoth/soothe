@@ -8,8 +8,14 @@ from unittest.mock import AsyncMock
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from soothe_cli.display.card_binder import (
+    collect_cognition_card_replay,
+    convert_event_to_message_data,
+    convert_loop_events_to_data,
+    convert_messages_to_data,
+    merge_history_sources,
+)
 from soothe_cli.tui.app import SootheApp
-from soothe_cli.tui.app._history import _HistoryMixin
 from soothe_cli.tui.widgets.message_store import MessageData, MessageType, ToolStatus
 
 
@@ -27,7 +33,7 @@ def test_convert_tool_message_checkpoint_pairs_emit_no_standalone_tool_cards() -
             status="error",
         ),
     ]
-    data = SootheApp._convert_messages_to_data(messages)
+    data = convert_messages_to_data(messages)
     assert not [m for m in data if m.type == MessageType.TOOL]
 
 
@@ -46,7 +52,7 @@ def test_convert_tool_message_arguments_json_string_emits_no_tool_card() -> None
             status="success",
         ),
     ]
-    data = SootheApp._convert_messages_to_data(messages)
+    data = convert_messages_to_data(messages)
     assert not [m for m in data if m.type == MessageType.TOOL]
 
 
@@ -63,7 +69,7 @@ def test_convert_tool_message_list_content_emits_no_tool_card() -> None:
             status="success",
         ),
     ]
-    data = SootheApp._convert_messages_to_data(messages)
+    data = convert_messages_to_data(messages)
     assert not [m for m in data if m.type == MessageType.TOOL]
 
 
@@ -81,7 +87,7 @@ def test_convert_messages_drops_intent_classify_checkpoint_rows() -> None:
         internal_ai,
         completion_ai,
     ]
-    data = SootheApp._convert_messages_to_data(messages)
+    data = convert_messages_to_data(messages)
     user_cards = [m for m in data if m.type == MessageType.USER]
     assert len(user_cards) == 1
     assert user_cards[0].content == "Ship the fix"
@@ -93,7 +99,6 @@ def test_convert_messages_drops_intent_classify_checkpoint_rows() -> None:
 
 def test_merge_history_sources_handles_mixed_timestamp_awareness() -> None:
     """History merge should not crash on aware + naive datetime inputs."""
-    app = object.__new__(SootheApp)
     checkpoint_messages = [AIMessage(content="hello")]
     activity_events = [
         {
@@ -116,7 +121,7 @@ def test_merge_history_sources_handles_mixed_timestamp_awareness() -> None:
         },
     ]
 
-    merged = app._merge_history_sources(checkpoint_messages, activity_events)
+    merged = merge_history_sources(checkpoint_messages, activity_events)
 
     assert [source for source, _ in merged] == ["message", "event", "event"]
 
@@ -129,7 +134,6 @@ def test_merge_history_sources_handles_mixed_timestamp_awareness() -> None:
 
 def test_convert_loop_events_uses_metadata_for_tool_name_and_output() -> None:
     """Event fallback should build TOOL cards from metadata-rich rows."""
-    app = object.__new__(SootheApp)
     events = [
         {
             "kind": "tool_call",
@@ -147,7 +151,7 @@ def test_convert_loop_events_uses_metadata_for_tool_name_and_output() -> None:
         },
     ]
 
-    data = app._convert_loop_events_to_data(events)
+    data = convert_loop_events_to_data(events)
 
     assert len(data) == 1
     assert data[0].type == MessageType.TOOL
@@ -180,7 +184,7 @@ def test_resume_skips_internal_loop_checkpoint_when_cognition_replay_provided() 
         ToolMessage(content="data", tool_call_id="tc1", name="read_file"),
         AIMessage(content="All set.", phase="goal_completion"),
     ]
-    data = SootheApp._convert_messages_to_data(
+    data = convert_messages_to_data(
         messages,
         cognition_card_replay=cognition,
     )
@@ -209,13 +213,12 @@ def test_strange_loop_completed_event_is_dropped() -> None:
             }
         },
     }
-    msg = SootheApp._convert_event_to_message_data(event)
+    msg = convert_event_to_message_data(event)
     assert msg is None
 
 
 def test_convert_loop_events_maps_cognition_events_to_specialized_cards() -> None:
     """Cognition events should restore goal/plan/step cards, not app text."""
-    app = object.__new__(SootheApp)
     events = [
         {
             "kind": "event",
@@ -255,7 +258,7 @@ def test_convert_loop_events_maps_cognition_events_to_specialized_cards() -> Non
         },
     ]
 
-    data = app._convert_loop_events_to_data(events)
+    data = convert_loop_events_to_data(events)
 
     # The goal-tree header is intentionally suppressed on history replay.
     assert [m.type for m in data] == [
@@ -275,7 +278,7 @@ def test_convert_event_to_message_data_handles_conversation_user_row() -> None:
         "content": "translate to chinese",
         "timestamp": "2026-04-20T15:41:25.000+00:00",
     }
-    msg = SootheApp._convert_event_to_message_data(event)
+    msg = convert_event_to_message_data(event)
     assert msg is not None
     assert msg.type == MessageType.USER
     assert msg.content == "translate to chinese"
@@ -288,7 +291,7 @@ def test_convert_event_to_message_data_handles_conversation_assistant_via_metada
         "metadata": {"role": "assistant", "text": "Sure, here it is."},
         "timestamp": "2026-04-20T15:41:26.000+00:00",
     }
-    msg = SootheApp._convert_event_to_message_data(event)
+    msg = convert_event_to_message_data(event)
     assert msg is not None
     assert msg.type == MessageType.ASSISTANT
     assert msg.content == "Sure, here it is."
@@ -332,7 +335,7 @@ def test_collect_cognition_card_replay_dedupes_step_progress_pair() -> None:
             },
         },
     ]
-    cards = _HistoryMixin._collect_cognition_card_replay(events)
+    cards = collect_cognition_card_replay(events)
     step_cards = [c for c in cards if c.type == MessageType.STEP_PROGRESS]
     assert len(step_cards) == 1
     assert step_cards[0].step_progress_id == "S_1"
@@ -358,7 +361,7 @@ def test_collect_cognition_card_replay_drops_goal_tree_header() -> None:
             },
         }
     ]
-    cards = _HistoryMixin._collect_cognition_card_replay(events)
+    cards = collect_cognition_card_replay(events)
     assert not any(c.type == MessageType.COGNITION_GOAL_TREE for c in cards)
 
 
@@ -379,7 +382,7 @@ def test_convert_event_drops_completion_with_metadata() -> None:
             }
         },
     }
-    msg = SootheApp._convert_event_to_message_data(event)
+    msg = convert_event_to_message_data(event)
     assert msg is None
 
 
@@ -398,7 +401,7 @@ def test_collect_cognition_card_replay_keeps_started_when_completed_missing() ->
             },
         },
     ]
-    cards = _HistoryMixin._collect_cognition_card_replay(events)
+    cards = collect_cognition_card_replay(events)
     assert len(cards) == 1
     assert cards[0].step_progress_id == "S_orphan"
     assert cards[0].step_progress_phase == "running"
@@ -406,7 +409,6 @@ def test_collect_cognition_card_replay_keeps_started_when_completed_missing() ->
 
 def test_convert_loop_events_dedupes_step_progress_pair() -> None:
     """Fallback path also merges step.started + step.completed into one card."""
-    app = object.__new__(SootheApp)
     events = [
         {
             "kind": "event",
@@ -434,7 +436,7 @@ def test_convert_loop_events_dedupes_step_progress_pair() -> None:
             },
         },
     ]
-    data = app._convert_loop_events_to_data(events)
+    data = convert_loop_events_to_data(events)
     step_cards = [c for c in data if c.type == MessageType.STEP_PROGRESS]
     assert len(step_cards) == 1
     assert step_cards[0].step_progress_phase == "success"
@@ -443,7 +445,6 @@ def test_convert_loop_events_dedupes_step_progress_pair() -> None:
 
 def test_convert_loop_events_renders_interleaved_conversation_rows() -> None:
     """Fallback rendering should include user/assistant bubbles next to tool cards."""
-    app = object.__new__(SootheApp)
     events = [
         {
             "kind": "conversation",
@@ -470,7 +471,7 @@ def test_convert_loop_events_renders_interleaved_conversation_rows() -> None:
         },
     ]
 
-    data = app._convert_loop_events_to_data(events)
+    data = convert_loop_events_to_data(events)
 
     assert [m.type for m in data] == [
         MessageType.USER,
@@ -493,6 +494,7 @@ def test_convert_loop_events_renders_interleaved_conversation_rows() -> None:
 @pytest.mark.asyncio
 async def test_fetch_loop_history_data_uses_ledger_rpc() -> None:
     """``_fetch_loop_history_data`` is the single ledger path (RFC-631)."""
+    app = object.__new__(SootheApp)
     from soothe_client.display.card_ledger import card_to_wire_dict
     from soothe_client.display.transcript_types import MessageData, MessageType
 
@@ -511,7 +513,6 @@ async def test_fetch_loop_history_data_uses_ledger_rpc() -> None:
         "goal_completion": "hello",
     }
 
-    app = object.__new__(SootheApp)
     daemon_session = SimpleNamespace()
     daemon_session.fetch_loop_history = AsyncMock(
         return_value=SimpleNamespace(
@@ -534,6 +535,7 @@ async def test_fetch_loop_history_data_uses_ledger_rpc() -> None:
 @pytest.mark.asyncio
 async def test_fetch_loop_history_data_merges_goal_snapshots_with_live_tail() -> None:
     """Goal-snapshot cards are concatenated before the live card tail."""
+    app = object.__new__(SootheApp)
     from soothe_client.display.card_ledger import card_to_wire_dict
     from soothe_client.display.transcript_types import MessageData, MessageType
 
@@ -554,7 +556,6 @@ async def test_fetch_loop_history_data_merges_goal_snapshots_with_live_tail() ->
         "goal_completion": "done 1",
     }
 
-    app = object.__new__(SootheApp)
     daemon_session = SimpleNamespace()
     daemon_session.fetch_loop_history = AsyncMock(
         return_value=SimpleNamespace(

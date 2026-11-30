@@ -81,3 +81,56 @@ async def test_stream_resume_when_engine_missing() -> None:
 
     _, envelope = daemon.sent[0]
     assert envelope["type"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_stream_resume_dispatches_through_protocol_envelope() -> None:
+    """The RPC is registered in PARAMS_REGISTRY: a protocol-1 request envelope
+    reaches the handler and replays buffered frames (IG-DAEM-004 follow-up)."""
+    engine = _FakeEngine()
+    for seq in (1, 2):
+        engine.buffer.record("loop-a", {"type": "event", "seq": seq})
+    daemon = _FakeDaemon(engine)
+    router = MessageRouter(daemon)
+    router._is_handshake_complete = lambda _cid: True  # type: ignore[method-assign]
+
+    await router.dispatch(
+        "c1",
+        {
+            "proto": "1",
+            "type": "request",
+            "method": "stream_resume",
+            "id": "r1",
+            "params": {"loop_id": "loop-a", "last_seq": 1},
+        },
+    )
+
+    assert len(daemon.sent) == 1
+    _, envelope = daemon.sent[0]
+    assert envelope["type"] == "response"
+    assert envelope["id"] == "r1"
+    assert [f["seq"] for f in envelope["result"]["frames"]] == [2]
+
+
+@pytest.mark.asyncio
+async def test_stream_resume_envelope_validates_params() -> None:
+    """Schema-level validation rejects bad params before the handler runs."""
+    daemon = _FakeDaemon(_FakeEngine())
+    router = MessageRouter(daemon)
+    router._is_handshake_complete = lambda _cid: True  # type: ignore[method-assign]
+
+    await router.dispatch(
+        "c1",
+        {
+            "proto": "1",
+            "type": "request",
+            "method": "stream_resume",
+            "id": "r1",
+            "params": {"loop_id": "loop-a", "last_seq": -1},
+        },
+    )
+
+    assert len(daemon.sent) == 1
+    _, envelope = daemon.sent[0]
+    assert envelope["type"] == "error"
+    assert envelope["error"]["code"] == -32602  # INVALID_PARAMS

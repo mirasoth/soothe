@@ -106,6 +106,7 @@ def test_handler_registry_covers_all_legacy_message_types() -> None:
         "loop_state_update",
         "loop_execution_state_fetch",
         "loop_history_fetch",
+        "stream_resume",
         "skills_list",
         "invoke_skill",
         "models_list",

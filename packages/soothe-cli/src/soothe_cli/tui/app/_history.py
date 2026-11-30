@@ -7,10 +7,13 @@ import logging
 from contextlib import suppress
 from typing import Any
 
-from soothe_client.display.transcript_types import MessageData
+from soothe_client.core.events import (
+    STRANGE_LOOP_COMPLETED,
+    STRANGE_LOOP_PLAN_PHASE,
+    STRANGE_LOOP_STEP_COMPLETED,
+)
 from textual.content import Content
 
-from soothe_cli.display import card_binder as _binder
 from soothe_cli.tui.app._types import _LoopHistoryPayload
 from soothe_cli.tui.widgets.messages import AppMessage
 
@@ -35,49 +38,10 @@ class _HistoryMixin:
         self._bg_event_worker = None
 
     # ------------------------------------------------------------------
-    # Binder delegation (RFC-413).
-    # Pure logic lives in `soothe_cli.display.card_binder`; these wrappers
-    # preserve the existing SootheApp API so tests and callers stay unchanged.
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _convert_messages_to_data(
-        messages: list[Any],
-        *,
-        cognition_card_replay: list[MessageData] | None = None,
-    ) -> list[MessageData]:
-        """Delegate to `soothe_cli.display.card_binder.convert_messages_to_data`."""
-        return _binder.convert_messages_to_data(
-            messages,
-            cognition_card_replay=cognition_card_replay,
-        )
-
-    @staticmethod
-    def _convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
-        """Delegate to `soothe_cli.display.card_binder.convert_event_to_message_data`."""
-        return _binder.convert_event_to_message_data(event)
-
-    @staticmethod
-    def _collect_cognition_card_replay(events: list[dict[str, Any]]) -> list[MessageData]:
-        """Delegate to `soothe_cli.display.card_binder.collect_cognition_card_replay`."""
-        return _binder.collect_cognition_card_replay(events)
-
-    def _convert_loop_events_to_data(self, events: list[dict[str, Any]]) -> list[MessageData]:
-        """Delegate to `soothe_cli.display.card_binder.convert_loop_events_to_data`."""
-        return _binder.convert_loop_events_to_data(events)
-
-    def _merge_history_sources(
-        self,
-        checkpoint_messages: list[Any],
-        activity_events: list[dict[str, Any]],
-    ) -> list[tuple[str, Any]]:
-        """Delegate to `soothe_cli.display.card_binder.merge_history_sources`."""
-        return _binder.merge_history_sources(checkpoint_messages, activity_events)
-
-    # ------------------------------------------------------------------
     # I/O: resume reads from the daemon's bound card ledger (RFC-631).
     # The daemon owns derivation and exposes ``loop_history_fetch`` via
-    # the goal-snapshot + live-tail contract.
+    # the goal-snapshot + live-tail contract. Pure conversion logic lives
+    # in `soothe_cli.display.card_binder`.
     # ------------------------------------------------------------------
 
     async def _fetch_loop_history_data(self, loop_id: str) -> _LoopHistoryPayload:
@@ -238,6 +202,36 @@ class _HistoryMixin:
             exclusive=False,
         )
 
+    def _merge_stream_token_event(self, namespace: Any, mode: Any, data: Any) -> None:
+        """Fold authoritative loop-token events into the display (viewer path).
+
+        Active turns merge `total_tokens_used` from StrangeLoop lifecycle
+        events inside the turn stream loop (`textual_adapter`); a TUI attached
+        to an already-running loop only runs this passive consumer, so without
+        this the accumulated status-bar total stays frozen at its attach-time
+        seed while the loop burns tokens. Card frames are handled earlier by
+        `_apply_card_wire_frame`; this is best-effort and never raises.
+        """
+        if namespace:
+            return
+        adapter = getattr(self, "_ui_adapter", None)
+        if adapter is None or mode != "custom" or not isinstance(data, dict):
+            return
+        from soothe_cli.tui.textual_adapter import _apply_backend_loop_tokens_event
+
+        event_type = str(data.get("type", ""))
+        if event_type == STRANGE_LOOP_STEP_COMPLETED:
+            _apply_backend_loop_tokens_event(
+                adapter,
+                data,
+                source="step_completed",
+                step_id=str(data.get("step_id", "")),
+            )
+        elif event_type == STRANGE_LOOP_COMPLETED:
+            _apply_backend_loop_tokens_event(adapter, data, source="completed")
+        elif event_type == STRANGE_LOOP_PLAN_PHASE:
+            _apply_backend_loop_tokens_event(adapter, data, source="plan_phase")
+
     async def _consume_daemon_events_background(self) -> None:
         """Consume daemon websocket events for an already-running loop subscription.
 
@@ -259,6 +253,7 @@ class _HistoryMixin:
                 _namespace, mode, data = chunk
                 if mode == "custom" and await self._apply_card_wire_frame(data):
                     continue
+                self._merge_stream_token_event(_namespace, mode, data)
 
         except asyncio.CancelledError:
             logger.info("Background event consumer cancelled")
