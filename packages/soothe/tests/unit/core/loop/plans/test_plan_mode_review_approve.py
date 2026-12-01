@@ -184,3 +184,47 @@ def test_approve_action_record_does_not_shadow_terminal_report() -> None:
         ]
     )
     assert last_ledger_ai_content(state) == "# Plan body"
+
+
+def test_park_resume_round_trip_keeps_plan_draft_on_fresh_relays() -> None:
+    """Regression (loop review C-1): first-park scratch must survive the resume filter.
+
+    The relay used to learn its goal id only via hydration, which never runs
+    before the FIRST park (``relay_state`` is None until the park writes it).
+    The park therefore projected ``scratch.goal_id=None`` while the answer
+    turn hydrates with the real goal id — the goal-boundary filter dropped
+    the whole scratch and approve handed the exec goal ``plan_path=None``.
+    Production constructs the relay with the goal id from the start
+    (``strange_loop._build_relay``); this test reproduces that wiring.
+    """
+    from soothe.sloop.plans.plan_mode_review import build_plan_mode_review_pending
+
+    async def _emit(name: str, payload: object) -> None:
+        pass
+
+    # Park side: fresh relay constructed the production way (goal id known).
+    park_ctx = _build_ctx()
+    park_ctx.goal_record = types.SimpleNamespace(goal_id="goal-1")
+    park_ctx.relay = LoopRelay(loop_id="loop-1", emit=_emit, goal_id="goal-1")
+    parked = build_plan_mode_review_pending(park_ctx)
+    relay_state = parked["relay_state"]
+
+    assert relay_state["scratch"]["goal_id"] == "goal-1"
+    assert relay_state["inbox"][0]["goal_id"] == "goal-1"
+
+    # Resume side: fresh relay + fresh scratch, answer recorded on the channel.
+    resume_ctx = _build_ctx(plan_path=None, plan_markdown="")
+    resume_ctx.goal_record = types.SimpleNamespace(goal_id="goal-1")
+    resume_ctx.relay = LoopRelay(loop_id="loop-1", emit=_emit, goal_id="goal-1")
+    state = {
+        "relay_state": {
+            **relay_state,
+            "answers": [{"interrupt_id": "", "answer": _approve_answer_state()}],
+        }
+    }
+    out = handle_plan_mode_review_answer(resume_ctx, state)
+
+    assert out["plan_approved_follow_on"] is True
+    assert resume_ctx.scratch.plan_draft_path == "/ws/.soothe/plans/p.md"
+    assert resume_ctx.scratch.follow_on is not None
+    assert resume_ctx.scratch.follow_on.plan_path == "/ws/.soothe/plans/p.md"

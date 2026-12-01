@@ -1012,6 +1012,10 @@ async def test_later_question_with_more_options_renders_extra_rows() -> None:
     async with app.run_test() as pilot:
         await pilot.pause()
         w = app.query_one(StructuredAskUserWidget)
+        # Surplus rows stay hidden while the first (smaller) question is
+        # shown — no phantom numbered blank rows before the tab switch.
+        surplus = w.query_one("#saq-opt-2")
+        assert surplus.has_class("is-hidden")
         w.action_next_question()
         await pilot.pause()
 

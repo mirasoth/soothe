@@ -629,3 +629,16 @@ async def test_dock_shrinks_when_siblings_consume_the_screen() -> None:
         await pilot.pause()
 
         assert float(dock.styles.max_height.value) <= 2
+
+
+@pytest.mark.asyncio
+async def test_dock_cap_never_exceeds_the_static_cap_on_tall_terminals() -> None:
+    """The viewport clamp only shrinks; it never widens past the static cap."""
+    app = _TightDockApp()
+    async with app.run_test(size=(80, 60)) as pilot:
+        await pilot.pause()
+        dock = app.dock
+        await dock.push_card(_card("run_command", 0))
+        await pilot.pause()
+
+        assert float(dock.styles.max_height.value) == 38
