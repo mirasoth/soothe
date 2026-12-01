@@ -248,7 +248,7 @@ security:
 # `network` key entirely (explicit network config errors loudly there).
 # Production keeps the whole `network` key omitted (public-only).
 sandbox:
-  enabled: true
+  enabled: false
   backend:
     type: os_sandbox
     os_sandbox:
