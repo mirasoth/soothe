@@ -173,14 +173,16 @@ class _WidgetApp(App[None]):
 # ---------------------------------------------------------------------------
 
 
-def test_path_footer_text() -> None:
+def test_merged_question_header_carries_saved_path() -> None:
+    """Plan review merges the former `Plan saved to: …` footer into the
+    question header; a memory-only plan keeps the bare header."""
     with_path = _make_plan_review_widget(
         body_path="/tmp/plans/x.md",
         body_markdown="# Plan",
     )
-    assert with_path._path_footer_text() == "Plan saved to: /tmp/plans/x.md"
+    assert with_path._merged_question_header() == "Plan review: (saved to /tmp/plans/x.md)"
     memory = _make_plan_review_widget()
-    assert memory._path_footer_text() == "Plan held in memory only"
+    assert memory._merged_question_header() == "Plan review"
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +297,9 @@ async def test_plan_review_approve_submits_immediately() -> None:
     app = _WidgetApp(widget)
     async with app.run_test() as pilot:
         await pilot.pause()
-        assert widget._path_footer_text() == "Plan saved to: /ws/.soothe/plans/demo.md"
+        assert (
+            widget._merged_question_header() == "Plan review: (saved to /ws/.soothe/plans/demo.md)"
+        )
         # Select Approve (option 0) and confirm — HITL immediate-submit.
         widget.action_confirm()
         await pilot.pause()
@@ -394,8 +398,8 @@ async def test_plan_review_body_preview_is_bounded_and_scrollable() -> None:
     decls = [line.strip() for line in block.splitlines() if ";" in line]
     # A min-height floor keeps short plans readable; the matching cap keeps
     # long plans bounded and scrolling once content exceeds the region.
-    assert "min-height: 12;" in decls
-    assert "max-height: 20;" in decls
+    assert "min-height: 24;" in decls
+    assert "max-height: 40;" in decls
     assert "overflow-y: auto;" in decls
     # vh units must not appear in declarations: they do not resolve while the
     # auto-height docked container measures its children (inflates it).
@@ -460,10 +464,10 @@ async def test_plan_review_body_preview_has_min_height_and_scrolls_when_over() -
         id="clarify-short-body",
     )
     app = _WidgetApp(short)
-    async with app.run_test(size=(80, 34)) as pilot:
+    async with app.run_test(size=(80, 44)) as pilot:
         await pilot.pause()
         box = app.query_one(".saq-body-box", Vertical)
-        assert box.region.height == 12  # min-height floor, not crushed
+        assert box.region.height == 24  # min-height floor, not crushed
         assert box.max_scroll_y == 0  # fits without scrolling
 
     long_plan = "# Plan\n\n" + "\n".join(f"- step {i}" for i in range(60))
@@ -472,10 +476,10 @@ async def test_plan_review_body_preview_has_min_height_and_scrolls_when_over() -
         id="clarify-long-body",
     )
     app2 = _WidgetApp(long_widget)
-    async with app2.run_test(size=(80, 34)) as pilot:
+    async with app2.run_test(size=(80, 60)) as pilot:
         await pilot.pause()
         box = app2.query_one(".saq-body-box", Vertical)
-        assert box.region.height == 20  # capped at the preview cap
+        assert box.region.height == 40  # capped at the preview cap
         assert box.max_scroll_y > 0  # scrollable when content exceeds it
 
 
@@ -493,7 +497,7 @@ def test_approval_dock_css_has_no_viewport_relative_caps() -> None:
     css = ApprovalDockBar.DEFAULT_CSS
     block = css.split("ApprovalDockBar {")[1].split("}")[0]
     decls = [line.strip() for line in block.splitlines() if ";" in line]
-    assert "max-height: 38;" in decls
+    assert "max-height: 56;" in decls
     assert "overflow-y: auto;" in decls
     assert "scrollbar-visibility: visible;" in decls
     assert all("vh" not in d and "%" not in d for d in decls)
@@ -557,14 +561,14 @@ async def test_plan_review_card_keeps_options_visible_in_dock() -> None:
     small terminals) and the status bar stays flush with the screen bottom.
     """
 
-    long_plan = "\n".join(f"- plan step {i}: do something useful" for i in range(20))
+    long_plan = "\n".join(f"- plan step {i}: do something useful" for i in range(60))
     widget = _make_plan_review_widget(
         body_path="/ws/.soothe/plans/demo.md",
         body_markdown=long_plan,
         id="clarify-dock-geometry",
     )
     app = _DockLayoutApp(widget)
-    async with app.run_test(size=(80, 44)) as pilot:
+    async with app.run_test(size=(80, 64)) as pilot:
         await pilot.pause()
         await app.dock.push_card(app.card)
         await pilot.pause()
@@ -582,11 +586,11 @@ async def test_plan_review_card_keeps_options_visible_in_dock() -> None:
             )
         assert status.region.y + status.region.height == screen_h - 1
         body_box = app.query_one(".saq-body-box", Vertical)
-        # Bounded to the preview cap (20) so options stay inside the dock's
+        # Bounded to the preview cap (40) so options stay inside the dock's
         # visible region on this terminal; long plans scroll internally.
         # Smaller terminals fall back to the dock's scrollbar (see
         # test_plan_review_card_scroll_reachable_on_small_terminal).
-        assert body_box.region.height == 20
+        assert body_box.region.height == 40
 
 
 @pytest.mark.asyncio

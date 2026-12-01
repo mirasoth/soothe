@@ -24,7 +24,7 @@ from soothe_cli.tui.focus import FocusCoordinator, FocusPriority
 
 __all__ = ["ApprovalDockBar"]
 
-_STATIC_MAX_ROWS = 38
+_STATIC_MAX_ROWS = 56
 """Absolute dock cap; mirrors the `max-height` in ApprovalDockBar.DEFAULT_CSS."""
 
 _DEFAULT_CHROME_RESERVE_ROWS = 10
@@ -77,9 +77,9 @@ class ApprovalDockBar(Vertical):
         parent (#bottom-app-container) measures its children, so a vh cap
         inflates the docked container by the card's unclamped height and
         pushes the chat input off the screen bottom. Static cap leaves room
-        for a plan-review head card (20-row body preview + card chrome);
+        for a plan-review head card (40-row body preview + card chrome);
         _clamp_to_viewport shrinks it on small terminals. */
-        max-height: 38;
+        max-height: 56;
         overflow-y: auto;
         scrollbar-visibility: visible;
         scrollbar-size-vertical: 1;

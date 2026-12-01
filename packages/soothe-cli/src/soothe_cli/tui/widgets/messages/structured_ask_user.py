@@ -392,8 +392,7 @@ class StructuredAskUserWidget(Vertical):
     StructuredAskUserWidget.is-submitted .saq-footer,
     StructuredAskUserWidget.is-submitted .saq-hint,
     StructuredAskUserWidget.is-submitted .saq-recap,
-    StructuredAskUserWidget.is-submitted .saq-separator,
-    StructuredAskUserWidget.is-submitted .saq-body-path {
+    StructuredAskUserWidget.is-submitted .saq-separator {
         display: none;
     }
 
@@ -425,8 +424,8 @@ class StructuredAskUserWidget(Vertical):
         exceeds the cap. Both use absolute rows — vh/% do not resolve during
         the parent's auto-height measurement. Keep the cap small enough that
         body + card chrome fits the dock's clamped viewport. */
-        min-height: 12;
-        max-height: 20;
+        min-height: 24;
+        max-height: 40;
         padding: 0 1;
         margin: 0 0 1 0;
         border: solid $primary 40%;
@@ -443,14 +442,6 @@ class StructuredAskUserWidget(Vertical):
         padding: 0;
         margin: 0;
         color: $text;
-    }
-
-    StructuredAskUserWidget .saq-body-path {
-        height: auto;
-        padding: 0;
-        margin: 0;
-        color: $text-muted;
-        text-style: italic;
     }
 
     /* ── HITL: inline comment input for Refine/Edit ─────────────────── */
@@ -504,7 +495,7 @@ class StructuredAskUserWidget(Vertical):
 
     StructuredAskUserWidget.is-submitted .saq-body-box.is-expanded {
         display: block;
-        max-height: 40;
+        max-height: 80;
     }
     """
 
@@ -708,10 +699,18 @@ class StructuredAskUserWidget(Vertical):
         """Short tool label for a tool-approval question (tab rows / history)."""
         return tool_label_from_header(self._question_header(idx))
 
-    def _path_footer_text(self) -> str:
-        if self._body_path:
-            return f"Plan saved to: {self._body_path}"
-        return "Plan held in memory only"
+    def _merged_question_header(self) -> str:
+        """Compose-time question header with the saved plan path merged in.
+
+        Plan review folds the former ``Plan saved to: …`` footer row into the
+        question title — ``Plan review: (saved to <path>)`` — so the card
+        carries one decision line instead of a separate full-width footer
+        (which painted an unwanted background block under tmux).
+        """
+        header = self._question_header(self._current_q)
+        if self._is_plan_review and self._body_path:
+            return f"{header}: (saved to {self._body_path})"
+        return header
 
     def _refresh_title(self) -> None:
         try:
@@ -799,12 +798,8 @@ class StructuredAskUserWidget(Vertical):
                 yield body_widget
                 self._plan_body_widget = body_widget
                 self._plan_body_text = body
-            if self._body_path:
-                yield Static(
-                    self._path_footer_text(),
-                    classes="saq-body-path",
-                    markup=False,
-                )
+            # (The former `Plan saved to: …` footer is merged into the
+            # question header below — one decision line, no footer row.)
         # Tab bar (hidden for single question — CSS can't conditionally
         # hide, so we just don't render it when there's only one question).
         if self._num_questions > 1:
@@ -817,7 +812,7 @@ class StructuredAskUserWidget(Vertical):
                         markup=False,
                     )
         with Vertical(classes="saq-question-body"):
-            header_text = self._question_header(self._current_q)
+            header_text = self._merged_question_header()
             question_text = self._question_question(self._current_q)
             yield Static(
                 header_text,
@@ -827,8 +822,10 @@ class StructuredAskUserWidget(Vertical):
             )
             # Suppress the description body when it duplicates the header
             # (tool-approval QuestionSpecs set header == question) so the
-            # prompt text is not rendered twice.
-            if question_text and question_text != header_text:
+            # prompt text is not rendered twice. Plan review drops the
+            # "Action for this plan…" prompt entirely — the header (with the
+            # merged saved-path) plus the option labels carry the decision.
+            if question_text and question_text != header_text and not self._is_plan_review:
                 yield Static(
                     question_text,
                     classes="saq-description",
