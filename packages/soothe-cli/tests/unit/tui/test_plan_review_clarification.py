@@ -224,8 +224,9 @@ def test_pending_multi_tool_card_stays_non_interactive() -> None:
     tool; an interactive restored card would submit one answer for N tools
     (the host maps unanswered tools to the fail-safe reject).
     """
-    from soothe_cli.commands.binding import message_to_widget
     from soothe_client.display.transcript_types import MessageType
+
+    from soothe_cli.commands.binding import message_to_widget
 
     widget = _make_multi_tool_widget(id="clarify-multi-pending")
     data = message_from_widget(widget)

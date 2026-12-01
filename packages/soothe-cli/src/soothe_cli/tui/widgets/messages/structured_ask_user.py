@@ -899,9 +899,7 @@ class StructuredAskUserWidget(Vertical):
                         yield Static(
                             f"  {j + 1}. {label}",
                             id=f"saq-opt-{j}",
-                            classes="saq-option-row is-hidden"
-                            if surplus
-                            else "saq-option-row",
+                            classes="saq-option-row is-hidden" if surplus else "saq-option-row",
                             markup=False,
                         )
                     # Long description directly below the label (muted).
