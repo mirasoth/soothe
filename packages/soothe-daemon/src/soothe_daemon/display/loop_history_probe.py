@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import sqlite3
-from typing import Any
+from typing import Any, cast
 
 from soothe.sloop.checkpoints.directory_manager import PersistenceDirectoryManager
 
@@ -39,33 +38,39 @@ def filter_derivable_log_events(raw_log: list[Any]) -> list[dict[str, Any]]:
 
 
 async def langgraph_checkpoint_exists(thread_id: str) -> bool:
-    """Return True when LangGraph has a checkpoint row for `thread_id`."""
+    """Return True when LangGraph has a checkpoint row for `thread_id`.
+
+    Routes the read through ``SqliteRuntimeRegistry`` so it inherits the
+    Runtime's ``busy_timeout=60s`` and uses the shared reader pool — no
+    uncoordinated ``sqlite3.connect`` that could race with the writer.
+    """
     db_path = PersistenceDirectoryManager.get_loop_checkpoint_path()
     if not db_path.is_file():
         return False
 
-    def _probe() -> bool:
-        try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-        except sqlite3.Error:
-            return False
-        try:
+    from soothe_nano.config.models import SqliteRuntimeConfig
+    from soothe_nano.persistence.sqlite_runtime import SqliteRuntimeRegistry
+
+    runtime = SqliteRuntimeRegistry.acquire(db_path, SqliteRuntimeConfig())
+    try:
+
+        def _probe(conn: sqlite3.Connection) -> bool:
             cursor = conn.execute(
                 "SELECT 1 FROM checkpoints WHERE thread_id = ? LIMIT 1",
                 (thread_id,),
             )
             return cursor.fetchone() is not None
-        except sqlite3.Error:
-            logger.debug(
-                "LangGraph checkpoint probe failed for thread %s",
-                thread_id,
-                exc_info=True,
-            )
-            return False
-        finally:
-            conn.close()
 
-    return await asyncio.to_thread(_probe)
+        return cast(bool, await runtime.run_read(_probe))
+    except Exception:
+        logger.debug(
+            "LangGraph checkpoint probe failed for thread %s",
+            thread_id,
+            exc_info=True,
+        )
+        return False
+    finally:
+        await SqliteRuntimeRegistry.release(db_path)
 
 
 __all__ = [

@@ -398,19 +398,28 @@ class SootheRunner(
         await self._delete_checkpoint_thread_via_pool(thread_id)
 
     async def _delete_checkpoint_thread_via_pool(self, thread_id: str) -> None:
-        """Delete checkpoint rows via a temporary connection to the pool."""
+        """Delete checkpoint rows via the Runtime when checkpointer is unmaterialized."""
         pool = self._checkpointer_pool
         if pool is None:
             return
         try:
             if isinstance(pool, str):
-                # SQLite path.
-                import aiosqlite
+                from pathlib import Path
 
-                async with aiosqlite.connect(pool) as conn:
-                    await conn.execute("DELETE FROM checkpoints WHERE thread_id = ?", (thread_id,))
-                    await conn.execute("DELETE FROM writes WHERE thread_id = ?", (thread_id,))
-                    await conn.commit()
+                from soothe_nano.config.models import SqliteRuntimeConfig
+                from soothe_nano.persistence.sqlite_runtime import SqliteRuntimeRegistry
+
+                db_path = Path(pool)
+                runtime = SqliteRuntimeRegistry.acquire(db_path, SqliteRuntimeConfig())
+                try:
+
+                    def _delete(conn: Any) -> None:
+                        conn.execute("DELETE FROM checkpoints WHERE thread_id = ?", (thread_id,))
+                        conn.execute("DELETE FROM writes WHERE thread_id = ?", (thread_id,))
+
+                    await runtime.run_write(_delete)
+                finally:
+                    await SqliteRuntimeRegistry.release(db_path)
             else:
                 # Postgres pool.
                 async with pool.connection() as conn:
@@ -434,26 +443,56 @@ class SootheRunner(
         Queries the `checkpoints` table directly (bypasses the durability
         index, which does not register fork threads). Used by GC to find
         execute-step / synth / intake threads that share the
-        `{loop_id}__` prefix. Opens a temporary connection to the
-        checkpointer pool when the checkpointer is not materialized.
+        `{loop_id}__` prefix. When the checkpointer is materialized as a
+        ``RuntimeSqliteSaver``, queries via its Runtime reader pool;
+        otherwise acquires a temporary Runtime for the checkpointer pool.
         """
         # Try the materialized checkpointer first.
         checkpointer = self._checkpointer
-        conn = getattr(checkpointer, "conn", None) if checkpointer else None
-        if conn is not None:
-            result = await self._query_checkpoint_thread_ids(conn, prefix)
-            if result is not None:
-                return result
-        # Fall back to a temporary connection via the pool.
+        runtime = getattr(checkpointer, "runtime", None) if checkpointer else None
+        if runtime is not None:
+
+            def _query(conn: Any) -> list[str]:
+                cur = conn.execute(
+                    "SELECT DISTINCT thread_id FROM checkpoints WHERE thread_id LIKE ?",
+                    (f"{prefix}%",),
+                )
+                return [r[0] for r in cur.fetchall() if r and r[0]]
+
+            try:
+                return await runtime.run_read(_query)
+            except Exception:
+                logger.debug(
+                    "Failed to list checkpoint thread ids via runtime for prefix %s",
+                    prefix,
+                    exc_info=True,
+                )
+                return []
+        # Fall back to a temporary Runtime via the pool.
         pool = self._checkpointer_pool
         if pool is None:
             return []
         try:
             if isinstance(pool, str):
-                import aiosqlite
+                from pathlib import Path
 
-                async with aiosqlite.connect(pool) as conn:
-                    return await self._query_checkpoint_thread_ids(conn, prefix) or []
+                from soothe_nano.config.models import SqliteRuntimeConfig
+                from soothe_nano.persistence.sqlite_runtime import SqliteRuntimeRegistry
+
+                db_path = Path(pool)
+                runtime = SqliteRuntimeRegistry.acquire(db_path, SqliteRuntimeConfig())
+                try:
+
+                    def _query(conn: Any) -> list[str]:
+                        cur = conn.execute(
+                            "SELECT DISTINCT thread_id FROM checkpoints WHERE thread_id LIKE ?",
+                            (f"{prefix}%",),
+                        )
+                        return [r[0] for r in cur.fetchall() if r and r[0]]
+
+                    return await runtime.run_read(_query)
+                finally:
+                    await SqliteRuntimeRegistry.release(db_path)
             else:
                 async with pool.connection() as conn:
                     return await self._query_checkpoint_thread_ids(conn, prefix) or []
@@ -586,9 +625,8 @@ class SootheRunner(
         Stops background indexer tasks and closes connection pools.
         Closes shared StrangeLoop PostgreSQL pool at daemon shutdown.
 
-        For SQLite checkpointers, closes the underlying `aiosqlite` connection.
-        That library runs a non-daemon worker thread; leaving it open prevents the
-        process from exiting after standalone examples / one-shot runners finish.
+        For SQLite checkpointers, releases the ``SqliteRuntimeRegistry``
+        refcount held by the ``RuntimeSqliteSaver``.
         """
         if self._checkpointer_pool is not None:
             try:
@@ -668,15 +706,23 @@ class SootheRunner(
         await self._materialized_core_agent().graph.aupdate_state(config, values, as_node=as_node)
 
     async def _close_sqlite_checkpointer(self) -> None:
-        """Close the runner-owned AsyncSqliteSaver `aiosqlite` connection."""
+        """Release the runner-owned ``RuntimeSqliteSaver`` registry refcount.
+
+        The ``RuntimeSqliteSaver`` acquires a ``SqliteStoreRuntime`` from the
+        process-wide ``SqliteRuntimeRegistry``.  Releasing the refcount here
+        allows the registry to close the Runtime (writer + reader pool) when
+        the last holder releases — other components (``SQLitePersistenceBackend``,
+        Context Engine, etc.) may still hold references.
+        """
         checkpointer = getattr(self, "_checkpointer", None)
         if checkpointer is None:
             return
-        conn = getattr(checkpointer, "conn", None)
-        if conn is not None:
-            await self._safe_close(conn)
-            logger.info("Closed SQLite checkpointer aiosqlite connection")
-        # Drop graph pointer so a later materialize does not reuse a closed conn.
+        # RuntimeSqliteSaver exposes aclose() to release the registry refcount.
+        aclose = getattr(checkpointer, "aclose", None)
+        if callable(aclose):
+            await aclose()
+            logger.info("Released RuntimeSqliteSaver registry refcount")
+        # Drop graph pointer so a later materialize does not reuse a closed saver.
         try:
             from soothe.coreagent.lazy import LazyCoreAgent
 

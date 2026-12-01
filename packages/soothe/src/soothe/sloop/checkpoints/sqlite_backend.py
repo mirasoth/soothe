@@ -66,6 +66,9 @@ class SQLitePersistenceBackend(StrangeLoopPersistenceBackend):
     def __init__(self, db_path: Path, pool_size: int = 5) -> None:
         """Initialize SQLite backend backed by `SqliteRuntimeRegistry`.
 
+        Acquires the Runtime first, then runs idempotent schema DDL through
+        the Runtime's serialized writer — no uncoordinated ``sqlite3.connect``.
+
         Args:
             db_path: Path to SQLite database file.
             pool_size: Reader pool size for the Runtime (default: 5).
@@ -75,12 +78,12 @@ class SQLitePersistenceBackend(StrangeLoopPersistenceBackend):
 
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.initialize_database_sync(self.db_path)
         self._runtime = SqliteRuntimeRegistry.acquire(
             self.db_path,
             SqliteRuntimeConfig(reader_pool_size=pool_size),
         )
         self._registry_path = self.db_path
+        self._runtime.run_write_sync(SQLitePersistenceBackend._run_schema_ddl)
         logger.info(
             "SQLite backend using SqliteStoreRuntime path=%s pool=%d",
             self.db_path,
@@ -740,86 +743,110 @@ class SQLitePersistenceBackend(StrangeLoopPersistenceBackend):
         SQLitePersistenceBackend._migrate_goal_records_slim(db)
 
     @staticmethod
-    def initialize_database_sync(db_path: Path) -> None:
-        """Initialize SQLite database schema (synchronous version).
+    def _run_schema_ddl(db: sqlite3.Connection) -> None:
+        """Run idempotent schema DDL on a live connection.
 
         Creates tables for:
         - agentloop_loops (metadata)
         - goal_records (execution history)
 
+        Called from ``__init__`` via ``runtime.run_write_sync`` and from
+        ``initialize_database_sync`` via a temporary Runtime acquisition.
+        The Runtime already sets ``PRAGMA journal_mode=WAL`` and
+        ``PRAGMA foreign_keys=ON`` on every connection, so those pragmas
+        are not re-issued here.
+        """
+        # Create agentloop_loops table
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS agentloop_loops (
+                loop_id TEXT PRIMARY KEY,
+                thread_ids TEXT NOT NULL DEFAULT '[]',
+                current_thread_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                current_goal_index INTEGER DEFAULT -1,
+                working_memory_state TEXT,
+                thread_health_metrics TEXT,
+                total_goals_completed INTEGER DEFAULT 0,
+                total_thread_switches INTEGER DEFAULT 0,
+                total_duration_ms INTEGER DEFAULT 0,
+                total_tokens_used INTEGER DEFAULT 0,
+                thread_switch_pending INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                schema_version TEXT DEFAULT '5.0',
+                client_workspace TEXT,
+                detached_at TEXT,
+                user_id TEXT,
+                client_workspace_id TEXT,
+                is_ephemeral INTEGER NOT NULL DEFAULT 0,
+                last_message_at TEXT,
+                current_workspace TEXT,
+                human_message_count INTEGER NOT NULL DEFAULT 0,
+                ai_message_count INTEGER NOT NULL DEFAULT 0
+            )
+        """
+        )
+
+        SQLitePersistenceBackend._ensure_loop_columns(db)
+
+        # Create goal_records table (RFC-626 GoalIndexEntry index)
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS goal_records (
+                goal_id TEXT PRIMARY KEY,
+                loop_id TEXT NOT NULL,
+                thread_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                duration_ms INTEGER DEFAULT 0,
+                tokens_used INTEGER DEFAULT 0,
+                started_at TEXT NOT NULL,
+                completed_at TEXT,
+                FOREIGN KEY (loop_id) REFERENCES agentloop_loops(loop_id)
+            )
+        """
+        )
+
+        # Backfill enriched columns on existing databases (RFC-225).
+        SQLitePersistenceBackend._ensure_goal_record_columns(db)
+
+        # Create indexes for goal_records
+        db.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_goals_loop
+            ON goal_records(loop_id)
+        """
+        )
+        db.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_goals_thread
+            ON goal_records(thread_id)
+        """
+        )
+
+    @staticmethod
+    def initialize_database_sync(db_path: Path) -> None:
+        """Initialize SQLite database schema via a temporary Runtime acquisition.
+
+        Acquires a ``SqliteStoreRuntime`` from ``SqliteRuntimeRegistry`` for
+        ``db_path``, runs idempotent DDL through the serialized writer, then
+        releases the refcount.  When another component already holds a
+        reference to the same path's Runtime, the acquire/release is a cheap
+        refcount increment/decrement with no connection churn.
+
         Args:
             db_path: Path to SQLite database file.
         """
-        # Ensure parent directory exists
+        from soothe_nano.config.models import SqliteRuntimeConfig
+        from soothe_nano.persistence.sqlite_runtime import SqliteRuntimeRegistry
+
+        db_path = Path(db_path)
         db_path.parent.mkdir(parents=True, exist_ok=True)
-
-        with sqlite3.connect(db_path) as db:
-            # Enable FK constraints and WAL mode BEFORE creating tables
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA journal_mode=WAL")
-
-            # Create agentloop_loops table
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS agentloop_loops (
-                    loop_id TEXT PRIMARY KEY,
-                    thread_ids TEXT NOT NULL DEFAULT '[]',
-                    current_thread_id TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    current_goal_index INTEGER DEFAULT -1,
-                    working_memory_state TEXT,
-                    thread_health_metrics TEXT,
-                    total_goals_completed INTEGER DEFAULT 0,
-                    total_thread_switches INTEGER DEFAULT 0,
-                    total_duration_ms INTEGER DEFAULT 0,
-                    total_tokens_used INTEGER DEFAULT 0,
-                    thread_switch_pending INTEGER DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    schema_version TEXT DEFAULT '5.0',
-                    client_workspace TEXT,
-                    detached_at TEXT,
-                    user_id TEXT,
-                    client_workspace_id TEXT,
-                    is_ephemeral INTEGER NOT NULL DEFAULT 0,
-                    last_message_at TEXT,
-                    current_workspace TEXT,
-                    human_message_count INTEGER NOT NULL DEFAULT 0,
-                    ai_message_count INTEGER NOT NULL DEFAULT 0
-                )
-            """)
-
-            SQLitePersistenceBackend._ensure_loop_columns(db)
-
-            # Create goal_records table (RFC-626 GoalIndexEntry index)
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS goal_records (
-                    goal_id TEXT PRIMARY KEY,
-                    loop_id TEXT NOT NULL,
-                    thread_id TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    duration_ms INTEGER DEFAULT 0,
-                    tokens_used INTEGER DEFAULT 0,
-                    started_at TEXT NOT NULL,
-                    completed_at TEXT,
-                    FOREIGN KEY (loop_id) REFERENCES agentloop_loops(loop_id)
-                )
-            """)
-
-            # Backfill enriched columns on existing databases (RFC-225).
-            SQLitePersistenceBackend._ensure_goal_record_columns(db)
-
-            # Create indexes for goal_records
-            db.execute("""
-                CREATE INDEX IF NOT EXISTS idx_goals_loop
-                ON goal_records(loop_id)
-            """)
-            db.execute("""
-                CREATE INDEX IF NOT EXISTS idx_goals_thread
-                ON goal_records(thread_id)
-            """)
-
-            db.commit()
-
+        runtime = SqliteRuntimeRegistry.acquire(db_path, SqliteRuntimeConfig())
+        try:
+            runtime.run_write_sync(SQLitePersistenceBackend._run_schema_ddl)
+        finally:
+            SqliteRuntimeRegistry.release_sync(db_path)
         logger.info("Initialized SQLite database schema at %s", db_path)
 
 

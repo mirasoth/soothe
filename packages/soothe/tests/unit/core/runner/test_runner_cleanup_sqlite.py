@@ -1,4 +1,4 @@
-"""Tests for SootheRunner.cleanup closing SQLite aiosqlite connections."""
+"""Tests for SootheRunner.cleanup closing SQLite RuntimeSqliteSaver connections."""
 
 from __future__ import annotations
 
@@ -11,11 +11,11 @@ from soothe.runner import SootheRunner
 
 
 @pytest.mark.asyncio
-async def test_cleanup_closes_aiosqlite_checkpointer_connection() -> None:
-    """Standalone SQLite runners must close aiosqlite to allow process exit."""
+async def test_cleanup_releases_runtime_sqlite_saver_refcount() -> None:
+    """Standalone SQLite runners must release the SqliteRuntimeRegistry refcount."""
     runner = object.__new__(SootheRunner)
-    conn = AsyncMock()
-    checkpointer = SimpleNamespace(conn=conn)
+    aclose = AsyncMock()
+    checkpointer = SimpleNamespace(aclose=aclose)
     graph = SimpleNamespace(checkpointer=checkpointer)
     runner._checkpointer_pool = "/tmp/test-checkpoints.db"
     runner._checkpointer = checkpointer
@@ -27,7 +27,7 @@ async def test_cleanup_closes_aiosqlite_checkpointer_connection() -> None:
 
     await SootheRunner.cleanup(runner)
 
-    conn.close.assert_awaited_once()
+    aclose.assert_awaited_once()
     assert runner._checkpointer is None
     assert runner._checkpointer_initialized is False
     assert graph.checkpointer is None

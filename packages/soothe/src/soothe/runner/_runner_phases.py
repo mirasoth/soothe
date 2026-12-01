@@ -42,12 +42,18 @@ class PhasesMixin:
     # -- LangGraph stream with interrupt auto-resume -------------------------
 
     async def _ensure_checkpointer_initialized(self) -> None:
-        """Attach the async checkpointer (AsyncSqliteSaver / AsyncPostgresSaver).
+        """Attach the async checkpointer (RuntimeSqliteSaver / AsyncPostgresSaver).
 
         Created from `self._checkpointer_pool` and wired onto
         `self._core_agent.graph`. Prefer `_materialize_core_agent()` from
         StrangeLoop / autopilot entry points so LazyCoreAgent is compiled first;
         this method is also the LazyCoreAgent `materialize_hook`.
+
+        In SQLite mode the checkpointer is a ``RuntimeSqliteSaver`` that
+        routes all reads/writes through the process-scoped
+        ``SqliteStoreRuntime`` (serialized writer, ``busy_timeout=60s``),
+        sharing the same connection as the StrangeLoop state manager,
+        heartbeat, and Context Engine.
 
         Raises:
             ConfigurationError: Checkpointer initialization failed.
@@ -112,60 +118,72 @@ class PhasesMixin:
         base_delay: float = 1.0,
         max_delay: float = 4.0,
     ) -> None:
-        """Initialize SQLite checkpointer with directory safety and retry.
+        """Initialize SQLite checkpointer backed by ``SqliteStoreRuntime``.
+
+        Acquires a Runtime from ``SqliteRuntimeRegistry`` for the checkpoint
+        database path, then wraps it in ``RuntimeSqliteSaver`` so all LangGraph
+        checkpoint writes share the same serialized writer connection as the
+        StrangeLoop state manager, heartbeat, and Context Engine. This
+        eliminates the cross-connection lock race that occurred when
+        ``AsyncSqliteSaver`` opened its own ``aiosqlite`` connection with
+        sqlite3's default 5-second timeout.
 
         Ensures the parent directory exists before connecting (defensive
         against cleanup races and worker-subprocess directory absence),
-        wraps `aiosqlite.connect` + `AsyncSqliteSaver.setup` in a
-        try/except that closes the connection on failure (prevents leaked
-        aiosqlite background threads), and retries transient SQLite errors
-        (WAL contention, file-lock races) with exponential backoff.
+        wraps ``SqliteRuntimeRegistry.acquire`` + ``RuntimeSqliteSaver.setup``
+        in a try/except that releases the registry refcount on failure
+        (prevents leaked Runtime references), and retries transient SQLite
+        errors (WAL contention, file-lock races) with exponential backoff.
 
         Args:
             max_attempts: Maximum retry attempts (default: 3).
             base_delay: Initial retry delay in seconds (default: 1.0).
-            max_delay: Maximum retry delay cap (default: 4.0).
+            max_delay: Maximum retry delay cap in seconds (default: 4.0).
 
         Raises:
             ConfigurationError if all retries exhausted or error is unrecoverable.
         """
-        import aiosqlite
-        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+        from soothe_nano.config.models import SqliteRuntimeConfig
+        from soothe_nano.persistence.sqlite_runtime import SqliteRuntimeRegistry
 
         from soothe.sloop.checkpoints.retry_utils import is_recoverable_sqlite_error
+        from soothe.sloop.checkpoints.runtime_checkpointer import RuntimeSqliteSaver
 
         db_path = Path(self._checkpointer_pool)
         delay = base_delay
         for attempt in range(1, max_attempts + 1):
-            # Defensive: ensure parent directory exists before connecting.
-            # The nano resolver creates it at init, but worker subprocesses
-            # or post-cleanup re-inits may encounter a missing directory.
             db_path.parent.mkdir(parents=True, exist_ok=True)
 
-            conn = None
+            runtime_acquired = False
             try:
-                conn = await aiosqlite.connect(str(db_path))
-                checkpointer = AsyncSqliteSaver(conn, serde=_create_host_serde())
+                runtime = SqliteRuntimeRegistry.acquire(db_path, SqliteRuntimeConfig())
+                runtime_acquired = True
+                checkpointer = RuntimeSqliteSaver(
+                    runtime,
+                    db_path,
+                    serde=_create_host_serde(),
+                )
                 await checkpointer.setup()
 
                 self._checkpointer = checkpointer
                 self._materialized_core_agent().graph.checkpointer = checkpointer
                 self._checkpointer_initialized = True
                 logger.info(
-                    "AsyncSqliteSaver created and tables initialized at %s",
+                    "RuntimeSqliteSaver created and tables initialized at %s",
                     db_path,
                 )
                 return
             except Exception as exc:
-                # Close the connection if it was opened but setup failed,
-                # preventing a leaked aiosqlite background thread whose
-                # __del__ would emit a ResourceWarning + asyncio traceback.
-                if conn is not None:
+                # Release the registry refcount if the runtime was acquired
+                # but setup failed, preventing a leaked Runtime reference.
+                if runtime_acquired:
                     try:
-                        await conn.close()
+                        await SqliteRuntimeRegistry.release(db_path)
                     except Exception:
                         logger.debug(
-                            "Failed to close aiosqlite connection after error", exc_info=True
+                            "Failed to release SqliteRuntimeRegistry after error",
+                            exc_info=True,
                         )
 
                 if not is_recoverable_sqlite_error(exc):
