@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- TUI thinking-row slimes animate only while a goal is executing: idle-row spinners (the daemon-connect wait before any goal is submitted) advance the spinner but render no slimes at all, and a row whose duet never ran hands nothing to the tip row, so a freshly started TUI no longer shows a sleeping pair it never played (`LoadingWidget` gains an `animate_slime` gate driven by the app's agent-running state).
+
 ## [v1.4.0] - 2026-12-01
 
 ### Added

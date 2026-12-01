@@ -524,6 +524,72 @@ async def test_loading_widget_activate_status_starts_encounter() -> None:
 
 
 @pytest.mark.asyncio
+async def test_loading_widget_without_goal_shows_no_slimes() -> None:
+    """`animate_slime=False` (no goal submitted yet) renders no slimes at all.
+
+    The daemon-connect wait is an idle row: the spinner still animates, but
+    the duet must neither render nor advance, and the row hands nothing to
+    the tip row when it is removed.
+    """
+    from textual.app import App, ComposeResult
+    from textual.containers import Container
+
+    class _Harness(App[None]):
+        def compose(self) -> ComposeResult:
+            yield Container(id="thinking-status")
+
+    app = _Harness()
+    async with app.run_test(size=(100, 10)) as pilot:
+        container = app.query_one("#thinking-status", Container)
+        widget = LoadingWidget("Waiting", animate_slime=False)
+        await container.mount(widget)
+        await pilot.pause(0.3)
+
+        content = widget._build_content().plain
+        for sprite in (*RUN_FRAMES, *GIRL_RUN_FRAMES, SLEEP_SPRITE, GIRL_SLEEP_SPRITE):
+            assert sprite not in content, content
+
+        serial = widget._duet.serial
+        widget._update_animation()
+        widget._update_animation()
+        assert widget._duet.serial == serial
+
+        assert widget.dormant_duet_state() is None
+
+
+@pytest.mark.asyncio
+async def test_set_animate_slime_toggles_duet_rendering() -> None:
+    """A widget created while idle starts animating once a goal turn reuses it."""
+    from textual.app import App, ComposeResult
+    from textual.containers import Container
+
+    class _Harness(App[None]):
+        def compose(self) -> ComposeResult:
+            yield Container(id="thinking-status")
+
+    app = _Harness()
+    async with app.run_test(size=(100, 10)) as pilot:
+        container = app.query_one("#thinking-status", Container)
+        widget = LoadingWidget("Waiting", animate_slime=False)
+        await container.mount(widget)
+        await pilot.pause(0.3)
+
+        widget.set_animate_slime(True)
+        await pilot.pause()
+        content = widget._build_content(advance_slime=True).plain
+        slime_index = next((content.find(f) for f in RUN_FRAMES if content.find(f) != -1), -1)
+        assert slime_index != -1, content
+        assert widget.dormant_duet_state() is not None
+
+        widget.set_animate_slime(False)
+        await pilot.pause()
+        assert widget.dormant_duet_state() is None
+        content = widget._build_content().plain
+        for sprite in (*RUN_FRAMES, *GIRL_RUN_FRAMES):
+            assert sprite not in content, content
+
+
+@pytest.mark.asyncio
 async def test_tip_row_parks_sleeping_pair_and_hands_it_back() -> None:
     """The tip row shows the sleeping pair, and take_slime_state clears it."""
     from textual.app import App, ComposeResult

@@ -91,6 +91,7 @@ class LoadingWidget(Static):
         hint_extra: str | None = None,
         on_tick: Callable[[], None] | None = None,
         slime_state: SlimeState | None = None,
+        animate_slime: bool = True,
     ) -> None:
         """Initialize loading widget.
 
@@ -103,9 +104,13 @@ class LoadingWidget(Static):
         on_tick: Optional callback invoked on animation ticks to refresh token display.
         slime_state: Restored slime position (wakes up where it dozed off), or `None`
         to let it start from the left edge of the blank area.
+        animate_slime: When `True`, the duet hops on animation ticks (goal turns);
+        when `False`, no slimes are rendered at all (idle-row spinners such as the
+        daemon-connect wait, where no goal is executing).
         """
         super().__init__()
         self._status = status
+        self._animate_slime = animate_slime
         self._spinner = Spinner()
         self._turn_start_mono: float | None = turn_start_mono
         self._show_interrupt_hint = show_interrupt_hint
@@ -171,6 +176,7 @@ class LoadingWidget(Static):
             self._paused,
             spinner_pos,
             duet_serial,
+            self._animate_slime,
             self._status,
             self._hint_extra,
             self._show_interrupt_hint,
@@ -208,12 +214,16 @@ class LoadingWidget(Static):
             Content.styled(hint_line, colors.muted),
         )
         parts: list[Content] = [prefix]
-        duet = run_duet_segment(
-            self._duet,
-            prefix.cell_length,
-            self.content_size.width,
-            advance=advance_slime,
-            seated=self._paused,
+        duet = (
+            run_duet_segment(
+                self._duet,
+                prefix.cell_length,
+                self.content_size.width,
+                advance=advance_slime,
+                seated=self._paused,
+            )
+            if self._animate_slime
+            else None
         )
         if duet is not None:
             role_colors = {
@@ -301,7 +311,9 @@ class LoadingWidget(Static):
         if on_screen:
             self._spinner.next_frame()
             should_refresh = True
-            advance_slime = True
+            # Only goal turns animate the duet; idle-row spinners (daemon
+            # connect wait) advance the spinner but leave the slimes out.
+            advance_slime = self._animate_slime
         elif elapsed_int != self._last_rendered_elapsed:
             # Keep elapsed-time ticks alive even when the row is temporarily off-screen.
             should_refresh = True
@@ -326,6 +338,19 @@ class LoadingWidget(Static):
         status: New status text
         """
         self._status = status
+        if self.is_mounted:
+            self._refresh_line()
+
+    def set_animate_slime(self, value: bool) -> None:
+        """Toggle duet animation for the current row's lifecycle.
+
+        Args:
+        value: `True` on a goal turn (slimes hop), `False` on idle rows
+        (no slimes rendered at all).
+        """
+        if self._animate_slime == value:
+            return
+        self._animate_slime = value
         if self.is_mounted:
             self._refresh_line()
 
@@ -399,9 +424,12 @@ class LoadingWidget(Static):
         """Snapshot the hero's position so the pair can doze off where it stopped.
 
         Returns:
-        The resting position, or `None` when the hero never had room to
-        appear on the row.
+        The resting position, or `None` when the duet never ran (animation
+        disabled — nothing to hand off to the tip row) or the hero never
+        had room to appear on the row.
         """
+        if not self._animate_slime:
+            return None
         return self._duet.state()
 
     def stop(self) -> None:
