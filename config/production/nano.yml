@@ -91,8 +91,13 @@ sandbox:
     os_sandbox:
       linux_tier: auto
       allow_degraded: true
-      egress:
-        enabled: false
+      # `network` key intentionally omitted: the tier default (RFC-CORE-012).
+      # bwrap = structural loopback-only netns; Landlock = no network boundary
+      # (posture reports `uncontrolled`). Any explicitly-written `network`
+      # config on those tiers is a loud error — range/public tiers are relay-
+      # RFC territory. On the macOS Seatbelt tier the omitted key means
+      # public-only (loopback denied; private ranges remain reachable per the
+      # documented host-granularity limitation).
 
 # =============================================================================
 # Security Configuration

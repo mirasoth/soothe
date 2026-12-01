@@ -2,8 +2,8 @@
 
 This document tracks the chronological evolution of RFCs in the Soothe project.
 
-**Last Updated**: 2026-11-30
-**Total RFCs**: 98 (79 active + 19 archived)
+**Last Updated**: 2026-12-01
+**Total RFCs**: 99 (80 active + 19 archived)
 
 > Summary statistics (by status and kind) live in [rfc-index.md](rfc-index.md).
 > The RFC lifecycle (Draft → Proposed → Accepted → Implemented → Deprecated →
@@ -11,6 +11,69 @@ This document tracks the chronological evolution of RFCs in the Soothe project.
 > `rfc-index.md`.
 
 ## Recent Changes
+
+### 2026-12-01 (RFC-CORE-012 os_sandbox network tiers)
+
+- **RFC-CORE-012 — Added**: os_sandbox Network Access Tiers — Loopback,
+  Local Network, Public (Architecture Design, Draft). Extends RFC-CORE-011's
+  network plane with three **orthogonal boolean** allow switches — `loopback`
+  (local machine), `local_network` (private/link-local ranges), `public`
+  (all-or-nothing boolean; the `domains` field is reserved for the relay
+  RFC) — plus a one-line `network: false` offline shortcut and
+  `network: true` public-only shortcut that unfold to the explicit fields
+  and are validated identically; implemented purely with OS primitives,
+  no relay dependency. **The default
+  posture is public-only**: public internet allowed, loopback and local
+  network denied (the credential-bearing loopback surface and the
+  lateral-movement/metadata surface are opt-ins; the network surface never
+  shipped, so the Seatbelt default change is declared, not migrated):
+  - Seatbelt profile generation gains a single clause-generation algorithm
+    in the **probed grammar** (macOS 26: `(remote …)` addresses are
+    `host:port` with host only `*` or `localhost`; rules resolve
+    most-specific-wins, order-independent). The default profile is the
+    broad allow + `(remote ip "localhost:*")` deny form; **`local_network`
+    is inexpressible** on Seatbelt (no subnet selection — any written
+    switch is a loud config error), and with `public` enabled the private
+    ranges and cloud metadata endpoints remain reachable — a **documented
+    limitation surfaced in the posture** (`limitations`), with the
+    originally-designed CIDR-complement fallback void (the grammar rejects
+    CIDR entirely). `loopback_ports` narrows the credential-bearing
+    loopback surface (deny `localhost:*` + re-allow the listed ports,
+    pinned by live integration probes); Unix-domain sockets denied by
+    default with an explicit path allowlist (the macOS resolver socket
+    auto-follows the public tier, so DNS resolves by default);
+  - bwrap tier stays structurally loopback-only (`--unshare-net`); an
+    **omitted** `network` key means the structural default (reported
+    honestly in posture), while **every explicitly-written** request —
+    `loopback: false`, `local_network: true`, `public: true` / `false`,
+    `loopback_ports`, `unix_sockets`, `network: false`, defaults verbatim
+    included — is a loud config error, preserving the unprivileged-usable
+    property.
+  - Landlock tier cannot enforce any network policy: any explicitly-written
+    network config errors; key omitted → posture reports the honest
+    `network: uncontrolled` (full host network, public-only default not
+    enforced).
+  - `sandbox_posture` gains a `network` dimension (`enforced_by`:
+    seatbelt | netns | uncontrolled; `dns`; `unix_sockets` count;
+    `loopback_ports`; `limitations` — the honest ledger, e.g. Seatbelt
+    under `public` reports `local_network: true` with the private-range
+    residual named in words).
+  - **Cross-surface validation and jurisdiction**: `network` keys are dead
+    and refused when `sandbox.enabled: false` or the backend type is not
+    `os_sandbox`; §5.10 states the governed process set (sandbox-executed
+    shell plane and descendants — not the framework's own networking, MCP
+    server processes, or the loop plane) and that L3
+    OperationSecurityProtocol stays authoritative above the network
+    boundary.
+  - Cloud metadata endpoints (`169.254.169.254`, `fd00:ec2::254`) denied
+    where the platform can deny (bwrap: structurally unreachable; Seatbelt
+    loopback/offline tiers: root-deny) — under Seatbelt `public` they stay
+    reachable per the grammar limitation above; multicast excluded by the
+    tier model; IPv4-mapped IPv6 classification is a pinned probe (§8 open
+    question).
+  - The RFC-CORE-011 placeholder `egress` key is deleted in favor of the
+    `network` key (no compat alias); under the omitted key the bwrap argv
+    and Landlock ruleset are byte-identical to RFC-CORE-011.
 
 ### 2026-11-30 (RFC-LOOP-023 §13a park integrity)
 

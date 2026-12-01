@@ -1,42 +1,14 @@
+# Soothe development host overlay (composed with nano.yml at load).
+# Only non-default values are spelled out; everything else takes model
+# defaults. The previous `agent.autopilot.*` block was dead config —
+# AgentConfig has no `autopilot` field (the live path since the
+# soothe-autopilot retirement is `agent.rail`) — and the removed
+# notify/concurrency/cron values all matched model defaults.
 agent:
-  autopilot:
-    judge_allow_structural_dag_ops: []
-    rail_auto_pick_deny: []
+  rail:
     notify:
       enabled: true
-      suspend_escalation_multiplier: 2.0
-      dedup_ttl_seconds: 86400
-      targets:
-        - kind: email
-          to_address: "caesar0301@163.com"
       sinks:
-        email:
-          enabled: true
-          smtp_host: smtp.qq.com
-          smtp_port: 465
-          smtp_username: "${SOOTHE_SMTP_USERNAME}"
-          smtp_password: "${SOOTHE_SMTP_PASSWORD}"
-          smtp_use_tls: false
-          smtp_use_ssl: true
-          from_address: "413245279@qq.com"
-          rate_limit_seconds: 5.0
-          targets: []
         feishu:
-          enabled: false
           app_id: "${FEISHU_APP_ID}"
           app_secret: "${FEISHU_APP_SECRET}"
-          targets: []
-      sla:
-        enabled: false
-        warning_seconds: 3600
-        critical_seconds: 7200
-        breach_seconds: 14400
-    max_loops: 4
-
-  loop:
-    concurrency:
-      max_parallel_steps: 3       # max concurrent plan steps per execute batch
-      global_max_llm_calls: 3     # max concurrent LLM streams (≤ max_parallel_steps; 0=unlimited)
-
-cron: {}
-

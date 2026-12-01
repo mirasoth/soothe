@@ -42,7 +42,12 @@ Optional: `TAVILY_API_KEY`, `SOOTHE_WORKSPACE_HOST_ROOT`, `SOOTHE_DEBUG`
 
 The Landlock tier confines **writes** to the workspace + scratch
 (file-access denial only; no network/process isolation). The full bwrap
-tier additionally denies network egress and applies a seccomp deny-list.
+tier applies a seccomp deny-list and is structurally loopback-only on the
+network (`--unshare-net`; the netns boundary decides egress). Network
+tiers are configured by the `os_sandbox.network` key (RFC-CORE-012): on
+bwrap/Landlock the key stays omitted (explicit configs error loudly);
+on the macOS Seatbelt tier the default is public-only with loopback
+denied.
 
 To enable the full tier on Docker, the runtime must allow user/mount
 namespaces (e.g. `security_opt: [seccomp=unconfined]` on capable hosts) —
