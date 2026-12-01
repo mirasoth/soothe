@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.3] - 2026-12-01
+
+### Changed
+
+- The nano floor rises to `soothe-nano>=2.1.8`, which fixes the dead-key validation error raised when `sandbox.enabled: false` is combined with a present `sandbox.backend.os_sandbox.network` block. Operators can now keep a fully-configured backend in place and toggle only `enabled` — the backend (including `network`) is silently ignored when the sandbox is off.
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.4.2...v1.4.3
+
 ## [1.4.2] - 2026-12-01
 
 ### Changed
