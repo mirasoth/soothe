@@ -97,3 +97,25 @@ def test_request_plan_mode_description_matches_the_surface() -> None:
         assert re.search(rf"\b{tool}\b", description), (
             f"request_plan_mode description omits read-only tool {tool!r}"
         )
+
+
+def test_host_injected_tools_have_a_declared_sandbox_placement() -> None:
+    """Host-injected tools must survive the nano sandbox placement gate.
+
+    Regression: sandbox-mode agent builds raised ValueError
+    ("Sandbox mode refuses tools without a declared placement:
+    request_plan_mode") because the tool had no TOOL_REGISTRY entry.
+    """
+    from soothe_nano.sandbox.placement import PLACEMENT_HOST, resolve_placement
+
+    from soothe.coreagent.tools import (
+        build_ask_user_tool,
+        build_request_plan_mode_tool,
+    )
+
+    for tool in (build_request_plan_mode_tool(), build_ask_user_tool()):
+        placement = resolve_placement(tool.name, tool=tool)
+        assert placement == PLACEMENT_HOST, (
+            f"{tool.name} resolves to {placement!r}; sandbox builds would "
+            "fail-closed — register it in soothe_nano.tools.metadata"
+        )
