@@ -96,6 +96,62 @@ async def test_await_cancellable_stream_cooperative_cancel_raises_cancelled() ->
         )
 
 
+@pytest.mark.asyncio
+async def test_await_cancellable_stream_skips_retry_on_deterministic_abort() -> None:
+    """A SystemExit-derived cancellation recurs on retry — surface immediately."""
+    calls = {"n": 0}
+
+    async def _stream() -> None:
+        calls["n"] += 1
+        try:
+            raise SystemExit(1)
+        except SystemExit:
+            raise asyncio.CancelledError
+
+    cancel_event = threading.Event()
+    with pytest.raises(RuntimeError, match="deterministically.*SystemExit"):
+        await await_cancellable_stream(
+            _stream,
+            cancel_event=cancel_event,
+            worker_id="w0",
+            loop_id="loop",
+            request_id="req",
+            unexpected_retries=1,
+            poll_interval_s=0.05,
+        )
+    assert calls["n"] == 1
+
+
+def test_emit_terminal_aborted_names_root_cause() -> None:
+    """An aborted cancellation carries the root cause in the error terminal."""
+    cancel_event = threading.Event()
+    seen: list[object] = []
+
+    def _leaked_cancelled_error() -> asyncio.CancelledError:
+        try:
+            raise SystemExit(1)
+        except SystemExit:
+            try:
+                raise asyncio.CancelledError
+            except asyncio.CancelledError as captured:
+                return captured
+
+    emit_terminal_for_cancelled_error(
+        cancel_event=cancel_event,
+        emit_cancelled=lambda: seen.append("cancelled"),
+        emit_error=lambda exc: seen.append(exc),
+        worker_id="w0",
+        loop_id="loop",
+        request_id="req",
+        where="test",
+        exc=_leaked_cancelled_error(),
+    )
+    assert len(seen) == 1
+    assert isinstance(seen[0], RuntimeError)
+    assert "deterministically" in str(seen[0])
+    assert "SystemExit" in str(seen[0])
+
+
 def test_emit_terminal_cooperative_emits_cancelled() -> None:
     """cancel_event set → cancelled terminal."""
     cancel_event = threading.Event()

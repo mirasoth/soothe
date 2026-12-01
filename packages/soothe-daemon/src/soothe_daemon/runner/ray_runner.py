@@ -233,7 +233,7 @@ class RayLoopRunner:
             else:
                 async for chunk in self._drain_queue(queue):
                     yield chunk
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as exc:
             logger.debug("RayLoopRunner: run cancelled, exiting gracefully")
             emit_terminal_for_cancelled_error(
                 cancel_event=self._cancel_event,
@@ -243,6 +243,7 @@ class RayLoopRunner:
                 loop_id=self._loop_id,
                 request_id=request.loop_id,
                 where="run",
+                exc=exc,
             )
             raise
         except TimeoutError:

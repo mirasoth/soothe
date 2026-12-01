@@ -283,7 +283,7 @@ def _thread_worker_body(
                         request_id=request_id,
                     )
 
-            except asyncio.CancelledError:
+            except asyncio.CancelledError as exc:
                 emit_terminal_for_cancelled_error(
                     cancel_event=cancel_event,
                     emit_cancelled=lambda: _emit("cancelled"),
@@ -292,6 +292,7 @@ def _thread_worker_body(
                     loop_id=req.loop_id,
                     request_id=request_id,
                     where="_execute",
+                    exc=exc,
                 )
             except TimeoutError:
                 logger.warning(
@@ -335,7 +336,7 @@ def _thread_worker_body(
 
         try:
             loop.run_until_complete(_execute())
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as exc:
             try:
                 emit_terminal_for_cancelled_error(
                     cancel_event=cancel_event,
@@ -345,6 +346,7 @@ def _thread_worker_body(
                     loop_id=req.loop_id,
                     request_id=request_id,
                     where="run_until_complete",
+                    exc=exc,
                 )
             except Exception:
                 logger.exception(

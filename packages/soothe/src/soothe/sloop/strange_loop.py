@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from soothe_nano.utils.text_preview import log_preview
 
 from soothe.config.constants import DEFAULT_MAX_ITERATIONS
+from soothe.runner.cancel_cause import classify_cancellation
 from soothe.sloop.orchestrator.runtime_context import LoopRuntimeContext
 from soothe.sloop.state.schemas import (
     LoopState,
@@ -1121,7 +1122,7 @@ class StrangeLoop:
                         )
                         break
                     yield item
-            except asyncio.CancelledError:
+            except asyncio.CancelledError as exc:
                 pump_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await pump_task
@@ -1134,7 +1135,10 @@ class StrangeLoop:
                         await runtime_ctx.state_manager.mark_goal_interrupted(
                             runtime_ctx.goal_record,
                             iteration=runtime_ctx.loop_state.iteration,
-                            reason="user_cancelled",
+                            # A leaked SystemExit/KeyboardInterrupt (asyncio converts
+                            # it to task cancellation) is not a user cancel — label
+                            # it so the interrupt record does not lie about origin.
+                            reason=classify_cancellation(exc),
                         )
                     except Exception:
                         logger.warning(

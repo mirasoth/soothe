@@ -342,6 +342,26 @@ workspace_mount:
   host_root: null
   container_root: null
 
+# Sandbox-mode tool execution — off by default; opt in explicitly here.
+# Enabled, the shell family (run_command / run_python / run_background / …)
+# and all file tools run inside the backend below instead of on the host.
+# Constraints (macOS Seatbelt / Linux bwrap tiers, measured):
+#   - Network egress is fully denied (the egress relay is not implemented):
+#     pip install / npm install / git push inside tools will fail.
+#   - Writes and reads outside the bound workspace + scratch are denied, so
+#     interpreters / venvs / packages outside the workspace cannot be loaded.
+#   - Every file tool becomes a sandboxed subprocess (tens of ms per op) and
+#     run_python is a one-shot python3 per call (no cross-call state).
+# sandbox:
+#   enabled: true
+#   backend:
+#     type: os_sandbox
+#     os_sandbox: {}
+#     # linux_tier: auto        # auto | bwrap | landlock (landlock needs allow_degraded)
+#     # allow_degraded: false
+#     # default_timeout: 120
+#     # env_allowlist: [PATH, LANG, LC_ALL, LC_CTYPE, HOME]
+
 optimization:
   failure_intent:
     enabled: true

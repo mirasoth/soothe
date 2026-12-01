@@ -7,6 +7,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Protocol
 
+from soothe.runner.cancel_cause import STREAM_ABORTED, classify_cancellation
+
 logger = logging.getLogger(__name__)
 
 # One automatic retry absorbs transient internal CancelledError (e.g. mid-LLM hop).
@@ -15,6 +17,22 @@ _DEFAULT_POLL_INTERVAL_S = 0.25
 _UNEXPECTED_CANCEL_ERROR_MSG = (
     "Agent stream hit an unexpected cancellation; the loop was not user-cancelled"
 )
+_ABORTED_CANCEL_ERROR_MSG = (
+    "Agent stream aborted deterministically ({cause}); retrying cannot fix it and "
+    "the loop was not user-cancelled"
+)
+
+
+def _aborted_cause_name(exc: BaseException) -> str:
+    """Name the deterministic abort root (SystemExit/KeyboardInterrupt) if any."""
+    seen: set[int] = set()
+    cause: BaseException | None = exc.__cause__ or exc.__context__
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if type(cause).__name__ in ("SystemExit", "KeyboardInterrupt"):
+            return type(cause).__name__
+        cause = cause.__cause__ or cause.__context__
+    return "a deterministic exception"
 
 
 class _CancelFlag(Protocol):
@@ -74,9 +92,25 @@ async def await_cancellable_stream(
         try:
             await stream_task
             return
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as exc:
             if cancel_event.is_set():
                 raise
+            if classify_cancellation(exc) == STREAM_ABORTED:
+                # Deterministic abort (SystemExit/KeyboardInterrupt leaked into
+                # the event loop): a retry re-runs the same stream and fails the
+                # same way — surface immediately with the root cause instead of
+                # burning the retry budget.
+                cause = _aborted_cause_name(exc)
+                logger.error(
+                    "Worker %s: deterministic stream abort (%s) loop=%s request_id=%s; "
+                    "not retrying — surfacing as stream error (not user cancel)",
+                    worker_id,
+                    cause,
+                    loop_id,
+                    request_id,
+                    exc_info=True,
+                )
+                raise RuntimeError(_ABORTED_CANCEL_ERROR_MSG.format(cause=cause)) from None
             if attempt < attempts:
                 logger.warning(
                     "Worker %s: unexpected CancelledError loop=%s request_id=%s; "
@@ -115,6 +149,7 @@ def emit_terminal_for_cancelled_error(
     loop_id: str,
     request_id: str,
     where: str,
+    exc: BaseException | None = None,
 ) -> None:
     """Map a leaked `CancelledError` to cancelled vs error terminal.
 
@@ -126,6 +161,8 @@ def emit_terminal_for_cancelled_error(
         loop_id: Loop id for logs.
         request_id: Request id for logs.
         where: Short site label for logs (e.g. `_execute`, `run_until_complete`).
+        exc: The caught `CancelledError`, when the caller has it — enables the
+            deterministic-abort classification (root cause named in the error).
     """
     if cancel_event.is_set():
         logger.warning(
@@ -146,6 +183,9 @@ def emit_terminal_for_cancelled_error(
         request_id,
         exc_info=True,
     )
+    if exc is not None and classify_cancellation(exc) == STREAM_ABORTED:
+        emit_error(RuntimeError(_ABORTED_CANCEL_ERROR_MSG.format(cause=_aborted_cause_name(exc))))
+        return
     emit_error(RuntimeError(_UNEXPECTED_CANCEL_ERROR_MSG))
 
 

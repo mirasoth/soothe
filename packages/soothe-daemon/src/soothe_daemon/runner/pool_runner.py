@@ -628,7 +628,7 @@ def _pool_worker_body(
                 else:
                     await _stream_with_heartbeat()
 
-            except _asyncio.CancelledError:
+            except _asyncio.CancelledError as exc:
                 # Since Python 3.8 CancelledError does not inherit Exception; uncaught it
                 # would abort this worker process and strand the parent on a dead worker.
                 emit_terminal_for_cancelled_error(
@@ -639,6 +639,7 @@ def _pool_worker_body(
                     loop_id=req.loop_id,
                     request_id=request_id,
                     where="_execute",
+                    exc=exc,
                 )
             except TimeoutError:
                 logger.warning(
