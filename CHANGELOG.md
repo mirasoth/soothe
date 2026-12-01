@@ -7,11 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.4.1] - 2026-12-01
+
 ### Changed
 
 - TUI thinking-row slimes animate only while a goal is executing: idle-row spinners (the daemon-connect wait before any goal is submitted) advance the spinner but render no slimes at all, and a row whose duet never ran hands nothing to the tip row, so a freshly started TUI no longer shows a sleeping pair it never played (`LoadingWidget` gains an `animate_slime` gate driven by the app's agent-running state).
 
 ### Fixed
+
+- A deterministic stream abort is no longer mislabeled as a user cancel or retried pointlessly. When a `SystemExit`/`KeyboardInterrupt` escapes into the event loop (e.g. model code calling `sys.exit` inside `run_python`), asyncio converts it to a bare `CancelledError`; the goal interrupt record was hardcoded `user_cancelled` and the daemon burned its unexpected-cancel retry on a stream that fails identically (~30s wasted, then "Agent stream hit an unexpected cancellation"). `soothe.runner.cancel_cause.classify_cancellation` now walks the exception context chain: the goal is marked `stream_aborted`, and the daemon skips the retry and surfaces the root cause in the stream error.
+- The plan-review card folds the `Plan saved to: …` footer into the decision header — `Plan review: (saved to <path>)` — so the card carries one decision line instead of a separate full-width footer row (which painted an unwanted background block under tmux). The plan preview doubles its display height (24-row floor, 40-row cap; the answered card's expand view doubles again), and the redundant "Action for this plan…" prompt line above the option labels is gone.
+
 
 - Approving or rejecting a plan no longer leaves review flags or plan drafts in the checkpoint for the next goal.
 - Dismissing a plan-review card no longer sends the next message as an answer to the abandoned review.
@@ -27,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Approving the plan review on the first cycle no longer loses the plan draft: the relay learns its goal id at construction (hydration alone cannot provide it before the first park writes `relay_state`), so the parked scratch is goal-tagged and survives the answer turn's goal filter — the follow-on exec goal keeps the approved plan path and the plan body stays in the completion report.
 - Option rows borrowed from a later question are hidden until that question is shown, so a first question with fewer options no longer renders phantom blank numbered rows.
 - Restored pending multi-tool approvals stay non-interactive (plain text) instead of degrading to a single-question card that would answer only the first tool and fail-safe-reject the rest.
-- The approval dock's viewport clamp only shrinks the dock: on tall terminals the cap no longer rises above the static 38-row limit.
+- The approval dock's viewport clamp only shrinks the dock: on tall terminals the cap no longer rises above the static 56-row limit.
 
 ## [v1.4.0] - 2026-12-01
 
