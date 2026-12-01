@@ -60,7 +60,8 @@ def test_primary_text_input_prefers_clarification_field() -> None:
     clar_input.disabled = False
     clar_message = MagicMock()
     clar_message._submitted = False
-    clar_message._inputs = [clar_input]
+    clar_message._inline_inputs = MagicMock(return_value=[clar_input])
+    clar_message._degraded_inputs = []
 
     app = _FocusAppStub()
     app._ui_adapter = MagicMock()
@@ -109,7 +110,8 @@ def test_focus_primary_input_targets_clarification_input() -> None:
     clar_input.focus = MagicMock()
     clar_message = MagicMock()
     clar_message._submitted = False
-    clar_message._inputs = [clar_input]
+    clar_message._inline_inputs = MagicMock(return_value=[clar_input])
+    clar_message._degraded_inputs = []
 
     app = _FocusAppStub()
     app._ui_adapter = MagicMock()
@@ -127,7 +129,8 @@ def test_is_input_focused_includes_clarification_field() -> None:
     clar_input.walk_children.return_value = [clar_input]
     clar_message = MagicMock()
     clar_message._submitted = False
-    clar_message._inputs = [clar_input]
+    clar_message._inline_inputs = MagicMock(return_value=[clar_input])
+    clar_message._degraded_inputs = []
 
     app = _FocusAppStub()
     app._ui_adapter = MagicMock()
@@ -148,7 +151,8 @@ def test_primary_text_input_falls_through_for_tool_approval() -> None:
     tool_message = MagicMock()
     tool_message._submitted = False
     tool_message._origin_node = "tool_approval"
-    tool_message._inputs = []
+    tool_message._inline_inputs = MagicMock(return_value=[])
+    tool_message._degraded_inputs = []
 
     app = _FocusAppStub()
     app._ui_adapter = MagicMock()
@@ -165,7 +169,8 @@ def test_focus_primary_input_falls_through_for_tool_approval() -> None:
     tool_message = MagicMock()
     tool_message._submitted = False
     tool_message._origin_node = "tool_approval"
-    tool_message._inputs = []
+    tool_message._inline_inputs = MagicMock(return_value=[])
+    tool_message._degraded_inputs = []
 
     app = _FocusAppStub()
     app._ui_adapter = MagicMock()
@@ -224,3 +229,19 @@ def test_on_app_focus_skips_when_qa_widget_active() -> None:
     app.on_app_focus()
 
     app._chat_input.focus_input.assert_not_called()
+
+
+def test_primary_text_input_includes_degraded_answer_fields() -> None:
+    """Degraded (plain-text) clarification cards expose their answer inputs."""
+    degraded = MagicMock()
+    degraded.disabled = False
+    clar_message = MagicMock()
+    clar_message._submitted = False
+    clar_message._inline_inputs = MagicMock(return_value=[])
+    clar_message._degraded_inputs = [degraded]
+
+    app = _FocusAppStub()
+    app._ui_adapter = MagicMock()
+    app._ui_adapter._clarification_input_by_step = {"step-1": clar_message}
+
+    assert app._primary_text_input() is degraded

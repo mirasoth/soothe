@@ -123,6 +123,7 @@ def test_approve_clears_clarification_channels() -> None:
 
     assert out["relay_state"]["answers"] == []
     assert out["relay_state"]["inbox"] == []
+    assert out["relay_state"]["scratch"] == {}
 
 
 def test_reject_terminates_without_follow_on() -> None:
@@ -132,6 +133,7 @@ def test_reject_terminates_without_follow_on() -> None:
 
     assert out["plan_rejected_terminal"] is True
     assert out["relay_state"]["answers"] == []
+    assert out["relay_state"]["scratch"] == {}
     assert ctx.scratch.follow_on is None
 
 
@@ -159,3 +161,26 @@ def test_reject_records_no_goal_completion_ledger_entry() -> None:
 
     action_ledger.assert_not_called()
     completion_ledger.assert_not_called()
+
+
+def test_approve_action_record_does_not_shadow_terminal_report() -> None:
+    """Action records use a planning phase, leaving the plan body as the report."""
+    from unittest.mock import MagicMock
+
+    from soothe.sloop.utils.messages import LoopAIMessage, last_ledger_ai_content
+
+    ctx = _build_ctx()
+    ctx.ce = MagicMock()
+    out = handle_plan_mode_review_answer(ctx, _state(_approve_answer_state()))
+    assert out["plan_approved_follow_on"] is True
+    phases = [call.args[1] for call in ctx.ce.ledger.record_message.call_args_list]
+    assert phases
+    assert all(phase == "plan_review_action" for phase in phases)
+
+    state = types.SimpleNamespace(
+        loop_messages=[
+            LoopAIMessage(content="# Plan body", phase="goal_completion"),
+            LoopAIMessage(content="Plan approved by operator.", phase="plan_review_action"),
+        ]
+    )
+    assert last_ledger_ai_content(state) == "# Plan body"

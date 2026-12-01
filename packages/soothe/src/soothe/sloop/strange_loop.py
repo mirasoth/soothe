@@ -147,17 +147,20 @@ class StrangeLoop:
     def _build_relay(
         loop_id: str,
         emit: Any,
+        goal_id: str | None = None,
     ) -> LoopRelay:
         """Construct the LoopRelay bridge for one goal run.
 
         The relay owns the interrupt → park → resume lifecycle between the
         StrangeLoop graph and the CoreAgent graph. Hydrated from the
         `relay_state` graph channel at each node entry via
-        `relay.hydrate_from_channels`.
+        `relay.hydrate_from_channels`. ``goal_id`` tags projections from the
+        start so the first park of the goal run is goal-tagged (hydration
+        alone cannot provide the id before ``relay_state`` exists).
         """
         from soothe.sloop.relay.relay import LoopRelay
 
-        return LoopRelay(loop_id=loop_id, emit=emit)
+        return LoopRelay(loop_id=loop_id, emit=emit, goal_id=goal_id)
 
     async def _auto_pick_rail(
         self,
@@ -995,7 +998,11 @@ class StrangeLoop:
                 ce=ce_instance,
                 ce_goal_id=ce_goal.id,
                 goal_trace=active_goal_trace,
-                relay=self._build_relay(state_manager.loop_id, emit),
+                relay=self._build_relay(
+                    state_manager.loop_id,
+                    emit,
+                    goal_id=getattr(goal_record, "goal_id", None),
+                ),
                 rail_interpreter=rail_interpreter,
                 autopilot_rail_id=effective_rail_id,
             )

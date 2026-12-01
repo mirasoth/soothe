@@ -165,8 +165,8 @@ class TestStaleEntryFiltering:
         assert len(restored) == 1
         assert restored.peek().request.origin_interrupt_id == "ZKG-0002"
 
-    def test_legacy_entries_without_goal_id_are_kept(self) -> None:
-        """Entries without ``goal_id`` (pre-fix) are kept for backward compat."""
+    def test_untagged_entries_are_dropped_for_a_new_goal(self) -> None:
+        """An entry without ``goal_id`` cannot be attributed to the new goal."""
         inbox = RelayInbox()
         inbox.enqueue(
             _request("ZKG-legacy"),
@@ -182,7 +182,7 @@ class TestStaleEntryFiltering:
         )["relay_state"]
 
         restored = hydrate_inbox(relay_state, current_goal_id="goal-new")
-        assert len(restored) == 1
+        assert len(restored) == 0
 
     def test_no_current_goal_id_keeps_all(self) -> None:
         """When ``current_goal_id`` is None (no filtering), all entries survive."""

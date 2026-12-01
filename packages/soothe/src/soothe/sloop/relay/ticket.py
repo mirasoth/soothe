@@ -47,16 +47,17 @@ def ticket_to_state(ticket: ResumeTicket | None) -> dict[str, Any]:
 def ticket_from_state(d: Mapping[str, Any] | None) -> ResumeTicket | None:
     """Inverse of `ticket_to_state`.
 
-    Returns `None` when `d` carries no `thread_id` — a ticket without a thread
-    cannot resume (no CoreAgent fork to re-enter).
+    A complete threadless projection is valid: plan-mode review parks at the
+    loop level and has no CoreAgent fork thread to re-enter. Only a missing or
+    partial payload is rejected.
     """
     if not isinstance(d, Mapping) or not d:
         return None
     thread_id = d.get("thread_id")
-    if not thread_id:
+    if not thread_id and not {"step_id", "step_description", "prior_duration_ms"} <= set(d):
         return None
     return ResumeTicket(
-        thread_id=str(thread_id),
+        thread_id=str(thread_id) if thread_id else None,
         step_id=d.get("step_id"),
         step_description=d.get("step_description"),
         prior_duration_ms=int(d.get("prior_duration_ms") or 0),

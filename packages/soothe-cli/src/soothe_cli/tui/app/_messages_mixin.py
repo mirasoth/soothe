@@ -1039,10 +1039,11 @@ class _MessagesMixin:
 
         Priority order:
         1. If modal screen is active, dismiss it
-        2. If plan panel is open, collapse it
-        3. If input is idle and queue has a normal goal, cancel queued tail
-        4. If completion popup is open, dismiss it
-        5. If input is in command/shell mode, exit to normal mode
+        2. If a focused approval card / handoff bar claims Escape, forward it
+        3. If plan panel is open, collapse it
+        4. If input is idle and queue has a normal goal, cancel queued tail
+        5. If completion popup is open, dismiss it
+        6. If input is in command/shell mode, exit to normal mode
         """
         # If a modal screen is active, let it cancel itself (so it can
         # restore state, e.g. the theme selector reverts the previewed theme).
@@ -1054,6 +1055,27 @@ class _MessagesMixin:
             else:
                 self.screen.dismiss(None)
             return
+
+        # App-level priority bindings win over focused widgets, so forward
+        # Escape explicitly to the decision UI that owns it.
+        from soothe_cli.tui.widgets.messages.mode_followup_bar import ModeFollowUpBar
+        from soothe_cli.tui.widgets.messages.structured_ask_user import (
+            StructuredAskUserWidget,
+        )
+
+        focused = getattr(self, "focused", None)
+        if focused is not None:
+            for candidate in (focused, *(getattr(focused, "ancestors", []) or [])):
+                if isinstance(candidate, StructuredAskUserWidget):
+                    if not getattr(candidate, "_submitted", False):
+                        candidate.action_abandon()
+                        return
+                    break
+                if isinstance(candidate, ModeFollowUpBar):
+                    runner = getattr(self, "run_worker", None)
+                    if callable(runner):
+                        runner(candidate.action_dismiss(), exclusive=False)
+                    return
 
         overlay = self._get_plan_quick_view_overlay()
         if overlay is not None and overlay.is_expanded:
@@ -1325,7 +1347,10 @@ class _MessagesMixin:
         for message in by_step.values():
             if getattr(message, "_submitted", False):
                 continue
-            for inp in getattr(message, "_inputs", []):
+            inline = getattr(message, "_inline_inputs", None)
+            candidates = list(inline()) if callable(inline) else []
+            candidates.extend(list(getattr(message, "_degraded_inputs", None) or []))
+            for inp in candidates:
                 if inp.disabled:
                     continue
                 if _widget_is_hidden(inp):

@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from textual.app import App, ComposeResult
 from textual.containers import Vertical
+from textual.widgets import Static
 
 from soothe_cli.tui.focus import FocusCoordinator
 from soothe_cli.tui.widgets.approval_dock import ApprovalDockBar
@@ -110,7 +111,7 @@ async def test_push_same_card_twice_is_deduped() -> None:
 
 
 @pytest.mark.asyncio
-async def test_pop_head_removes_card_and_promotes_next() -> None:
+async def test_pop_head_keeps_next_card_waiting_until_promote() -> None:
     app = _DockApp()
     async with app.run_test() as pilot:
         await pilot.pause()
@@ -126,16 +127,24 @@ async def test_pop_head_removes_card_and_promotes_next() -> None:
         assert await dock.pop_card(card_a) is True
         await pilot.pause()
 
-        # card_b promoted to head, its waiting row gone; card_c still queued.
+        # The resume turn owns promotion: both remaining cards stay queued.
         assert dock.pending_count == 2
         assert dock.head_widget is card_b
+        assert not card_b.is_mounted
+        assert not card_c.is_mounted
+        assert len(list(dock.query(".approval-dock-waiting"))) == 2
+
+        assert await dock.promote_next() is True
+        await pilot.pause()
         assert card_b.is_mounted
         assert not card_c.is_mounted
-        rows = list(dock.query(".approval-dock-waiting"))
-        assert len(rows) == 1
-        # The promoted card renders before the remaining waiting row.
+        assert len(list(dock.query(".approval-dock-waiting"))) == 1
         children = [c.id or type(c).__name__ for c in dock.children]
-        assert children.index("card-1") < children.index("_WaitingRow")
+        assert (
+            children.index("approval-dock-header")
+            < children.index("card-1")
+            < children.index("_WaitingRow")
+        )
         assert await dock.pop_card(card_a) is False
 
 
@@ -246,6 +255,11 @@ async def test_promoted_card_autofocuses() -> None:
         await dock.pop_card(card_a)
         await pilot.pause()
         assert dock.head_widget is card_b
+        assert not card_b.is_mounted
+
+        # The resume-turn cleanup promotes; that is when focus moves.
+        assert await dock.promote_next() is True
+        await pilot.pause()
         assert app.focused is card_b
 
 
@@ -401,12 +415,15 @@ class _FakeDock:
 
     def __init__(self) -> None:
         self.popped: list[Any] = []
+        self.has_pending = False
+        self.promoted = 0
 
     async def pop_card(self, widget: Any) -> bool:  # noqa: ANN401
         self.popped.append(widget)
         return True
 
     async def promote_next(self) -> bool:
+        self.promoted += 1
         return False
 
 
@@ -433,6 +450,10 @@ class _RelocationHarness:
         self._status_bar = None
         self._ui_adapter = _AdapterWithDock()
         self.sent: list[str] = []
+        self._agent_running = False
+
+    def notify(self, *_args: Any, **_kwargs: Any) -> None:  # noqa: ANN401
+        pass
 
     async def _set_spinner(self, status: Any, **_kwargs: Any) -> None:  # noqa: ANN401
         pass
@@ -471,6 +492,8 @@ async def test_submit_relocates_card_from_dock_to_transcript() -> None:
     # Answer still forwarded to the daemon.
     assert len(app.sent) == 1
     assert adapter._clarification_answers_pending == ["Approve"]
+    # Promotion waits for the resume turn's cleanup.
+    assert adapter._approval_dock.promoted == 0
 
 
 @pytest.mark.asyncio
@@ -484,6 +507,9 @@ async def test_abandon_relocates_card_without_sending() -> None:
     adapter = app._ui_adapter
     card = _card("run_command", 0)
     adapter._clarification_input_by_step["step-0"] = card
+    # A live review card leaves the resume flag set on the adapter.
+    adapter._clarification_pending = True
+    adapter._clarification_answers_pending = ["stale answer"]
 
     event = StructuredAskUserWidget.Submitted(
         step_id="step-0",
@@ -499,3 +525,107 @@ async def test_abandon_relocates_card_without_sending() -> None:
     assert adapter.mounted_to_transcript == [card]
     assert app.sent == []
     assert adapter._clarification_pending is False
+    assert adapter._clarification_answers_pending is None
+    # No resume turn is sent, so the next card is promoted here.
+    assert adapter._approval_dock.promoted == 1
+
+
+@pytest.mark.asyncio
+async def test_abandon_keeps_resume_pending_while_another_card_waits() -> None:
+    from soothe_cli.tui.app._execution import _ExecutionMixin
+
+    class _Harness(_RelocationHarness, _ExecutionMixin):
+        pass
+
+    app = _Harness()
+    adapter = app._ui_adapter
+    card = _card("run_command", 0)
+    adapter._clarification_input_by_step["step-0"] = card
+    adapter._clarification_pending = True
+    adapter._approval_dock.has_pending = True
+
+    event = StructuredAskUserWidget.Submitted(
+        step_id="step-0",
+        questions=card._questions,
+        answers=[],
+        widget_id="card-0",
+        origin_node="tool_approval",
+    )
+    await app.on_structured_ask_user_widget_submitted(event)
+
+    assert app.sent == []
+    assert adapter._clarification_pending is True
+    assert adapter._approval_dock.promoted == 1
+
+
+@pytest.mark.asyncio
+async def test_second_answer_during_resume_turn_is_rejected() -> None:
+    from soothe_cli.tui.app._execution import _ExecutionMixin
+
+    class _Harness(_RelocationHarness, _ExecutionMixin):
+        pass
+
+    app = _Harness()
+    app._agent_running = True
+    adapter = app._ui_adapter
+    card = _card("run_command", 0)
+    adapter._clarification_input_by_step["step-0"] = card
+    adapter._clarification_pending = True
+
+    event = StructuredAskUserWidget.Submitted(
+        step_id="step-0",
+        questions=card._questions,
+        answers=["Approve"],
+        widget_id="card-0",
+        origin_node="tool_approval",
+    )
+    await app.on_structured_ask_user_widget_submitted(event)
+
+    assert app.sent == []
+    assert adapter._approval_dock.popped == []
+    assert adapter._clarification_pending is True
+
+
+@pytest.mark.asyncio
+async def test_dock_header_names_plan_review() -> None:
+    app = _DockApp()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        dock = app.dock
+        await dock.push_card(_card("draft plan", 0, origin="plan_mode_review"))
+        await pilot.pause()
+
+        header = dock.query_one("#approval-dock-header")
+        assert "Plan review" in str(header.render())
+        assert "Tool approval" not in str(header.render())
+
+
+class _TightDockApp(App[None]):
+    """Dock sharing a 12-row screen with a tall sibling chrome element."""
+
+    DEFAULT_CSS = """
+    #filler { height: 10; }
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.dock = ApprovalDockBar(id="approval-dock")
+        self._focus_coordinator = FocusCoordinator(self)
+        self._composer_mode = "auto"
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Static("filler", id="filler")
+            yield self.dock
+
+
+@pytest.mark.asyncio
+async def test_dock_shrinks_when_siblings_consume_the_screen() -> None:
+    app = _TightDockApp()
+    async with app.run_test(size=(80, 12)) as pilot:
+        await pilot.pause()
+        dock = app.dock
+        await dock.push_card(_card("run_command", 0))
+        await pilot.pause()
+
+        assert float(dock.styles.max_height.value) <= 2

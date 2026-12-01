@@ -24,6 +24,8 @@ def _graph_flags(
         "root_eval_route": None,
         "interaction_mode": interaction_mode,
         "plan_rejected_terminal": None,
+        "plan_approved_follow_on": None,
+        "plan_refinement_requested": None,
     }
 
 

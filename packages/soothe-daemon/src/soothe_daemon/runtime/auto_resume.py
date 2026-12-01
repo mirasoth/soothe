@@ -224,7 +224,7 @@ async def peek_clarification_pending(daemon: Any, loop_id: str) -> bool | None:
     if not isinstance(relay_state, dict):
         return False
     inbox = relay_state.get("inbox")
-    return bool(inbox) and relay_state.get("answer") is None
+    return bool(inbox) and not relay_state.get("answers")
 
 
 def _loop_has_active_runner(daemon: Any, loop_id: str) -> bool:

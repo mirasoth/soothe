@@ -24,8 +24,8 @@ from soothe_cli.tui.focus import FocusCoordinator, FocusPriority
 
 __all__ = ["ApprovalDockBar"]
 
-_MIN_DOCK_ROWS = 8
-"""Lower bound for the dock's viewport clamp (interactive card must stay usable)."""
+_STATIC_MAX_ROWS = 38
+"""Absolute dock cap; mirrors the `max-height` in ApprovalDockBar.DEFAULT_CSS."""
 
 _DEFAULT_CHROME_RESERVE_ROWS = 10
 """Reserve used when sibling chrome heights are not yet measurable."""
@@ -76,8 +76,10 @@ class ApprovalDockBar(Vertical):
         /* Absolute row cap — vh/% units do not resolve while the auto-height
         parent (#bottom-app-container) measures its children, so a vh cap
         inflates the docked container by the card's unclamped height and
-        pushes the chat input off the screen bottom. */
-        max-height: 30;
+        pushes the chat input off the screen bottom. Static cap leaves room
+        for a plan-review head card (20-row body preview + card chrome);
+        _clamp_to_viewport shrinks it on small terminals. */
+        max-height: 38;
         overflow-y: auto;
         scrollbar-visibility: visible;
         scrollbar-size-vertical: 1;
@@ -98,6 +100,8 @@ class ApprovalDockBar(Vertical):
         """Pending cards in arrival order (head first)."""
         self._rows: dict[int, _WaitingRow] = {}
         """Waiting row per queued (non-head) card, keyed by id(card)."""
+        self._last_cap: int | None = None
+        """Last applied viewport cap; None until the first clamp."""
 
     # ── State ────────────────────────────────────────────────────────
 
@@ -145,7 +149,11 @@ class ApprovalDockBar(Vertical):
         return True
 
     async def pop_card(self, widget: Any) -> bool:
-        """Remove a card (or its waiting row). Promotes the next waiting card.
+        """Remove a card (or its waiting row).
+
+        Promotion belongs to the turn lifecycle: the next card becomes
+        answerable when the resume turn ends, or immediately after an
+        abandoned card (no turn is sent).
 
         Returns:
         True when the card was docked and has been removed.
@@ -159,7 +167,6 @@ class ApprovalDockBar(Vertical):
                     await row.remove()
                 elif card.is_mounted:
                     await card.remove()
-                await self.promote_next()
                 self._sync()
                 return True
         return False
@@ -180,7 +187,7 @@ class ApprovalDockBar(Vertical):
         # above the remaining waiting rows regardless of mount order.
         with suppress(Exception):
             header = self.query_one("#approval-dock-header")
-            await self.mount(head, before=header)
+            await self.mount(head, after=header)
             self._sync()
             self._autofocus_head()
             return True
@@ -215,6 +222,10 @@ class ApprovalDockBar(Vertical):
         """Keep the dock within the viewport whenever its size is recomputed."""
         self._clamp_to_viewport()
 
+    def reclamp_to_viewport(self) -> None:
+        """Recompute the cap after a sibling chrome widget changes height."""
+        self._clamp_to_viewport()
+
     def _clamp_to_viewport(self) -> None:
         """Cap the dock so the dock plus the bottom chrome fit the screen.
 
@@ -243,8 +254,14 @@ class ApprovalDockBar(Vertical):
                 reserve += _DEFAULT_CHROME_RESERVE_ROWS
         except Exception:  # noqa: BLE001
             return
-        cap = max(_MIN_DOCK_ROWS, screen_h - reserve)
-        if self.styles.max_height != cap:
+        # Never raise the cap above the space the bottom chrome leaves: on a
+        # short terminal with the plan panel expanded the dock must shrink
+        # (it scrolls) instead of pushing the chat input off the screen. The
+        # static cap stays authoritative on tall terminals — the clamp only
+        # shrinks, it never widens the dock.
+        cap = min(_STATIC_MAX_ROWS, max(1, screen_h - reserve))
+        if self._last_cap != cap:
+            self._last_cap = cap
             self.styles.max_height = cap
             # Sibling heights may have been stale during the first layout
             # pass; recompute once layout settles (only after a change, so
@@ -300,6 +317,11 @@ class ApprovalDockBar(Vertical):
             self.display = True
             header = self.query_one("#approval-dock-header", Static)
             n = len(self._cards)
-            header.update(
-                f"⏸ Tool approvals ({n} pending)" if n > 1 else "⏸ Tool approval (1 pending)"
-            )
+            origin = str(getattr(self._cards[0], "_origin_node", "") or "")
+            if origin == "plan_mode_review":
+                label = "Plan review"
+            elif origin == "tool_approval":
+                label = "Tool approval" if n == 1 else "Tool approvals"
+            else:
+                label = "Clarification" if n == 1 else "Clarifications"
+            header.update(f"⏸ {label} ({n} pending)")

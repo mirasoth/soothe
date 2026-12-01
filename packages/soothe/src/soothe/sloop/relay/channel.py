@@ -9,7 +9,6 @@ worker rehydrates on resume.
 from __future__ import annotations
 
 import logging
-import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -180,33 +179,9 @@ def hydrate_scratch(scratch: LoopPhaseScratch, projection: ScratchProjection) ->
     if projection.follow_on is not None and getattr(scratch, "follow_on", None) is None:
         from soothe.sloop.state.schemas import FollowOn
 
-        scratch.follow_on = _deserialize_follow_on(projection.follow_on, FollowOn)
+        scratch.follow_on = _deserialize_model(projection.follow_on, FollowOn)
     if projection.plan_rejected and not getattr(scratch, "plan_rejected", False):
         scratch.plan_rejected = True
-
-
-def _deserialize_follow_on(raw: Any, model_cls: type) -> Any:
-    """Rebuild a ``FollowOn`` handoff from its projected dict form.
-
-    Wraps the one-release legacy relay-state shape (``follow_on_exec``:
-    ``{goal_prompt, plan_path}``, written before the unified follow_on
-    contract) so an in-flight plan approval resumed after an upgrade keeps
-    its handoff instead of silently dropping it.
-    """
-    sig = _deserialize_model(raw, model_cls)
-    if sig is not None:
-        return sig
-    if isinstance(raw, Mapping):
-        plan_path = raw.get("plan_path")
-        return model_cls(
-            follow_on_id=f"fol_legacy_{uuid.uuid4().hex[:12]}",
-            kind="exec",
-            goal_prompt=str(raw.get("goal_prompt") or ""),
-            plan_path=str(plan_path) if isinstance(plan_path, str) and plan_path else None,
-            interaction_mode="agent",
-            confirmation="auto",
-        )
-    return None
 
 
 def _fallback_plan_markdown_from_disk(path: str) -> str | None:
@@ -249,9 +224,8 @@ def hydrate_inbox(
     goal are silently dropped. This prevents stale clarification interrupts
     from a cancelled prior goal from leaking into the newly submitted goal.
     Entries without a ``goal_id`` are also dropped when ``current_goal_id``
-    is set — they are legacy entries captured before goal_id tagging was
-    wired in, and keeping them risks dequeuing an interrupt from the wrong
-    goal (the root cause of the approve-tool infinite-loop bug).
+    is set: an untagged interrupt cannot be attributed to the new goal, and
+    dequeuing it risks resuming the wrong one.
     """
     from soothe.sloop.relay.inbox import RelayInbox
 
@@ -276,10 +250,11 @@ def hydrate_inbox(
         if ticket is None:
             continue
         entry_goal_id = raw.get("goal_id")
-        # Filter stale entries from a different (cancelled) goal.
+        # Filter stale entries from a different (cancelled) goal. An untagged
+        # entry cannot be attributed to the current goal either.
         if (
-            current_goal_id is not None
-            and entry_goal_id is not None
+            isinstance(current_goal_id, str)
+            and current_goal_id
             and entry_goal_id != current_goal_id
         ):
             logger.info(
@@ -306,12 +281,14 @@ def build_relay_state_update(
     active_origin: str | None,
     answers: list[dict[str, Any]] | None,
     audit: list[dict[str, Any]] | None,
+    goal_id: str | None = None,
 ) -> dict[str, Any]:
     """Assemble the full `relay_state` dict for a graph channel update.
 
     Returns `{"relay_state": {...}}` ready to merge into a node's return dict.
     `answers` is a list of `{"interrupt_id": ..., "answer": answer_state}`
-    records — one per answered inbox entry (batch resume).
+    records — one per answered inbox entry (batch resume). `goal_id` tags the
+    scratch projection so a later goal never rehydrates another goal's plan.
     """
     state: dict[str, Any] = {
         "inbox": project_inbox(inbox),
@@ -322,6 +299,7 @@ def build_relay_state_update(
     if scratch is not None:
         projection = project_scratch(scratch)
         state["scratch"] = {
+            "goal_id": goal_id,
             "plan_result": projection.plan_result,
             "decision": projection.decision,
             "plan_draft_path": projection.plan_draft_path,
@@ -337,16 +315,31 @@ def build_relay_state_update(
 def hydrate_scratch_from_relay_state(
     scratch: LoopPhaseScratch,
     relay_state: Mapping[str, Any] | None,
+    *,
+    current_goal_id: str | None = None,
 ) -> None:
     """Restore scratch fields from the `relay_state` channel.
 
     Reads the `scratch` sub-dict from `relay_state`. Falls back to reading the
-    plan artifact from disk when the markdown body is missing.
+    plan artifact from disk when the markdown body is missing. Scratch tagged
+    for a different goal is skipped — a checkpoint outlives its goal's plan.
     """
     if not isinstance(relay_state, Mapping):
         return
     scratch_state = relay_state.get("scratch")
     if not isinstance(scratch_state, Mapping):
+        return
+    projected_goal_id = scratch_state.get("goal_id")
+    if (
+        isinstance(current_goal_id, str)
+        and current_goal_id
+        and str(projected_goal_id) != str(current_goal_id)
+    ):
+        logger.info(
+            "[channel] skipping scratch from another goal: projected=%s current=%s",
+            str(projected_goal_id)[:16],
+            str(current_goal_id)[:16],
+        )
         return
     projection = ScratchProjection(
         plan_result=scratch_state.get("plan_result"),
@@ -355,13 +348,7 @@ def hydrate_scratch_from_relay_state(
         plan_draft_markdown=scratch_state.get("plan_draft_markdown"),
         plan_review_comments=scratch_state.get("plan_review_comments"),
         decompose_proposals=list(scratch_state.get("decompose_proposals") or []),
-        follow_on=(
-            scratch_state.get("follow_on")
-            # One-release checkpoint alias: relay channels written before the
-            # follow_on rename carry the legacy key; in-flight plan approvals
-            # resumed after an upgrade must not lose their handoff.
-            or scratch_state.get("follow_on_exec")
-        ),
+        follow_on=scratch_state.get("follow_on"),
         plan_rejected=bool(scratch_state.get("plan_rejected", False)),
     )
     hydrate_scratch(scratch, projection)

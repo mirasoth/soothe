@@ -191,15 +191,48 @@ def test_path_footer_text() -> None:
 def test_widget_to_message_serializes_plan_review() -> None:
     from soothe_client.display.transcript_types import MessageType
 
+    from soothe_cli.commands.binding import message_to_widget
+
     widget = _make_plan_review_widget(
         body_path="/tmp/x.md",
         body_markdown="# Plan",
         id="clarify-test",
     )
     data = message_from_widget(widget)
-    assert data.type == MessageType.APP
+    assert data.type == MessageType.PLAN_REVIEW
+    assert data.plan_review_action == ""
     assert "Plan review" in data.content
     assert "awaiting" in data.content.lower()
+    assert data.plan_markdown == "# Plan"
+    assert data.plan_path == "/tmp/x.md"
+    assert data.plan_origin_node == "plan_mode_review"
+    assert data.plan_review_comments is None
+
+    restored = message_to_widget(data)
+    assert isinstance(restored, StructuredAskUserWidget)
+    assert restored._submitted is False
+    assert len(restored._questions) == 1
+    assert restored._body_markdown == "# Plan"
+    assert restored._body_path == "/tmp/x.md"
+    assert restored._comment_option_index == 2
+
+
+def test_pending_multi_tool_card_stays_non_interactive() -> None:
+    """A pending multi-tool gate restores as plain text, not a 1-question card.
+
+    The single-question restore shape cannot represent one question per
+    tool; an interactive restored card would submit one answer for N tools
+    (the host maps unanswered tools to the fail-safe reject).
+    """
+    from soothe_cli.commands.binding import message_to_widget
+    from soothe_client.display.transcript_types import MessageType
+
+    widget = _make_multi_tool_widget(id="clarify-multi-pending")
+    data = message_from_widget(widget)
+    assert data.type == MessageType.APP
+    assert "2 tools" in data.content
+    restored = message_to_widget(data)
+    assert not isinstance(restored, StructuredAskUserWidget)
 
 
 def test_widget_to_message_serializes_answered_plan_review_refine() -> None:
@@ -361,7 +394,7 @@ async def test_plan_review_body_preview_is_bounded_and_scrollable() -> None:
     # A min-height floor keeps short plans readable; the matching cap keeps
     # long plans bounded and scrolling once content exceeds the region.
     assert "min-height: 12;" in decls
-    assert "max-height: 12;" in decls
+    assert "max-height: 20;" in decls
     assert "overflow-y: auto;" in decls
     # vh units must not appear in declarations: they do not resolve while the
     # auto-height docked container measures its children (inflates it).
@@ -381,6 +414,35 @@ async def test_plan_review_body_preview_is_bounded_and_scrollable() -> None:
         body = w.query_one(".saq-body")
         rendered = str(getattr(body, "renderable", "") or "")
         assert "step 0" in rendered or "step 59" in rendered or body.display
+
+
+@pytest.mark.asyncio
+async def test_restored_submitted_widget_renders_plan_body() -> None:
+    """History-restored submitted cards hydrate the plan body on mount.
+
+    Regression: ``message_to_widget`` reconstructs answered plan-review
+    cards with ``_submitted`` already True; ``on_mount`` used to skip
+    ``_render_plan_body`` in that state, so expanding the answered card's
+    plan-body toggle revealed an empty bordered box.
+    """
+    widget = _make_plan_review_widget(
+        body_markdown="# Plan\n\nDo things.",
+        id="clarify-restored",
+    )
+    widget._submitted = True
+    widget._answers = ["Approve", ""]
+    widget.add_class("is-submitted")
+    app = _WidgetApp(widget)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        body = app.query_one(".saq-body", Static)
+        # The body must carry rendered content (markdown render or plain
+        # text) — the old bug left it an empty Static.
+        renderable = getattr(getattr(body, "visual", None), "renderable", None)
+        rendered = str(renderable if renderable is not None else getattr(body, "visual", ""))
+        assert rendered.strip()
+        # Expand toggle is present in the answered view.
+        app.query_one(".saq-expand-toggle", Static)
 
 
 @pytest.mark.asyncio
@@ -412,7 +474,7 @@ async def test_plan_review_body_preview_has_min_height_and_scrolls_when_over() -
     async with app2.run_test(size=(80, 34)) as pilot:
         await pilot.pause()
         box = app2.query_one(".saq-body-box", Vertical)
-        assert box.region.height == 12  # capped at the floor
+        assert box.region.height == 20  # capped at the preview cap
         assert box.max_scroll_y > 0  # scrollable when content exceeds it
 
 
@@ -430,7 +492,7 @@ def test_approval_dock_css_has_no_viewport_relative_caps() -> None:
     css = ApprovalDockBar.DEFAULT_CSS
     block = css.split("ApprovalDockBar {")[1].split("}")[0]
     decls = [line.strip() for line in block.splitlines() if ";" in line]
-    assert "max-height: 30;" in decls
+    assert "max-height: 38;" in decls
     assert "overflow-y: auto;" in decls
     assert "scrollbar-visibility: visible;" in decls
     assert all("vh" not in d and "%" not in d for d in decls)
@@ -501,7 +563,7 @@ async def test_plan_review_card_keeps_options_visible_in_dock() -> None:
         id="clarify-dock-geometry",
     )
     app = _DockLayoutApp(widget)
-    async with app.run_test(size=(80, 34)) as pilot:
+    async with app.run_test(size=(80, 44)) as pilot:
         await pilot.pause()
         await app.dock.push_card(app.card)
         await pilot.pause()
@@ -519,9 +581,11 @@ async def test_plan_review_card_keeps_options_visible_in_dock() -> None:
             )
         assert status.region.y + status.region.height == screen_h - 1
         body_box = app.query_one(".saq-body-box", Vertical)
-        # Bounded to the readable floor (min/max both 12) so options stay
-        # inside the dock's visible region; long plans scroll internally.
-        assert body_box.region.height == 12
+        # Bounded to the preview cap (20) so options stay inside the dock's
+        # visible region on this terminal; long plans scroll internally.
+        # Smaller terminals fall back to the dock's scrollbar (see
+        # test_plan_review_card_scroll_reachable_on_small_terminal).
+        assert body_box.region.height == 20
 
 
 @pytest.mark.asyncio
@@ -1040,3 +1104,25 @@ def test_widget_to_message_serializes_multi_tool_awaiting_state() -> None:
     widget = _make_multi_tool_widget(id="clarify-tool-multi-wait")
     data = message_from_widget(widget)
     assert "2 tools" in data.content
+
+
+@pytest.mark.asyncio
+async def test_multi_tool_comment_enter_does_not_finalize_early() -> None:
+    """Enter in a comment field must not submit a gate with unanswered tools."""
+    from unittest.mock import MagicMock
+
+    widget = _make_multi_tool_widget(id="clarify-tool-multi-comment", comment_option_index=1)
+    app = _WidgetApp(widget)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        w = app.query_one(StructuredAskUserWidget)
+        assert w._comment_input is not None
+        w._comment_input.value = "drop the force flag"
+        event = MagicMock()
+        event.input = w._comment_input
+        w._on_input_submitted(event)
+        await pilot.pause()
+
+        assert len(app.submitted) == 0
+        assert w._selected.get(0) == 1
+        assert w._current_q == 1

@@ -3082,6 +3082,53 @@ def _log_turn_event_stats(
     )
 
 
+async def _release_stale_clarification_state(adapter: TextualUIAdapter) -> bool:
+    """Release clarification/HITL state orphaned by a goal that just terminated.
+
+    A clarification/tool-approval card can outlive its turn when the goal later
+    terminates without the operator answering through the card (answered as a
+    new goal, cancelled, or the ask consumed server-side). The unsubmitted
+    widget keeps ``_has_active_qa_widget()`` True, which latches
+    ``_queue_drain_blocked()`` and permanently parks locally queued goals in
+    the "submitted" state (loop 4e55 incident: queued goals stayed queued
+    forever after the last goal completed). Once the loop reaches its terminal
+    boundary no answer is owed, so every live card is voided and the pending
+    answer flag is cleared.
+
+    Returns True when any state changed (so stream-local mirrors can sync).
+    """
+    changed = False
+    if getattr(adapter, "_clarification_pending", False):
+        changed = True
+    adapter._clarification_pending = False
+    adapter._clarification_answers_pending = None
+
+    by_step = getattr(adapter, "_clarification_input_by_step", None)
+    if by_step:
+        stale = [
+            (key, widget)
+            for key, widget in list(by_step.items())
+            if not getattr(widget, "_submitted", False)
+        ]
+        for key, widget in stale:
+            by_step.pop(key, None)
+            changed = True
+            void = getattr(widget, "void_stale", None)
+            if callable(void):
+                try:
+                    void()
+                except Exception:  # noqa: BLE001
+                    logger.debug("void_stale failed for %s", key, exc_info=True)
+            dock = getattr(adapter, "_approval_dock", None)
+            pop = getattr(dock, "pop_card", None) if dock is not None else None
+            if callable(pop):
+                try:
+                    await pop(widget)
+                except Exception:  # noqa: BLE001
+                    logger.debug("dock.pop_card failed for %s", key, exc_info=True)
+    return changed
+
+
 def _should_show_clarification_prompt(
     *, event_data: dict[str, Any], fallback_mode: str | None
 ) -> bool:
@@ -4393,13 +4440,18 @@ async def execute_task_textual(
                                         goal_loop_start_monotonic=goal_loop_start_monotonic,
                                         turn_start_monotonic=start_time,
                                     )
+                                    # Root goal terminal: the loop graph is no
+                                    # longer paused, so any clarification /
+                                    # tool-approval card left unsubmitted by an
+                                    # earlier suspended goal (answered as a new
+                                    # goal, cancelled, or consumed server-side)
+                                    # is stale. Release it or
+                                    # ``_queue_drain_blocked()`` latches and
+                                    # locally queued goals never drain.
+                                    if await _release_stale_clarification_state(adapter):
+                                        clarification_pending = False
                                     follow_on = (
-                                        # Unified follow-on handoff; the second
-                                        # key is the one-release alias for
-                                        # runner packages predating the rename.
-                                        (data.get("follow_on") or data.get("follow_on_exec"))
-                                        if isinstance(data, dict)
-                                        else None
+                                        data.get("follow_on") if isinstance(data, dict) else None
                                     )
                                     # Park user-confirmed handoffs for the
                                     # follow-up bar; auto handoffs (plan

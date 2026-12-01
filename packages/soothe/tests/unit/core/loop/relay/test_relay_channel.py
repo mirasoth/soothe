@@ -210,3 +210,91 @@ class TestInboxSerializeHydrate:
         bad = {"inbox": [{"request": request_to_state(req), "resume_ticket": {"thread_id": None}}]}
         restored = hydrate_inbox(bad)
         assert len(restored) == 0
+
+
+def _parked_scratch(*, goal_id: str | None) -> dict:
+    return build_relay_state_update(
+        inbox=RelayInbox(),
+        scratch=LoopPhaseScratch(
+            plan_draft_path="/tmp/goal-a.md",
+            plan_draft_markdown="# Goal A plan",
+            plan_review_comments="old feedback",
+        ),
+        active_origin="plan_mode_review",
+        answers=None,
+        audit=[],
+        goal_id=goal_id,
+    )["relay_state"]
+
+
+class TestScratchGoalBoundary:
+    def test_hydrate_skips_scratch_from_another_goal(self) -> None:
+        fresh = LoopPhaseScratch()
+        hydrate_scratch_from_relay_state(
+            fresh, _parked_scratch(goal_id="goal-a"), current_goal_id="goal-b"
+        )
+        assert fresh.plan_draft_path is None
+        assert fresh.plan_draft_markdown is None
+        assert fresh.plan_review_comments is None
+
+    def test_hydrate_restores_scratch_for_the_same_goal(self) -> None:
+        fresh = LoopPhaseScratch()
+        hydrate_scratch_from_relay_state(
+            fresh, _parked_scratch(goal_id="goal-a"), current_goal_id="goal-a"
+        )
+        assert fresh.plan_draft_path == "/tmp/goal-a.md"
+        assert fresh.plan_draft_markdown == "# Goal A plan"
+
+    def test_hydrate_skips_untagged_checkpoint_scratch(self) -> None:
+        # A projection without a goal tag cannot belong to the new goal.
+        fresh = LoopPhaseScratch()
+        hydrate_scratch_from_relay_state(
+            fresh, _parked_scratch(goal_id=None), current_goal_id="goal-b"
+        )
+        assert fresh.plan_draft_markdown is None
+
+
+def test_relay_does_not_hydrate_previous_goal_scratch() -> None:
+    from soothe.sloop.relay.relay import LoopRelay
+
+    async def _emit(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    relay = LoopRelay(loop_id="loop-1", emit=_emit)
+    relay.hydrate_from_channels({"scratch": {}}, current_goal_id="goal-a")
+    parked = relay.project_to_channels(
+        scratch=LoopPhaseScratch(plan_draft_markdown="# Goal A plan")
+    )
+    assert parked["relay_state"]["scratch"]["goal_id"] == "goal-a"
+
+    fresh = LoopPhaseScratch()
+    relay.hydrate_from_channels(parked["relay_state"], scratch=fresh, current_goal_id="goal-b")
+    assert fresh.plan_draft_markdown is None
+
+
+def _threadless_plan_review_state(goal_id: str = "goal-a") -> dict:
+    from soothe.sloop.clarification.protocol import request_to_state
+    from soothe.sloop.relay.ticket import ResumeTicket, ticket_to_state
+
+    return {
+        "inbox": [
+            {
+                "request": request_to_state(_request("iii-plan")),
+                "resume_ticket": ticket_to_state(ResumeTicket()),
+                "goal_id": goal_id,
+            }
+        ]
+    }
+
+
+class TestThreadlessTicketHydration:
+    def test_complete_threadless_ticket_survives_hydration(self) -> None:
+        """A loop-level park has no CoreAgent fork but is still a valid head."""
+        restored = hydrate_inbox(_threadless_plan_review_state(), current_goal_id="goal-a")
+        assert len(restored) == 1
+        assert restored.head.origin_interrupt_id == "iii-plan"
+        assert restored.head_ticket.thread_id is None
+
+    def test_pending_review_is_dropped_for_another_goal(self) -> None:
+        restored = hydrate_inbox(_threadless_plan_review_state(), current_goal_id="goal-b")
+        assert len(restored) == 0

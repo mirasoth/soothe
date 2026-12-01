@@ -198,8 +198,18 @@ class LoopRelay:
         loop_id: str,
         emit: Callable[[str, Any], Awaitable[None]],
         inbox: RelayInbox | None = None,
+        goal_id: str | None = None,
     ) -> None:
-        """Initialize relay with loop id, emit callback, and optional inbox."""
+        """Initialize relay with loop id, emit callback, and optional inbox.
+
+        ``goal_id`` tags every projection this relay writes (inbox entries and
+        the scratch sub-dict) with the owning goal from the start. Without it
+        the first park of a goal run — before any goal-tagged hydration ran —
+        would project an untagged scratch that the resume-side goal filter
+        then drops as "another goal's" (construction is the only reliable
+        place to learn the id: hydration only runs when ``relay_state`` is
+        already a dict).
+        """
         self._loop_id = loop_id
         self._emit = emit
         self._inbox: RelayInbox = inbox if inbox is not None else RelayInbox()
@@ -207,6 +217,7 @@ class LoopRelay:
         self._audit: list[dict[str, Any]] = []
         self._locks: dict[str, asyncio.Lock] = {}
         self._parked_head_ticket_id: str | None = None
+        self._current_goal_id = goal_id
 
     @property
     def inbox(self) -> RelayInbox:
@@ -286,6 +297,7 @@ class LoopRelay:
             active_origin=self._active_origin,
             answers=None,
             audit=self._audit,
+            goal_id=self._current_goal_id,
         )
         await self._emit(
             RELAY_CAPTURED,
@@ -502,6 +514,7 @@ class LoopRelay:
             active_origin=self.active_origin,
             answers=answers,
             audit=self._audit,
+            goal_id=self._current_goal_id,
         )
 
     def consume_answer_batch(
@@ -589,6 +602,7 @@ class LoopRelay:
             active_origin=self.active_origin,
             answers=None,
             audit=self._audit,
+            goal_id=self._current_goal_id,
         )
 
     # ------------------------------------------------------------------
@@ -613,6 +627,7 @@ class LoopRelay:
             active_origin=self.active_origin,
             answers=None,
             audit=self._audit,
+            goal_id=self._current_goal_id,
         )
         if mark_parked_head:
             head = self._inbox.peek()
@@ -641,8 +656,11 @@ class LoopRelay:
         When ``current_goal_id`` is provided, stale entries belonging to a
         *different* (cancelled) goal are filtered out during inbox hydration,
         preventing the cancelled goal's clarification interrupts from leaking
-        into the new goal.
+        into the new goal. The same boundary applies to the scratch projection
+        so a new goal cannot inherit the previous goal's plan draft or handoff.
         """
+        if current_goal_id is not None:
+            self._current_goal_id = current_goal_id
         if not _inbox_matches_checkpoint(relay_state, self._inbox, current_goal_id):
             self._inbox = hydrate_inbox(relay_state, current_goal_id=current_goal_id)
         if isinstance(relay_state, Mapping):
@@ -652,7 +670,9 @@ class LoopRelay:
             self._audit = list(relay_state.get("audit") or [])
             self._active_origin = self._origin_from_relay_state(relay_state)
         if scratch is not None:
-            hydrate_scratch_from_relay_state(scratch, relay_state)
+            hydrate_scratch_from_relay_state(
+                scratch, relay_state, current_goal_id=self._current_goal_id
+            )
 
     def snapshot(self, relay_state: Mapping[str, Any] | None = None) -> RelaySnapshot:
         """Return a serializable view for diagnostics and stale-check."""

@@ -47,26 +47,12 @@ _TOOL_BATCH_TICK_S = 0.05
 
 
 def _extract_follow_on(data: Any) -> dict[str, Any] | None:
-    """Extract the unified follow-on handoff from a ``completed`` event payload.
-
-    Reads ``follow_on`` (the current wire contract). One-release alias: runner
-    packages older than the rename carry ``follow_on_exec`` (plan-mode approve
-    only) — normalized to the current shape with ``confirmation="auto"`` so
-    both producers flow through the same enqueue branch below.
-    """
+    """Extract the unified follow-on handoff from a ``completed`` event payload."""
     if not isinstance(data, dict):
         return None
     raw = data.get("follow_on")
     if isinstance(raw, dict) and raw:
         return dict(raw)
-    legacy = data.get("follow_on_exec")
-    if isinstance(legacy, dict) and legacy:
-        return {
-            **legacy,
-            "kind": "exec",
-            "interaction_mode": "agent",
-            "confirmation": "auto",
-        }
     return None
 
 

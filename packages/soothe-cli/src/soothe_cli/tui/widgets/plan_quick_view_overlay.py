@@ -15,7 +15,6 @@ from soothe_cli.display.card import (
     _card_body_gutter,
     _card_prefix_width,
 )
-from soothe_cli.display.preview_limits import PLAN_QUICK_VIEW_STEP_LINE_MAX_CHARS
 from soothe_cli.display.tool_display import display_width, truncate_to_width
 from soothe_cli.runtime.presentation.id_format import compact_id_suffix
 from soothe_cli.settings import get_glyphs
@@ -183,6 +182,8 @@ class PlanQuickViewOverlay(Vertical):
         # auto-hide-on-completion so a user can view a finished plan; cleared
         # when the user closes it or a new executing goal appears.
         self._user_pinned: bool = False
+        self._pinned_while_executing: bool = False
+        """Pin was created during an executing goal, not on a finished one."""
         self._refresh_subscribed: bool = False
         self._anim_clock: AnimationClock | None = None
         self._header: Static | None = None
@@ -218,12 +219,15 @@ class PlanQuickViewOverlay(Vertical):
             return
         # User-initiated open: pin so auto-hide-on-completion is suppressed
         # until the user closes it or a new executing goal appears.
+        tree = get_live_goal_tree(self.app)
+        self._pinned_while_executing = bool(tree is not None and tree._loop_executing())
         self._user_pinned = True
         self._preferred_visible = True
-        if get_live_goal_tree(self.app) is not None:
+        if tree is not None:
             self.expand()
         else:
             self._start_refresh_timer()
+            self._reclamp_dock()
 
     def expand(self) -> None:
         """Show the overlay and start live refresh."""
@@ -231,6 +235,7 @@ class PlanQuickViewOverlay(Vertical):
         self.add_class("-expanded")
         self._start_refresh_timer()
         self.refresh_content()
+        self._reclamp_dock()
 
     def collapse(self, *, forget_preference: bool = False) -> None:
         """Hide the overlay.
@@ -243,12 +248,21 @@ class PlanQuickViewOverlay(Vertical):
         if forget_preference:
             self._preferred_visible = False
             self._user_pinned = False
+            self._pinned_while_executing = False
         self.remove_class("-expanded")
         self.display = False
         if self._preferred_visible:
             self._start_refresh_timer()
         else:
             self._stop_refresh_timer()
+        self._reclamp_dock()
+
+    def _reclamp_dock(self) -> None:
+        """Re-clamp the approval dock after this panel changes chrome height."""
+        from soothe_cli.tui.widgets.approval_dock import ApprovalDockBar
+
+        with suppress(Exception):
+            self.app.query_one("#approval-dock", ApprovalDockBar).reclamp_to_viewport()
 
     def _start_refresh_timer(self) -> None:
         self._stop_refresh_timer()
@@ -277,9 +291,12 @@ class PlanQuickViewOverlay(Vertical):
                 self.collapse()
             return
         executing = tree._loop_executing()
-        if executing:
-            # New executing goal cancels any stale user pin from a prior plan.
+        if executing and not self._pinned_while_executing:
+            # A new executing goal cancels a pin left on a finished plan, but
+            # a pin the user created during this goal survives every tick.
             self._user_pinned = False
+        elif not executing:
+            self._pinned_while_executing = False
         if self._preferred_visible and executing and not self._user_pinned:
             if not self.is_expanded:
                 self.expand()
@@ -343,7 +360,9 @@ class PlanQuickViewOverlay(Vertical):
         """
         overlay_padding = 3
         width = self.size.width if self.size.width else 0
-        return max(PLAN_QUICK_VIEW_STEP_LINE_MAX_CHARS, width - overlay_padding - reserved)
+        # A width floor wider than the panel makes step rows wrap on narrow
+        # terminals; the budget must never exceed the usable columns.
+        return max(1, width - overlay_padding - reserved)
 
     def _plan_quick_view_line_width(self) -> int:
         """Available columns for one plan step row inside the overlay."""

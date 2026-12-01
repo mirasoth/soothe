@@ -420,13 +420,13 @@ class StructuredAskUserWidget(Vertical):
         A scrollable `height: auto` child resolves to its *minimum* content
         height while the approval dock measures its auto-height children —
         without a floor the plan is crushed to a few unreadable lines. The
-        min/max pair pins the preview to a fixed readable region: short plans
-        never collapse below it and long plans scroll once content exceeds it.
-        Both use absolute rows — vh/% do not resolve during the parent's
-        auto-height measurement. Keep 12 <= the dock's max-height (30) minus
-        the rest of the card (separator, path, title, options, footer). */
+        min/max pair pins the preview to a readable region: short plans
+        never collapse below the floor and long plans scroll once content
+        exceeds the cap. Both use absolute rows — vh/% do not resolve during
+        the parent's auto-height measurement. Keep the cap small enough that
+        body + card chrome fits the dock's clamped viewport. */
         min-height: 12;
-        max-height: 12;
+        max-height: 20;
         padding: 0 1;
         margin: 0 0 1 0;
         border: solid $primary 40%;
@@ -495,13 +495,16 @@ class StructuredAskUserWidget(Vertical):
         margin: 0;
     }
 
-    /* After submit, hide the plan body preview unless expanded via toggle. */
+    /* After submit, hide the plan body preview unless expanded via toggle.
+    The expanded view lives in the transcript (submitted cards relocate out
+    of the dock), so it can grow well past the docked preview cap. */
     StructuredAskUserWidget.is-submitted .saq-body-box {
         display: none;
     }
 
     StructuredAskUserWidget.is-submitted .saq-body-box.is-expanded {
         display: block;
+        max-height: 40;
     }
     """
 
@@ -551,6 +554,7 @@ class StructuredAskUserWidget(Vertical):
         self._rendered_opt_count = 0  # option rows created at compose time
         self._submit_review_open = False
         self._submitted = False
+        self._voided = False
         self._answers: list[str] = []
         self._degraded_inputs: list[Input] = []
         self._custom_input: Input | None = None
@@ -651,7 +655,9 @@ class StructuredAskUserWidget(Vertical):
     # ── Title content ───────────────────────────────────────────────
 
     def _title_content(self) -> Content:
-        if self._is_plan_review:
+        if self._voided:
+            title = "Superseded — goal already completed"
+        elif self._is_plan_review:
             title = "Review this plan"
         elif self._is_tool_approval:
             title = self._tool_approval_title()
@@ -843,12 +849,21 @@ class StructuredAskUserWidget(Vertical):
                         self._question_header(self._current_q),
                         options,
                     )
-                # Rows rendered for the initial question; tab switches update
-                # these in place (and hide extras when a question has fewer
-                # options — see _update_question_display).
-                self._rendered_opt_count = len(options) if _has_renderable_opts else 0
-                for j, opt in enumerate(options if _has_renderable_opts else []):
+                # Render enough rows for the question with the most options;
+                # switching questions hides the surplus rows in place.
+                option_sets = [self._question_options(i) for i in range(self._num_questions)]
+                self._rendered_opt_count = max(
+                    (len(opts) if isinstance(opts, list) else 0 for opts in option_sets),
+                    default=0,
+                )
+                for j in range(self._rendered_opt_count):
+                    opt = options[j] if _has_renderable_opts and j < len(options) else {}
                     label = opt.get("label", "") if isinstance(opt, dict) else ""
+                    # Surplus rows exist only so a later question with more
+                    # options can reuse them; hide them until that question is
+                    # shown (a blank Static still occupies a line, producing a
+                    # phantom numbered row for the current question).
+                    surplus = not (_has_renderable_opts and j < len(options))
                     # HITL: the Refine/Edit option renders its comment input
                     # inline to the right of the label (inside a Horizontal),
                     # not below all options.
@@ -884,20 +899,26 @@ class StructuredAskUserWidget(Vertical):
                         yield Static(
                             f"  {j + 1}. {label}",
                             id=f"saq-opt-{j}",
-                            classes="saq-option-row",
+                            classes="saq-option-row is-hidden"
+                            if surplus
+                            else "saq-option-row",
                             markup=False,
                         )
                     # Long description directly below the label (muted).
                     # Skip the row entirely when empty — a blank Static still
                     # occupies a line, producing gaps between options.
                     desc = opt.get("description", "") if isinstance(opt, dict) else ""
-                    if desc.strip():
-                        yield Static(
-                            f"     {desc}",
-                            id=f"saq-optdesc-{j}",
-                            classes="saq-option-desc",
-                            markup=False,
-                        )
+                    # Always mount the description row so a later question with
+                    # more options can make it visible again.
+                    desc_classes = "saq-option-desc"
+                    if not desc.strip():
+                        desc_classes += " is-hidden"
+                    yield Static(
+                        f"     {desc}",
+                        id=f"saq-optdesc-{j}",
+                        classes=desc_classes,
+                        markup=False,
+                    )
                 # "Other" custom row (implicit — auto-added, always last).
                 # Suppressed for HITL origins (allow_custom=False).
                 if self._allow_custom:
@@ -1019,7 +1040,12 @@ class StructuredAskUserWidget(Vertical):
 
     def on_mount(self) -> None:
         if self._submitted:
+            # History-restored submitted cards (binding reconstruction) skip
+            # compose-time body rendering; the plan Static would stay empty
+            # and the answered view's expand toggle would reveal a blank box.
             self._refresh_answered_summary()
+            if self._is_plan_review:
+                self._render_plan_body()
             return
         # Render plan body markdown for HITL plan review.
         if self._is_plan_review:
@@ -1359,6 +1385,16 @@ class StructuredAskUserWidget(Vertical):
             for child in list(box.children):
                 child.remove()
             gutter = _card_body_gutter()
+            if self._voided:
+                box.mount(
+                    Static(
+                        f"{gutter}[Superseded — the goal already completed; "
+                        "no answer was required]",
+                        classes="saq-answered-row",
+                        markup=False,
+                    )
+                )
+                return
             if self._is_hitl:
                 if self._is_tool_approval and self._num_questions > 1:
                     # Multi-tool gate: mirror the per-tool history rows.
@@ -1519,6 +1555,24 @@ class StructuredAskUserWidget(Vertical):
             )
         )
 
+    def void_stale(self) -> None:
+        """Silently resolve an unanswered card whose goal already terminated.
+
+        Unlike :meth:`_abandon` this posts no ``Submitted`` message: the loop
+        graph has ended, so forwarding an empty answer would start a spurious
+        resume turn on the daemon. The card only collapses into its submitted
+        rendering so it stops counting as a live QA widget.
+        """
+        if self._submitted:
+            return
+        self._submitted = True
+        self._voided = True
+        self._answers = []
+        self.remove_class("is-reviewing")
+        self.add_class("is-submitted")
+        self._refresh_title()
+        self._refresh_answered_summary()
+
     # ── Keybinding actions ─────────────────────────────────────────
 
     def action_prev_question(self) -> None:
@@ -1594,17 +1648,16 @@ class StructuredAskUserWidget(Vertical):
             except Exception:  # noqa: BLE001
                 self._schedule_focus(self._comment_input)
             return
-        # HITL: immediate submit on action selection (Approve/Reject) — but
-        # only for the single-question gate. With multiple pending tool calls
-        # each question is one tool's decision; finalizing here would send
-        # empty answers for the unanswered tools, which the host maps to the
-        # fail-safe reject. Route through the auto-advance + review flow so
-        # every tool gets an explicit decision before submit.
+        self._advance_after_selection()
+
+    def _advance_after_selection(self) -> None:
+        """Finalize a single-question gate, or advance to the next unanswered one."""
+        # With multiple pending tool calls each question is one tool's
+        # decision; finalizing here would send empty answers for the
+        # unanswered tools, which the host maps to the fail-safe reject.
         if self._is_hitl and self._num_questions == 1:
             self._finalize()
             return
-        # Auto-advance to next unanswered question; when every question is
-        # answered, open the submit review so Enter finalizes.
         if not self._all_answered:
             for i in range(1, self._num_questions + 1):
                 next_q = (self._current_q + i) % self._num_questions
@@ -1730,9 +1783,15 @@ class StructuredAskUserWidget(Vertical):
             text = str(event.input.value or "").strip()
             if not text:
                 return
-            # Select Refine/Edit so _answers_collected appends the comment.
-            self._selected[self._current_q] = self._comment_option_index
-            self._finalize()
+            if self._comment_option_index is None:
+                return
+            # The comment belongs to the first question's Refine/Edit option;
+            # never let Enter finalize a multi-question gate early.
+            self._selected[0] = self._comment_option_index
+            self._update_option_highlight()
+            self._update_tab_highlight()
+            self._update_submit_state()
+            self._advance_after_selection()
             return
         if self._degraded:
             # In degraded mode, Enter on an input finalizes if all filled

@@ -90,3 +90,31 @@ def test_wired_subagent_plan_has_no_synthetic_reasoning_prefix() -> None:
     assert plan.require_goal_completion is False
     assert "Direct answer" in plan.decision.steps[0].expected_output
     assert plan.decision.steps[0].requires_tool_use is False
+
+
+@pytest.mark.asyncio
+async def test_init_or_resume_resets_plan_review_flags_from_prior_goal() -> None:
+    """Checkpoint flags from an approved plan must not route the next goal."""
+    ctx = SimpleNamespace(
+        loop_state=SimpleNamespace(
+            routing_classification=build_routing_classification(None, None),
+            goal="draft another plan",
+            goal_user_submission="draft another plan",
+        ),
+        preferred_subagent=None,
+        interaction_mode="plan",
+        emit=_noop_emit,
+    )
+
+    result = await node_init_or_resume(
+        ctx,
+        {
+            "plan_approved_follow_on": True,
+            "plan_refinement_requested": True,
+            "plan_rejected_terminal": True,
+        },
+    )  # type: ignore[arg-type]
+
+    assert result["plan_approved_follow_on"] is None
+    assert result["plan_refinement_requested"] is None
+    assert result["plan_rejected_terminal"] is None

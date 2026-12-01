@@ -242,6 +242,15 @@ class _ExecutionMixin:
         adapter = self._ui_adapter
         if adapter is None:
             return
+        # One answer in flight at a time: a second decision during the resume
+        # turn would start a second agent worker and overwrite the answer list.
+        if getattr(self, "_agent_running", False):
+            self.notify(
+                "Wait for the current answer to finish before deciding the next approval.",
+                severity="warning",
+                timeout=3,
+            )
+            return
 
         # Render answers on the corresponding step card so the user sees
         # confirmation in-place. ``set_clarification_details`` handles styling
@@ -322,6 +331,17 @@ class _ExecutionMixin:
 
         non_empty = [a for a in answers if a.strip()]
         if not non_empty:
+            # An abandoned card sends no answer. Leaving the pending flag set
+            # would tag the next ordinary goal as a resume for the still-parked
+            # approval; keep it only while the dock has another card awaiting
+            # a decision.
+            if not (dock is not None and bool(getattr(dock, "has_pending", False))):
+                adapter._clarification_pending = False
+                adapter._clarification_answers_pending = None
+            # No resume turn is sent for an abandoned card, so the next
+            # waiting card can become head immediately.
+            if dock is not None:
+                await dock.promote_next()
             return
 
         # Show immediate feedback on the thinking row while the answer is
@@ -1425,6 +1445,14 @@ class _ExecutionMixin:
             await self._mount_message(msg)
             await msg.write_initial_content()
             adapter._goal_completion_mounted_this_turn = True
+            # The ledger proves the goal reached its terminal boundary even
+            # though the stream died before STRANGE_LOOP_COMPLETED arrived —
+            # release orphaned clarification state or the queue drain gate
+            # stays latched (loop 4e55 incident).
+            from soothe_cli.tui.textual_adapter import _release_stale_clarification_state
+
+            if await _release_stale_clarification_state(adapter):
+                self._refresh_queued_goal_tips()
             logger.info(
                 "Recovered goal_completion from ledger for loop %s (%d chars)",
                 loop_id[:8],

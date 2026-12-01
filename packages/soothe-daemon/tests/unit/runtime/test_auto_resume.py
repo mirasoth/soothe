@@ -388,16 +388,21 @@ def _make_daemon_with_checkpointer(checkpointer: object | None) -> SimpleNamespa
 @pytest.mark.asyncio
 async def test_peek_clarification_pending_returns_true_for_pending() -> None:
     """relay_state with inbox and no answer → True."""
-    ckpt = _FakeCheckpointTuple({"relay_state": {"inbox": [{"request": {}}], "answer": None}})
+    ckpt = _FakeCheckpointTuple({"relay_state": {"inbox": [{"request": {}}], "answers": []}})
     daemon = _make_daemon_with_checkpointer(_FakeCheckpointer(ckpt))
     assert await peek_clarification_pending(daemon, "loop-1") is True
 
 
 @pytest.mark.asyncio
 async def test_peek_clarification_pending_returns_false_when_answered() -> None:
-    """relay_state with inbox AND the answer → False (resolved)."""
+    """relay_state with inbox AND recorded answers → False (resolved)."""
     ckpt = _FakeCheckpointTuple(
-        {"relay_state": {"inbox": [{"request": {}}], "answer": {"answers": ["Approve"]}}}
+        {
+            "relay_state": {
+                "inbox": [{"request": {}}],
+                "answers": [{"answer": {"answers": ["Approve"]}}],
+            }
+        }
     )
     daemon = _make_daemon_with_checkpointer(_FakeCheckpointer(ckpt))
     assert await peek_clarification_pending(daemon, "loop-1") is False
@@ -449,3 +454,25 @@ def test_auto_resume_on_start_defaults_true() -> None:
     from soothe.config.models import LoopCheckpointConfig
 
     assert LoopCheckpointConfig().auto_resume_on_start is True
+
+
+@pytest.mark.asyncio
+async def test_peek_clarification_pending_reads_the_production_answers_slot() -> None:
+    """The relay channel stores answers under `answers`, not singular `answer`."""
+    ckpt = _FakeCheckpointTuple(
+        {
+            "relay_state": {
+                "inbox": [{"request": {}}],
+                "answers": [{"answer": {"answers": ["Approve"]}}],
+            }
+        }
+    )
+    daemon = _make_daemon_with_checkpointer(_FakeCheckpointer(ckpt))
+    assert await peek_clarification_pending(daemon, "loop-1") is False
+
+
+@pytest.mark.asyncio
+async def test_peek_clarification_pending_true_with_empty_answers_slot() -> None:
+    ckpt = _FakeCheckpointTuple({"relay_state": {"inbox": [{"request": {}}], "answers": []}})
+    daemon = _make_daemon_with_checkpointer(_FakeCheckpointer(ckpt))
+    assert await peek_clarification_pending(daemon, "loop-1") is True

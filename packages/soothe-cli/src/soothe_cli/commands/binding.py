@@ -149,8 +149,7 @@ def message_to_widget(data: MessageData) -> Widget:
 
             action = data.plan_review_action or ""
             comments = data.plan_review_comments or ""
-            answers = [action, comments] if comments else [action, ""]
-            # Reconstruct a minimal HITL QuestionSpec for the answered view.
+            pending = not action.strip()
             origin = data.plan_origin_node or "plan_mode_review"
             is_tool_approval = origin == "tool_approval"
             refine_label = "Edit" if is_tool_approval else "Refine"
@@ -165,20 +164,29 @@ def message_to_widget(data: MessageData) -> Widget:
                     {"label": refine_label, "description": "Request changes."},
                 ],
             }
+            comment_option_index = next(
+                (
+                    i
+                    for i, opt in enumerate(question_spec["options"])
+                    if str(opt.get("label", "")).lower() in ("refine", "edit")
+                ),
+                None,
+            )
             w = StructuredAskUserWidget(
-                step_id="",
+                step_id=data.id if pending else "",
                 questions=[question_spec],
                 widget_id=data.id,
                 origin_node=origin,
                 body_markdown=data.plan_markdown,
                 body_path=data.plan_path,
                 allow_custom=False,
-                comment_option_index=1,
+                comment_option_index=comment_option_index,
                 id=data.id,
             )
-            w._submitted = True  # noqa: SLF001
-            w._answers = answers  # noqa: SLF001
-            w.add_class("is-submitted")
+            if not pending:
+                w._submitted = True  # noqa: SLF001
+                w._answers = [action, comments] if comments else [action, ""]  # noqa: SLF001
+                w.add_class("is-submitted")
             return w
 
         case _:
@@ -294,7 +302,13 @@ def message_from_widget(widget: Widget) -> MessageData:
                 plan_path=widget._body_path or None,  # noqa: SLF001
                 plan_origin_node=widget._origin_node or None,  # noqa: SLF001
             )
-        # Awaiting state for HITL origins.
+        # Awaiting state for HITL origins. An empty action marks the card as
+        # unanswered; the plan payload rides along so a restored card stays
+        # interactive instead of degrading to plain text. Exception: a
+        # multi-tool gate has one question per tool, which the single-question
+        # restore shape cannot represent — answering a reconstructed card
+        # would submit one answer for N tools (the host maps unanswered tools
+        # to the fail-safe reject), so it stays non-interactive.
         if is_hitl and not widget._submitted:  # noqa: SLF001
             if is_plan_review:
                 content = "Plan review: awaiting Approve / Reject / Refine"
@@ -302,9 +316,18 @@ def message_from_widget(widget: Widget) -> MessageData:
                 content = (
                     f"Tool approval ({len(hitl_questions)} tools): awaiting a decision per tool"
                 )
+                return MessageData(type=MessageType.APP, content=content, id=widget_id)
             else:
                 content = "Tool approval: awaiting Approve / Edit / Reject"
-            return MessageData(type=MessageType.APP, content=content, id=widget_id)
+            return MessageData(
+                type=MessageType.PLAN_REVIEW,
+                content=content,
+                id=widget_id,
+                plan_review_action="",
+                plan_markdown=widget._body_markdown or None,  # noqa: SLF001
+                plan_path=widget._body_path or None,  # noqa: SLF001
+                plan_origin_node=origin or None,
+            )
         answers = widget._answers_collected() if widget._submitted else []  # noqa: SLF001
         if widget._submitted and answers:  # noqa: SLF001
             summary = " | ".join(a for a in answers if a)

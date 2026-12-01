@@ -11,6 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - TUI thinking-row slimes animate only while a goal is executing: idle-row spinners (the daemon-connect wait before any goal is submitted) advance the spinner but render no slimes at all, and a row whose duet never ran hands nothing to the tip row, so a freshly started TUI no longer shows a sleeping pair it never played (`LoadingWidget` gains an `animate_slime` gate driven by the app's agent-running state).
 
+### Fixed
+
+- Approving or rejecting a plan no longer leaves review flags or plan drafts in the checkpoint for the next goal.
+- Dismissing a plan-review card no longer sends the next message as an answer to the abandoned review.
+- Queued approval cards now wait for the previous answer's resume turn before becoming interactive.
+- Restored plan-review cards keep their plan body and decision controls instead of degrading to plain text.
+- Plan approval actions no longer appear in place of the plan body in completion reports.
+- Legacy checkpoint formats for pending approvals are no longer accepted; finish in-flight approvals before upgrading.
+- Escape now reaches focused approval cards and handoff bars instead of being swallowed by the app-level binding.
+- Parked plan reviews now survive a worker restart and are dropped when a new goal replaces them.
+- Approval docks shrink instead of pushing the chat input off the screen on short terminals, and label plan reviews correctly.
+- Comment input Enter no longer submits a multi-tool approval before every tool has a decision.
+- Locally queued goals no longer stay parked in the queue bar after a goal completes: a clarification/tool-approval card left unsubmitted by an earlier suspended goal (answered as a new goal, cancelled, or consumed server-side) kept the queue-drain gate latched forever, so queued goals never drained even though the loop was idle. When the loop reaches its terminal boundary the TUI now releases the orphaned card (collapsed as "Superseded — goal already completed", without routing an empty answer) and clears the pending-answer flag; the same release runs when a goal completion is recovered from the ledger after a stream abort.
+
 ## [v1.4.0] - 2026-12-01
 
 ### Added

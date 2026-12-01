@@ -315,3 +315,16 @@ def test_hydrate_scratch_does_not_overwrite_existing_comments() -> None:
     }
     plan_mode_review.hydrate_scratch_from_pending(ctx, state)
     assert ctx.scratch.plan_review_comments == "already here"
+
+
+def test_build_plan_mode_review_pending_tags_inbox_with_goal() -> None:
+    """A parked plan review belongs to its goal so a new goal can drop it."""
+    ctx = _build_ctx()
+    ctx.goal_record = types.SimpleNamespace(goal_id="goal-1")
+
+    out = plan_mode_review.build_plan_mode_review_pending(ctx)
+
+    entry = ctx.relay.inbox.peek()
+    assert entry is not None
+    assert entry.goal_id == "goal-1"
+    assert out["relay_state"]["inbox"][0]["goal_id"] == "goal-1"

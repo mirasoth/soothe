@@ -74,3 +74,65 @@ def test_esc_collapses_plan_quick_view_overlay() -> None:
     app.action_dismiss_ui()
 
     app._plan_quick_view_overlay.collapse.assert_called_once_with(forget_preference=True)
+
+
+class _FocusedEscapeApp(_MessagesMixin):
+    """Harness with a focused widget whose ancestors own an Escape binding."""
+
+    def __init__(self, ancestor: object) -> None:
+        self.screen = MagicMock()
+        self.screen.is_modal = False
+        self._chat_input = MagicMock()
+        self._chat_input.dismiss_completion.return_value = False
+        self._chat_input.exit_mode.return_value = False
+        overlay = MagicMock()
+        overlay.is_expanded = True
+        self._plan_quick_view_overlay = overlay
+        self.run_worker = MagicMock()
+        self.focused = MagicMock()
+        self.focused.ancestors = [ancestor]
+
+
+def test_esc_forwards_to_focused_approval_card() -> None:
+    """App-priority Escape must reach the focused unanswered card."""
+    from soothe_cli.tui.widgets.messages.structured_ask_user import (
+        StructuredAskUserWidget,
+    )
+
+    card = MagicMock(spec=StructuredAskUserWidget)
+    card._submitted = False
+    app = _FocusedEscapeApp(card)
+    app.action_dismiss_ui()
+
+    card.action_abandon.assert_called_once()
+    app._plan_quick_view_overlay.collapse.assert_not_called()
+
+
+def test_esc_forwards_to_focused_handoff_bar() -> None:
+    """Escape dismisses the focused follow-on handoff bar, not the plan panel."""
+    from soothe_cli.tui.widgets.messages.mode_followup_bar import ModeFollowUpBar
+
+    bar = MagicMock(spec=ModeFollowUpBar)
+    # Keep the mock synchronous; the real action is async and would leak a
+    # coroutine when the harness's run_worker is a MagicMock.
+    bar.action_dismiss = MagicMock(return_value=None)
+    app = _FocusedEscapeApp(bar)
+    app.action_dismiss_ui()
+
+    app.run_worker.assert_called_once()
+    app._plan_quick_view_overlay.collapse.assert_not_called()
+
+
+def test_esc_skips_submitted_card_and_collapses_panel() -> None:
+    """Answered cards no longer claim Escape."""
+    from soothe_cli.tui.widgets.messages.structured_ask_user import (
+        StructuredAskUserWidget,
+    )
+
+    card = MagicMock(spec=StructuredAskUserWidget)
+    card._submitted = True
+    app = _FocusedEscapeApp(card)
+    app.action_dismiss_ui()
+
+    card.action_abandon.assert_not_called()
+    app._plan_quick_view_overlay.collapse.assert_called_once_with(forget_preference=True)

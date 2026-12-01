@@ -1058,3 +1058,78 @@ def test_finalize_pending_steps_reports_stats_on_step_card_and_footer() -> None:
     assert "5 tools" in label
     assert "Stream cancelled" in tree._footer_plain
     assert "1/3 steps" in tree._footer_plain
+
+
+def _pin_app(tree: object) -> MagicMock:
+    adapter = MagicMock()
+    adapter._goal_tree_message = tree
+    adapter._current_step_messages = {}
+    app = MagicMock()
+    app._ui_adapter = adapter
+    app._lc_loop_id = None
+    return app
+
+
+def test_overlay_pin_created_during_execution_survives_ticks() -> None:
+    """Ctrl+t during a running goal stays pinned until a new goal appears."""
+    app = _pin_app(_executing_tree(id="gt-pin-live"))
+    overlay = PlanQuickViewOverlay(default_visible=True)
+    overlay._content = MagicMock()
+    overlay._header = MagicMock()
+    overlay._user_pinned = True
+    overlay._pinned_while_executing = True
+    overlay._preferred_visible = True
+    overlay.add_class("-expanded")
+    overlay.display = True
+
+    with patch.object(PlanQuickViewOverlay, "app", new_callable=PropertyMock) as mock_app:
+        mock_app.return_value = app
+        overlay.refresh_content()
+        overlay.refresh_content()
+
+    assert overlay._user_pinned is True
+    assert overlay.is_expanded
+
+
+def test_overlay_pin_is_released_when_a_new_goal_starts() -> None:
+    overlay = PlanQuickViewOverlay(default_visible=True)
+    overlay._content = MagicMock()
+    overlay._header = MagicMock()
+    overlay._user_pinned = True
+    overlay._pinned_while_executing = True
+    overlay._preferred_visible = True
+
+    with patch.object(PlanQuickViewOverlay, "app", new_callable=PropertyMock) as mock_app:
+        mock_app.return_value = _pin_app(_finished_tree(id="gt-pin-finished"))
+        overlay.refresh_content()
+        assert overlay._pinned_while_executing is False
+
+        mock_app.return_value = _pin_app(_executing_tree(id="gt-pin-next"))
+        overlay.refresh_content()
+
+    assert overlay._user_pinned is False
+
+
+def test_panel_content_width_uses_available_columns() -> None:
+    """A narrow panel must not budget more columns than it actually has."""
+    from textual.geometry import Size
+
+    overlay = PlanQuickViewOverlay()
+    with patch.object(PlanQuickViewOverlay, "size", new_callable=PropertyMock) as mock_size:
+        mock_size.return_value = Size(50, 20)
+        assert overlay._panel_content_width() == 47
+        assert overlay._plan_quick_view_line_width() <= 47
+
+
+def test_reclamp_dock_queries_approval_dock() -> None:
+    """Panel visibility changes re-clamp the shared bottom chrome."""
+    overlay = PlanQuickViewOverlay()
+    dock = MagicMock()
+    app = MagicMock()
+    app.query_one.return_value = dock
+
+    with patch.object(PlanQuickViewOverlay, "app", new_callable=PropertyMock) as mock_app:
+        mock_app.return_value = app
+        overlay._reclamp_dock()
+
+    dock.reclamp_to_viewport.assert_called_once()

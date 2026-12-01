@@ -36,18 +36,11 @@ _PLAN_MODE_REVIEW_QUESTIONS: tuple[dict, ...] = (
         "question": "Action for this plan: Approve, Reject, or Refine?",
         "header": "Plan review",
         "options": [
-            {
-                "label": "Approve",
-                "description": "Accept the plan and proceed to implementation.",
-            },
-            {
-                "label": "Reject",
-                "description": "Reject the plan and terminate this goal.",
-            },
-            {
-                "label": "Refine",
-                "description": "Request changes with refinement instructions.",
-            },
+            # Label-only options: the plan body preview above the options
+            # carries the context, so per-option prose descriptions are noise.
+            {"label": "Approve"},
+            {"label": "Reject"},
+            {"label": "Refine"},
         ],
     },
 )
@@ -172,7 +165,12 @@ def build_plan_mode_review_pending(ctx: LoopRuntimeContext) -> dict[str, Any]:
     if relay is None:
         logger.warning("[PlanModeReview] no relay on context; cannot project plan review")
         return {}
-    relay.inbox.enqueue(req, resume_ticket=ResumeTicket(), step_id=None)
+    relay.inbox.enqueue(
+        req,
+        resume_ticket=ResumeTicket(),
+        step_id=None,
+        goal_id=getattr(getattr(ctx, "goal_record", None), "goal_id", None),
+    )
     # project_to_channels serializes the inbox head + the current scratch
     # (plan_draft_path/markdown/comments) into relay_state.
     return relay.project_to_channels(scratch=ctx.scratch, mark_parked_head=True)
@@ -267,9 +265,9 @@ def _record_plan_action_ledger(
         content=action_text,
         thread_id=getattr(state, "thread_id", None),
         iteration=getattr(state, "iteration", 0),
-        phase="goal_completion",
+        phase="plan_review_action",
     )
-    _record_ledger_message(ctx.ce, ai_msg, "goal_completion")
+    _record_ledger_message(ctx.ce, ai_msg, "plan_review_action")
     logger.info(
         "[PlanModeReview] Recorded plan action in ledger: %s",
         action_text[:120],
@@ -375,7 +373,11 @@ def handle_plan_mode_review_answer(
         _record_plan_action_ledger(ctx, "Plan approved by operator.")
         logger.info("[PlanModeReview] Plan approved; follow-on exec goal enqueues on finalize")
         return {
-            "relay_state": {**_relay_state_answers_cleared(relay_state), "inbox": []},
+            "relay_state": {
+                **_relay_state_answers_cleared(relay_state),
+                "inbox": [],
+                "scratch": {},
+            },
             "intent_route": None,
             "plan_approved_follow_on": True,
         }
@@ -390,7 +392,11 @@ def handle_plan_mode_review_answer(
         ctx.scratch.plan_rejected = True
         logger.info("[PlanModeReview] Plan rejected; terminating current goal without report")
         return {
-            "relay_state": {**_relay_state_answers_cleared(relay_state), "inbox": []},
+            "relay_state": {
+                **_relay_state_answers_cleared(relay_state),
+                "inbox": [],
+                "scratch": {},
+            },
             "intent_route": None,
             "plan_rejected_terminal": True,
         }

@@ -994,3 +994,27 @@ async def test_options_render_in_stream_layout() -> None:
         assert opt0.region.height == 1
         opt_custom = w.query_one("#saq-opt-custom")
         assert opt_custom.region.height == 1
+
+
+@pytest.mark.asyncio
+async def test_later_question_with_more_options_renders_extra_rows() -> None:
+    """Option rows are sized by the largest question, not just the first."""
+    first = _question_dict(header="Auth", question="Q1?")
+    first["options"] = first["options"][:2]
+    second = _question_dict(header="Token", question="Q2?")
+    widget = StructuredAskUserWidget(
+        step_id="varying-options",
+        questions=[first, second],
+        allow_custom=False,
+        id="clarify-varying",
+    )
+    app = _WidgetApp(widget)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        w = app.query_one(StructuredAskUserWidget)
+        w.action_next_question()
+        await pilot.pause()
+
+        row = w.query_one("#saq-opt-2")
+        assert "Session" in str(row.render())
+        assert not row.has_class("is-hidden")

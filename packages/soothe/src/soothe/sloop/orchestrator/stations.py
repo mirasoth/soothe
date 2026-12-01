@@ -45,6 +45,7 @@ PLANNING_LEDGER_PHASES: frozenset[str] = frozenset(
         "assess",
         "analyze_gaps",
         "continuation",
+        "plan_review_action",
     }
 )
 
