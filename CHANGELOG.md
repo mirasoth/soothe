@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- TUI error displays condense embedded tracebacks into a short crash summary — the friendly reason line, the final exception, and its deepest `at file:line` frame — instead of flooding the view with the full stack. This applies to step-failure card bodies, footer reason suffixes, retry status lines, goal-tree quick-view step tails, and one-line tool-row error summaries (a `run_python` traceback now shows `ZeroDivisionError: …` instead of the `Traceback (most recent call last):` header). The full traceback remains in the step event payload for logs.
+
 ## [v1.4.1] - 2026-12-01
 
 ### Changed

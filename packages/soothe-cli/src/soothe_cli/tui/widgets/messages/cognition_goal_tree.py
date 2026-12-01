@@ -17,6 +17,7 @@ from soothe_cli.display.card import (
     _card_body_gutter,
     _card_dot_prefix_content,
 )
+from soothe_cli.display.error_text import condense_error_text
 from soothe_cli.display.preview_limits import PLAN_QUICK_VIEW_STEP_LINE_MAX_CHARS
 from soothe_cli.display.text_preview import preview_line
 from soothe_cli.runtime.presentation.duration_format import (
@@ -71,9 +72,10 @@ def _plan_quick_view_step_summary(
     """Return a Ctrl+T-safe step summary tail.
 
     Hides redundant `Done [N tools]` text and error-shaped summaries on
-    successful steps (the row stats already carry both).
+    successful steps (the row stats already carry both). Embedded
+    tracebacks are condensed to the final exception line.
     """
-    tail = (summary or "").strip()
+    tail = condense_error_text((summary or "").strip())
     if not tail or tail in ("Done", "Failed"):
         return ""
     if success and tool_call_count > 0 and _DONE_WITH_TOOLS_RE.match(tail):

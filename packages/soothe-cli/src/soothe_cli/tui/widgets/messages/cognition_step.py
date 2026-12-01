@@ -24,6 +24,7 @@ from soothe_cli.display.card import (
     _card_body_gutter,
     _card_prefix_width,
 )
+from soothe_cli.display.error_text import condense_error_text
 from soothe_cli.display.markdown_theme import build_markdown
 from soothe_cli.display.preview_limits import (
     STEP_CARD_FILE_EDIT_PREVIEW_COUNT,
@@ -337,7 +338,7 @@ class CognitionStepMessage(Vertical):
         self._prior_tool_calls = max(self._prior_tool_calls, int(prior_tool_calls))
         self._prior_duration_ms = max(self._prior_duration_ms, int(prior_duration_ms))
         if error_preview.strip():
-            self._last_retry_error = error_preview.strip()
+            self._last_retry_error = condense_error_text(error_preview)
         self._refresh_header_title()
         self._show_retry_status_line(next_backoff_ms)
 
@@ -1034,7 +1035,13 @@ class CognitionStepMessage(Vertical):
             return self._step_branched_execute_body(text, muted=True)
 
     def _step_branched_error_detail(self, err_text: str) -> Content:
-        """Multiline error body: first line `⎿ ✗ …`; continuations `⎿ ○ …`."""
+        """Multiline error body: first line `⎿ ✗ …`; continuations `⎿ ○ …`.
+
+        Renders verbatim: callers pass the already-condensed summary (see
+        `set_complete`), possibly followed by the step's execute prose —
+        which must never be re-condensed even if it quotes traceback-shaped
+        text, because it is the assistant's authored output, not a payload.
+        """
         g = get_glyphs()
         gutter = self._step_goal_tree_gutter()
         try:
@@ -1520,8 +1527,11 @@ class CognitionStepMessage(Vertical):
 
         Optional retry-recovery kwargs carry the prior-attempt stats so the
         header/footer can show `recovered · prior N tools` after a same-thread
-        recovery.
+        recovery. Traceback-laden summaries are condensed once here so every
+        downstream consumer (stored summary, footer reason suffix, error
+        detail body) sees the short crash form.
         """
+        summary = condense_error_text(summary)
         self._stop_animation()
         self._status = "success" if success else "error"
         if retry_attempt is not None and int(retry_attempt) > 0:

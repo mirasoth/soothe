@@ -14,6 +14,7 @@ from soothe_client.utils import get_tool_display_name
 from soothe_client.utils.formatting import convert_and_abbreviate_path
 from soothe_client.wire.protocol import preview_first
 
+from soothe_cli.display.error_text import condense_error_text
 from soothe_cli.runtime.presentation.duration_format import format_duration_ms
 
 _ARG_PREVIEW_MAX_CHARS = 80
@@ -194,8 +195,13 @@ def format_step_tool_activity_command(
 def abbreviate_tool_error_message(
     error: str, *, max_chars: int = _ERROR_STATUS_TAIL_MAX_CHARS
 ) -> str:
-    """One-line error summary for a failed tool row (no gutter or phase icon)."""
-    text = str(error or "").strip()
+    """One-line error summary for a failed tool row (no gutter or phase icon).
+
+    Traceback-shaped outputs (e.g. from `run_python`) are condensed to the
+    final exception line first, so the row shows the actual error instead of
+    the `Traceback (most recent call last):` header.
+    """
+    text = condense_error_text(str(error or "").strip())
     if not text:
         return ""
 
