@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Approval docks shrink instead of pushing the chat input off the screen on short terminals, and label plan reviews correctly.
 - Comment input Enter no longer submits a multi-tool approval before every tool has a decision.
 - Locally queued goals no longer stay parked in the queue bar after a goal completes: a clarification/tool-approval card left unsubmitted by an earlier suspended goal (answered as a new goal, cancelled, or consumed server-side) kept the queue-drain gate latched forever, so queued goals never drained even though the loop was idle. When the loop reaches its terminal boundary the TUI now releases the orphaned card (collapsed as "Superseded — goal already completed", without routing an empty answer) and clears the pending-answer flag; the same release runs when a goal completion is recovered from the ledger after a stream abort.
+- Approving the plan review on the first cycle no longer loses the plan draft: the relay learns its goal id at construction (hydration alone cannot provide it before the first park writes `relay_state`), so the parked scratch is goal-tagged and survives the answer turn's goal filter — the follow-on exec goal keeps the approved plan path and the plan body stays in the completion report.
+- Option rows borrowed from a later question are hidden until that question is shown, so a first question with fewer options no longer renders phantom blank numbered rows.
+- Restored pending multi-tool approvals stay non-interactive (plain text) instead of degrading to a single-question card that would answer only the first tool and fail-safe-reject the rest.
+- The approval dock's viewport clamp only shrinks the dock: on tall terminals the cap no longer rises above the static 38-row limit.
 
 ## [v1.4.0] - 2026-12-01
 
