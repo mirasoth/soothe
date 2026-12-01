@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 from textual.color import Color
 from textual.containers import Horizontal, Vertical
 from textual.content import Content
-from textual.events import Click
+from textual.events import Click, Resize
 from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import Static
@@ -335,6 +335,19 @@ class AssistantMessage(Vertical):
             self._render_to_body()
         if self._streaming_active:
             self._start_dot_animation()
+
+    def on_resize(self, event: Resize) -> None:  # noqa: ARG002
+        """Re-sync the tree rail when the terminal size changes.
+
+        The rail length follows the body height, which shifts as content
+        re-wraps on resize. Without this, switching between screen sizes
+        leaves the rail at its stale height — too long (trailing blank) or
+        too short (uncovered report body).
+        """
+        if not getattr(self, "is_mounted", False):
+            return
+        if REPORT_VARIANT in self.classes:
+            self.call_after_refresh(self._refresh_assistant_dot)
 
     def _get_theme_parts(self) -> tuple[Any, Any, str]:
         """Resolve and cache markdown theme parts for repeated renders."""

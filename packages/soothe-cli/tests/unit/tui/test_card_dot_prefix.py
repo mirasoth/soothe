@@ -462,6 +462,25 @@ def test_report_rail_content_extends_from_dot_to_bottom() -> None:
     assert single.plain == "● "
 
 
+def test_assistant_report_has_resize_handler_for_rail_resync() -> None:
+    """The report variant must re-sync the tree rail on terminal resize.
+
+    Without ``on_resize``, switching screen sizes leaves the rail at its
+    stale body height — too long (trailing blank) when widening, too short
+    (uncovered body) when narrowing.
+    """
+    import inspect
+
+    from soothe_cli.tui.widgets.messages.assistant import REPORT_VARIANT
+
+    assert hasattr(AssistantMessage, "on_resize")
+    sig = inspect.signature(AssistantMessage.on_resize)
+    assert "event" in sig.parameters
+    source = inspect.getsource(AssistantMessage.on_resize)
+    assert REPORT_VARIANT in source
+    assert "_refresh_assistant_dot" in source
+
+
 def test_step_status_footer_uses_same_muted_base_as_tool_activity() -> None:
     """Footer status line shares $text-muted with tool/subagent activity panels."""
     step_css = CognitionStepMessage.DEFAULT_CSS
