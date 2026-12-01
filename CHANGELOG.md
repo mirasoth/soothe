@@ -7,9 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-01
+
 ### Changed
 
 - TUI error displays condense embedded tracebacks into a short crash summary — the friendly reason line, the final exception, and its deepest `at file:line` frame — instead of flooding the view with the full stack. This applies to step-failure card bodies, footer reason suffixes, retry status lines, goal-tree quick-view step tails, and one-line tool-row error summaries (a `run_python` traceback now shows `ZeroDivisionError: …` instead of the `Traceback (most recent call last):` header). The full traceback remains in the step event payload for logs.
+- The nano floor rises to `soothe-nano>=2.1.6`, which ships the RFC-CORE-012 os_sandbox tiered network egress policy (`network` key: `loopback` / `local_network` / `public` switches, `loopback_ports` narrowing, `unix_sockets` allowlist, boolean shortcuts; omitted key = public-only default on the Seatbelt tier). The host config examples (`config/develop/nano.yml`, `config/production/nano.yml`, the daemon setup template) and the daemon network-tier docs are updated to the new surface, with the RFC/IG landing under `.platonic/specs` and `.platonic/impl`.
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.4.1...v1.4.2
 
 ## [v1.4.1] - 2026-12-01
 
