@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.4.0] - 2026-12-01
+
 ### Added
 
 - TUI thinking-row slime duet: a pink slime girl joins the hopping green slime — the pair wanders their own halves of the blank space, walks to the row's center to meet around a floating heart (encounters trigger on phase-label step boundaries and every ~8s of wandering), celebrates with a synchronized stretch hop, and both doze off side by side on the tip row where the hero stopped, waking there when the next loop starts. The story varies: ~30% of encounters end in a shy near-miss — the pair brushes past each other at the center and keeps going, each ending up on the other's side of the row until the next encounter swaps them back — and after a celebration the girl may walk off the right edge for anywhere from 4s up to 3 minutes; while she is away the hero has the whole row to himself and she walks back in from the edge later. The tip row now repaints when it becomes visible and long decorative tips truncate with an ellipsis so the sleeping pair always has room (transient notices keep their full text and the pair waits off-row). This also fixes the sleeping pair never appearing after loop end: the handoff rendered while the tip row was hidden, where `content_size.width` is 0, and nothing re-rendered when the row came back.
@@ -18,10 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Goal history fetches are incremental: the daemon card ledger maintains archived goal segments as mutations arrive (boundaries freeze their pre-boundary card fold) instead of re-folding the full persisted mutation log on every `fetch_loop_history`, so each request costs O(live segment) rather than O(full log); `replace_with` recompute semantics and load-time dropping of inconsistent mutations are unchanged.
 - ContextEngine ledger persistence snapshots memoize the per-entry `model_dump` on the ledger entry, so repeated `save()` calls (per execute step) only serialize newly recorded messages instead of re-dumping the whole capped ledger each time.
 - Persistence-writer resource hygiene: the flush loop reuses one PostgreSQL write backend across flushes (rebuilt only when a pool reset hands out a different pool instance) instead of constructing a new backend per flush, the released-loops filter set is actually bounded as its docstring claimed (cleared past 10k entries), and the CE PostgreSQL read path resolves the shared pool wrapper once instead of per read.
+- Raise the soothe-nano floor to 2.1.4 (skill-index scan window and event-loop offloads, per-session tool-result storage with retention, MemU mappings cache, bounded daemon bookkeeping).
 
 ### Fixed
 
 - Fix parallel execute waves piling every step's thinking section onto the last-started step's card: each wave step is a direct top-level CoreAgent stream whose LLM chunks all carry the root namespace `()`, and the TUI's root-namespace binding points at whichever step started last, so reasoning and step-text routing had no per-step attribution (tool events escaped via their unified `{step_id}:s:` call ids). The executor now stamps the owning step id onto `messages` chunk metadata (`STEP_ID_METADATA_KEY` in `soothe.ux.execute_namespace`, mirrored in the client twin), and TUI reasoning, scoped step-text, and execute-step prose routing resolve through the stamp first; stamped resolutions never bind the shared root namespace key, so unstamped chunks keep their existing fallback behavior.
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.3.14...v1.4.0
 
 ## [v1.3.14] - 2026-11-30
 
