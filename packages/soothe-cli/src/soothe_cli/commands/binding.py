@@ -59,7 +59,6 @@ def message_to_widget(data: MessageData) -> Widget:
                 description=data.skill_description or "",
                 source=data.skill_source or "",
                 body=data.skill_body or "",
-                args=data.skill_args or "",
                 id=data.id,
             )
             widget._deferred_expanded = data.skill_expanded
@@ -385,7 +384,6 @@ def message_from_widget(widget: Widget) -> MessageData:
             skill_description=widget._description,
             skill_source=widget._source,
             skill_body=widget._body,
-            skill_args=widget._args,
             skill_expanded=widget._expanded,
         )
 

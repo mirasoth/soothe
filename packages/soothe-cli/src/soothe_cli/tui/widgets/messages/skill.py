@@ -36,10 +36,11 @@ def _strip_frontmatter(text: str) -> str:
 
 
 class _SkillToggle(Static):
-    """Clickable header/hint area for toggling skill body expansion.
+    """Clickable header area for toggling skill body expansion.
 
     Referenced by name in `SkillMessage._on_toggle_click`'s `@on(Click)`
-    CSS selector — rename with care.
+    CSS selector — rename with care. Only the title row is clickable
+    (matching the step card); clicks on body content never toggle.
     """
 
 
@@ -75,15 +76,16 @@ def _build_skill_description_preview(
 class SkillMessage(Vertical):
     """Widget displaying a skill invocation with collapsible body.
 
-    Shows skill name, source badge, description, and user args as a compact
-    header. The full SKILL.md body (frontmatter stripped) is hidden behind a
-    preview/expand toggle (click or Ctrl+O). The expanded view renders
-    markdown via Rich's `Markdown` inside a single `Static` widget.
+    Shows skill name, source badge, and description as a compact header.
+    The full SKILL.md body (frontmatter stripped) is hidden behind a
+    preview/expand toggle (click on the title row or Ctrl+O). The expanded
+    view renders markdown via Rich's `Markdown` inside a single `Static`
+    widget.
 
     Visibility is driven by a CSS class (`-expanded`) toggled via a Textual
-    reactive `var`. Click handlers are scoped to the header and hint widgets
-    (`_SkillToggle`) so clicks on the rendered markdown body do not trigger
-    expansion toggles (preserving text selection, for instance).
+    reactive `var`. The click handler is scoped to the header widget
+    (`_SkillToggle`) so clicks on body content (description, rendered
+    markdown) do not trigger expansion toggles, matching the step card.
     """
 
     ALLOW_SELECT = True
@@ -103,10 +105,6 @@ class SkillMessage(Vertical):
 
     SkillMessage .skill-description {
         color: $text-muted;
-    }
-
-    SkillMessage .skill-args {
-        margin-top: 0;
     }
 
     SkillMessage #skill-md {
@@ -136,7 +134,6 @@ class SkillMessage(Vertical):
         description: str = "",
         source: str = "",
         body: str = "",
-        args: str = "",
         **kwargs: Any,
     ) -> None:
         """Initialize a skill message.
@@ -146,7 +143,6 @@ class SkillMessage(Vertical):
         description: Short description of the skill.
         source: Origin label (e.g., `'built-in'`, `'user'`).
         body: Full SKILL.md content (frontmatter included).
-        args: User-provided arguments.
         **kwargs: Additional arguments passed to parent.
         """
         super().__init__(**kwargs)
@@ -155,10 +151,9 @@ class SkillMessage(Vertical):
         self._source = source
         self._body = body
         self._stripped_body = _strip_frontmatter(body)
-        self._args = args
         self._md_widget: Static | None = None
         self._hint_widget: _SkillToggle | None = None
-        self._description_widget: _SkillToggle | None = None
+        self._description_widget: Static | None = None
         self._description_preview = description.strip()
         self._description_needs_truncation = False
         self._deferred_expanded: bool = False
@@ -168,7 +163,7 @@ class SkillMessage(Vertical):
         """Compose the skill message layout.
 
         Yields:
-        Widgets for header, description, args, and collapsible body.
+        Widgets for header, description, and collapsible body.
         """
         colors = theme.get_theme_colors()
         source_tag = f" [{self._source}]" if self._source else ""
@@ -182,18 +177,10 @@ class SkillMessage(Vertical):
             classes="skill-header",
         )
         if self._description:
-            yield _SkillToggle(
+            yield Static(
                 Content.styled(self._description, "dim"),
                 classes="skill-description",
                 id="skill-description",
-            )
-        if self._args:
-            yield Static(
-                Content.assemble(
-                    ("User request: ", "bold"),
-                    self._args,
-                ),
-                classes="skill-args",
             )
         yield Static("", id="skill-md")
         yield _SkillToggle("", classes="skill-hint", id="skill-hint")
@@ -208,7 +195,7 @@ class SkillMessage(Vertical):
         self._md_widget = self.query_one("#skill-md", Static)
         self._hint_widget = self.query_one("#skill-hint", _SkillToggle)
         if self._description:
-            self._description_widget = self.query_one("#skill-description", _SkillToggle)
+            self._description_widget = self.query_one("#skill-description", Static)
             self._description_preview, self._description_needs_truncation = (
                 _build_skill_description_preview(
                     self._description,
@@ -294,7 +281,7 @@ class SkillMessage(Vertical):
 
     @on(Click, "_SkillToggle")
     def _on_toggle_click(self, event: Click) -> None:
-        """Toggle expansion when header or hint is clicked."""
+        """Toggle expansion — only title-row clicks reach this handler."""
         event.stop()
         if self._stripped_body.strip():
             self.toggle_body()

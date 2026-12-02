@@ -428,7 +428,6 @@ class _StartupMixin:
                 description=str(echo.get("description", "")),
                 source=str(echo.get("source", "")),
                 body=str(echo.get("body", "")),
-                args=str(echo.get("args", args)),
             ),
         )
         # Pass the selector line the daemon queued for this turn (not an empty
