@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
     from soothe.config import SootheConfig
     from soothe.sloop.relay.relay import LoopRelay
+    from soothe.sloop.state.checkpoint import StrangeLoopCheckpoint
 
 
 def _hydrate_previous_plan_from_ce(state: LoopState, ce_goal: Any) -> None:
@@ -58,6 +59,56 @@ def _hydrate_previous_plan_from_ce(state: LoopState, ce_goal: Any) -> None:
             "[Goal] previous_plan hydrate failed for CE goal %s",
             getattr(ce_goal, "id", None),
             exc_info=True,
+        )
+
+
+def _reconcile_goal_index_from_ce(
+    checkpoint: StrangeLoopCheckpoint | None,
+    ce_instance: Any,
+) -> None:
+    """Reconcile ``GoalIndexEntry.status`` from CE ``GoalNode.status``.
+
+    RFC-SDK-003 §6: CE is the sole source of truth for goal lifecycle status.
+    The checkpoint index status is a derived read-through cache. This runs
+    after CE load so drift from a worker crash (where one system was written
+    but not the other) is corrected on the next load.
+
+    Only in-flight goals are reconciled — terminal statuses are stable and
+    don't drift.
+    """
+    if checkpoint is None:
+        return
+    from soothe.sloop.state.status_vocabulary import (
+        is_goal_index_in_flight,
+        map_ce_to_index_status,
+    )
+
+    ce_goals = {g.id: g for g in ce_instance.get_all_goals()} if ce_instance else {}
+    reconciled = 0
+    for entry in checkpoint.goal_history:
+        if not is_goal_index_in_flight(entry.status) and entry.status != "awaiting_clarification":
+            continue
+        ce_goal = ce_goals.get(entry.goal_id)
+        if ce_goal is None:
+            continue
+        ce_status = getattr(ce_goal, "status", None)
+        if ce_status is None:
+            continue
+        mapped = map_ce_to_index_status(ce_status)
+        if mapped != entry.status:
+            logger.debug(
+                "[GoalLifecycle] reconcile goal_index %s: %s -> %s (CE=%s)",
+                entry.goal_id[:16],
+                entry.status,
+                mapped,
+                ce_status,
+            )
+            entry.status = mapped  # type: ignore[assignment]
+            reconciled += 1
+    if reconciled:
+        logger.info(
+            "[GoalLifecycle] reconciled %d goal index entr(y/ies) from CE",
+            reconciled,
         )
 
 
@@ -773,6 +824,10 @@ class StrangeLoop:
                     len(ce_instance.get_all_goals()),
                     persistence_backend,
                 )
+                # RFC-SDK-003 §6: reconcile checkpoint goal index status from
+                # CE as the sole source of truth. CE GoalNode.status is
+                # authoritative; GoalIndexEntry.status is a derived cache.
+                _reconcile_goal_index_from_ce(checkpoint, ce_instance)
 
             if force_continue_loop and loaded:
                 for prior in ce_instance.get_all_goals():

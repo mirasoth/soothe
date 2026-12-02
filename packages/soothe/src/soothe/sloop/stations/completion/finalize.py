@@ -67,7 +67,7 @@ async def _finalize_ce_goal_if_unparked(ctx: LoopRuntimeContext) -> None:
     machine allows the transition) would orphan the pending ask — the answer
     would then find no resumable goal and degrade to an empty-context
     continuation (bf99 incident). The park is cleared by the answer path
-    (``resolve_parked_clarification``), so seeing it here means the
+    (``resolve_clarification``), so seeing it here means the
     completion raced the ask and must hold.
     """
     ce = ctx.ce

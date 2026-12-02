@@ -6,7 +6,7 @@
 **Kind**: Architecture Design
 **Created**: 2026-06-16
 **Authors**: Soothe Team
-**Updated**: 2026-08-11
+**Updated**: 2026-12-02 (§6 Goal Status Single-Source-of-Truth)
 **Depends on**: RFC-SDK-002, RFC-LOOP-017, RFC-203, RFC-LOOP-001
 **Related**: RFC-DAEM-005, RFC-LOOP-017, RFC-LOOP-003
 
@@ -458,6 +458,20 @@ class ExecutionCheckpoint(BaseModel):
 
 **Status**: Pending
 
+### Phase 5a: Goal Status Single-Source-of-Truth (§6)
+
+**Scope**: Eliminate parallel goal status state machine; CE as sole status owner
+
+**Changes**:
+- New `GoalLifecycleFacade` — single API for park/resolve/complete transitions
+- Checkpoint `GoalIndexEntry.status` becomes derived from CE on load
+- Status mapper in `status_vocabulary.py` (`active`→`running`, `suspended`→`interrupted`)
+- Refactor 5 dual-write call sites (`runtime_context.py`, `await_user.py`,
+  `strange_loop.py`, `finalize.py`, `goal_text.py`) to use the facade
+- Orphan-loop repair reconciles from CE for in-flight goals only
+
+**Status**: Pending
+
 ---
 
 ## Validation Criteria
@@ -537,3 +551,92 @@ class ExecutionCheckpoint(BaseModel):
 **ExecutionState holds**: loop_id, max_iterations, WaveMetrics, facade keys
 **GoalNode holds**: thread_id, iteration, tokens, plan, action_history
 **LedgerManager holds**: all messages (no backup list)
+
+---
+
+### §6 Goal Status Single-Source-of-Truth
+
+**Problem**: IG-496 Phase 3 slimmed the checkpoint to `GoalIndexEntry` (goal_id +
+status + metrics) and made CE the source of truth for goal *content*. But
+`GoalIndexEntry.status` was retained as a borrowed field so orphan-loop repair
+can detect a parked goal without loading CE. This created a **parallel goal
+status state machine** with:
+
+- Two status vocabularies: `GoalIndexEntry` (6 values, `running`/`interrupted`)
+  vs `GoalNode` (9 values, `active`/`suspended`/`blocked`/`validated`).
+- No transition validation on the checkpoint side (ad-hoc guards + `type: ignore`).
+- 6 parallel lifecycle method pairs (`mark_goal_awaiting_clarification` /
+  `mark_awaiting_clarification`, etc.).
+- Manual dual-write bridge code in 5 files (`runtime_context.py`,
+  `await_user.py`, `strange_loop.py`, `finalize.py`, `goal_text.py`).
+
+Two production incidents resulted from drift between the two systems:
+
+- **bf99** (2026-11-30): CE auto-answered while checkpoint stayed
+  `awaiting_clarification`; completion gate false-positive.
+- **6e19** (2026-12-02): checkpoint marked `awaiting_clarification` but CE stayed
+  `active`; resume dropped the user's answer; repeated identical clarifications.
+
+**Design**: CE `GoalNode.status` is the sole source of truth for goal lifecycle
+status. The checkpoint's `GoalIndexEntry.status` becomes a **derived
+read-through cache**, reconciled from CE on every load. All status mutations go
+through a single `GoalLifecycleFacade` that writes CE first, then derives the
+checkpoint projection.
+
+```python
+class GoalLifecycleFacade:
+    """Single owner of goal park/resolve/complete transitions.
+
+    Writes CE GoalNode.status as source of truth, derives GoalIndexEntry.status
+    as a cached projection. Replaces the 5 scattered dual-write sites.
+    """
+
+    async def park_for_clarification(self, pending, *, reason):
+        await self._ce.mark_awaiting_clarification(goal_id, pending, reason=reason)
+        self._derive_checkpoint_status()
+
+    async def resolve_clarification(self, answers):
+        await self._ce.answer_clarification(goal_id, answers)
+        self._derive_checkpoint_status()
+
+    async def complete(self, *, status="completed"):
+        await self._ce.finalize_goal(goal_id, status=status)
+        self._derive_checkpoint_status()
+```
+
+**Status mapper** (`status_vocabulary.py`):
+
+| CE `GoalNode.status` | Checkpoint `GoalIndexEntry.status` | Notes |
+|---|---|---|
+| `pending` | `running` | CE pending = not yet active; checkpoint treats as in-flight |
+| `active` | `running` | Same concept, different name |
+| `awaiting_clarification` | `awaiting_clarification` | Borrowed status (unchanged) |
+| `completed` | `completed` | Same |
+| `failed` | `failed` | Same |
+| `suspended` | `interrupted` | CE suspended = resumable pause; checkpoint interrupted |
+| `blocked` | `interrupted` | Collapsed to interrupted (rare path) |
+| `cancelled` | `cancelled` | Same |
+| `validated` | `completed` | Validated is a CE-internal pre-terminal state |
+
+**Reconciliation on load**: `StrangeLoopStateManager.load()` calls
+`GoalLifecycleFacade.reconcile_from_ce()` for each in-flight goal in the
+checkpoint's `goal_history`. The orphan-loop repair fast-path (loop `status=idle`,
+no in-flight goals) skips CE entirely. Only loops with in-flight goals trigger
+a lazy CE load — a small subset at daemon startup.
+
+**Constraints preserved**:
+
+- CE remains usable standalone (no StrangeLoop coupling).
+- Orphan-loop repair remains fast for the common case (idle loops).
+- SQLite separate-file persistence is unchanged; reconciliation is in-memory
+  after both stores are loaded.
+- The `interrupted` checkpoint status (resumable cursor) is preserved as a
+  projection of CE `suspended`/`blocked`.
+
+**Non-Goals**:
+
+- Eliminating `GoalIndexEntry` entirely (the index still holds execution metrics
+  not in CE: `duration_ms`, `tokens_used`, `thread_id`, `completed_at`).
+- Merging the two persistence stores (the checkpoint and CE serve different
+  scopes — loop-level execution vs goal-level content).
+- The broader LoopState elimination (Phases 1–5 remain pending).

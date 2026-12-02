@@ -29,11 +29,15 @@ class _StubStateManager:
 
     loop_id: str = "test-loop-123"
     mark_calls: list[tuple[Any, str]] = field(default_factory=list)
+    resolve_calls: list[Any] = field(default_factory=list)
 
     async def mark_goal_awaiting_clarification(
         self, goal_record: Any, *, reason: str = "clarification"
     ) -> None:
         self.mark_calls.append((goal_record, reason))
+
+    async def mark_goal_clarification_resolved(self, goal_record: Any) -> None:
+        self.resolve_calls.append(goal_record)
 
 
 @dataclass
@@ -63,10 +67,35 @@ class _StubCtx:
         self.emitted.append((name, payload))
 
     async def park_for_clarification(self, pending: dict[str, Any], *, reason: str = "") -> None:
+        """Single-owner park: CE + checkpoint (RFC-SDK-003 §6)."""
         self.parks.append((pending, reason))
+        if self.goal_record is not None:
+            try:
+                await self.state_manager.mark_goal_awaiting_clarification(
+                    self.goal_record, reason=reason or "clarification"
+                )
+            except Exception:
+                pass
+        ce = self.ce
+        goal_id = self.ce_goal_id
+        if ce is None or not goal_id:
+            return
+        mark = getattr(ce, "mark_awaiting_clarification", None)
+        if not callable(mark):
+            return
+        try:
+            await mark(goal_id, pending, reason=reason)
+        except Exception:
+            pass
 
-    async def resolve_parked_clarification(self, answers: list[str]) -> bool:
+    async def resolve_clarification(self, answers: list[str]) -> bool:
+        """Single-owner resolve: CE + checkpoint (RFC-SDK-003 §6)."""
         self.resolve_answers.append(list(answers))
+        if self.goal_record is not None:
+            try:
+                await self.state_manager.mark_goal_clarification_resolved(self.goal_record)
+            except Exception:
+                pass
         return self.resolve_parked
 
 
@@ -164,8 +193,11 @@ async def test_success_writes_answer_and_clears_pending() -> None:
     # ``soothe.loop.clarification.*`` wire events before yielding.
     assert "clarification_requested" in names
     assert "clarification_answered" in names
-    assert ctx.parks == []
-    # Interactive first-shot (no CE park) must not emit a fake goal_unblocked.
+    # RFC-SDK-003 §6: the interactive first-shot now parks via the facade
+    # (park_for_clarification) so CE GoalNode.status is marked
+    # awaiting_clarification — the resume can then thread the answer.
+    assert len(ctx.parks) == 1
+    # Interactive first-shot (no CE park to resolve) must not emit a fake goal_unblocked.
     assert not any(n == "goal_unblocked" for n, _ in ctx.emitted)
 
 
@@ -211,8 +243,11 @@ async def test_deferred_parks_and_keeps_pending() -> None:
     assert result["last_outcome"] == "deferred"
     # Keep graph pending (do not clear); only clear the answer records.
     assert result["relay_state"].get("answers") == []
-    assert len(ctx.parks) == 1
-    assert ctx.parks[0][1] == "low confidence"
+    # RFC-SDK-003 §6: the non-resume path parks via the facade, then the
+    # defer raises and _hard_defer parks again (idempotent). Both parks
+    # are for the same goal — the second refreshes the pending payload.
+    assert len(ctx.parks) == 2
+    assert ctx.parks[1][1] == "low confidence"
     deferred_payloads = [p for n, p in ctx.emitted if n == "clarification_deferred"]
     assert len(deferred_payloads) == 1
     assert deferred_payloads[0]["defer_kind"] == "low_confidence"
@@ -225,7 +260,8 @@ async def test_answer_defer_true_parks() -> None:
     result = await node_await_clarification(ctx, _pending_state())
     assert result["last_outcome"] == "deferred"
     assert result["relay_state"].get("answers") == []
-    assert len(ctx.parks) == 1
+    # RFC-SDK-003 §6: non-resume park + hard-defer park (idempotent).
+    assert len(ctx.parks) == 2
     assert any(n == "clarification_deferred" for n, _ in ctx.emitted)
 
 
@@ -675,6 +711,41 @@ async def test_resume_turn_does_not_remark_goal_parked() -> None:
     await node_await_clarification(ctx, _pending_state())
 
     assert ctx.state_manager.mark_calls == []  # no first-turn mark on resume
+
+
+async def test_first_turn_parks_ce_goal_for_clarification() -> None:
+    """Regression (loop 6e19): the interactive interrupt path must also
+    park the CE goal — not just the StrangeLoop checkpoint — so the
+    clarification resume can find it in ``awaiting_clarification`` status
+    and thread the user's answer via ``answer_clarification``.
+
+    Without the CE mark the goal stays ``active``; the resume skips
+    ``answer_clarification`` (strange_loop.py:798) and silently drops the
+    answer, so the next EVAL step re-asks the same question.
+    """
+
+    class _CEParkTracker:
+        def __init__(self) -> None:
+            self.marks: list[tuple[str, dict[str, Any], str]] = []
+
+        async def save(self) -> None:
+            pass
+
+        async def mark_awaiting_clarification(
+            self, goal_id: str, pending: dict[str, Any], *, reason: str = ""
+        ) -> None:
+            self.marks.append((goal_id, pending, reason))
+
+    ce = _CEParkTracker()
+    policy = _InteractivePolicyStub(ClarificationAnswer(answers=("x",), source="human"))
+    goal_record = type("Goal", (), {"goal_id": "g-park"})()
+    ctx = _StubCtx(policy=policy, ce=ce, ce_goal_id="g1", goal_record=goal_record)
+
+    await node_await_clarification(ctx, _pending_state())
+
+    assert len(ce.marks) == 1
+    assert ce.marks[0][0] == "g1"
+    assert ce.marks[0][2] == "execute"  # carries the clarification origin node
 
 
 async def test_first_turn_without_goal_record_skips_mark_safely() -> None:

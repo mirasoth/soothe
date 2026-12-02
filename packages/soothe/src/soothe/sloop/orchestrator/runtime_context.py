@@ -119,22 +119,17 @@ class LoopRuntimeContext:
         *,
         reason: str = "",
     ) -> None:
-        """Persist a hard-defer park so the goal stays resumable.
+        """Park the goal for a pending clarification (single-owner, RFC-SDK-003 §6).
 
-        When a Context Engine handle is wired (`ce` + `ce_goal_id`), calls
-        `mark_awaiting_clarification` so Autopilot skips redispatch
-        (`BLOCKED_STATES`). Solo / no-CE runs log only.
-
-        Also marks the loop checkpoint's active goal index entry as
-        `awaiting_clarification` so the orphan-loop repair on the next
-        worker load preserves the running state instead of demoting it.
+        Writes CE ``mark_awaiting_clarification`` as source of truth, then
+        mirrors the status to the checkpoint ``GoalIndexEntry`` via
+        ``state_manager.mark_goal_awaiting_clarification``. Solo / no-CE runs
+        mark the checkpoint only.
         """
         logger.info(
-            "[ClarificationRelay] goal status -> awaiting_clarification (reason=%s)",
+            "[GoalLifecycle] park goal for clarification (reason=%s)",
             reason,
         )
-        # Mark the loop checkpoint goal index as parked (independent of CE
-        # so no-CE runs still survive a worker restart while paused).
         goal_record = self.goal_record
         if goal_record is not None:
             try:
@@ -144,7 +139,7 @@ class LoopRuntimeContext:
                 )
             except Exception:
                 logger.exception(
-                    "[ClarificationRelay] mark_goal_awaiting_clarification failed for goal %s",
+                    "[GoalLifecycle] checkpoint mark_goal_awaiting_clarification failed for goal %s",
                     getattr(goal_record, "goal_id", "unknown"),
                 )
         ce = self.ce
@@ -158,42 +153,55 @@ class LoopRuntimeContext:
             await mark(goal_id, pending, reason=reason)
         except Exception:
             logger.exception(
-                "[ClarificationRelay] CE mark_awaiting_clarification failed for goal %s",
+                "[GoalLifecycle] CE mark_awaiting_clarification failed for goal %s",
                 goal_id,
             )
 
-    async def resolve_parked_clarification(self, answers: list[str]) -> bool:
-        """Unblock a CE-parked goal after clarification answers arrive.
+    async def resolve_clarification(self, answers: list[str]) -> bool:
+        """Resolve a parked clarification (single-owner, RFC-SDK-003 §6).
+
+        Writes CE ``answer_clarification`` first (source of truth), then clears
+        the checkpoint park via ``mark_goal_clarification_resolved``.
 
         Returns:
-            True when the goal was in `awaiting_clarification` and was
-            transitioned (caller should emit `goal_unblocked`). False when
-            there is no CE park to resolve (interactive first-shot path).
+            True when the CE goal was parked and is now resolved (caller should
+            emit ``goal_unblocked``). False when there is no CE park to resolve
+            (interactive first-shot path or already-resolved resume).
         """
         ce = self.ce
         goal_id = self.ce_goal_id
-        if ce is None or not goal_id:
-            return False
-        get_goal = getattr(ce, "get_goal", None)
-        answer_fn = getattr(ce, "answer_clarification", None)
-        if not callable(get_goal) or not callable(answer_fn):
-            return False
-        try:
-            goal = await get_goal(goal_id)
-        except Exception:
-            logger.exception(
-                "[ClarificationRelay] CE get_goal failed for goal %s",
-                goal_id,
-            )
-            return False
-        if goal is None or getattr(goal, "status", None) != "awaiting_clarification":
-            return False
-        try:
-            await answer_fn(goal_id, list(answers))
-        except Exception:
-            logger.exception(
-                "[ClarificationRelay] CE answer_clarification failed for goal %s",
-                goal_id,
-            )
-            return False
-        return True
+        unblocked = False
+        if ce is not None and goal_id:
+            get_goal = getattr(ce, "get_goal", None)
+            answer_fn = getattr(ce, "answer_clarification", None)
+            if callable(get_goal) and callable(answer_fn):
+                try:
+                    goal = await get_goal(goal_id)
+                except Exception:
+                    logger.exception(
+                        "[GoalLifecycle] CE get_goal failed for goal %s",
+                        goal_id,
+                    )
+                else:
+                    if (
+                        goal is not None
+                        and getattr(goal, "status", None) == "awaiting_clarification"
+                    ):
+                        try:
+                            await answer_fn(goal_id, list(answers))
+                            unblocked = True
+                        except Exception:
+                            logger.exception(
+                                "[GoalLifecycle] CE answer_clarification failed for goal %s",
+                                goal_id,
+                            )
+        goal_record = self.goal_record
+        if goal_record is not None:
+            try:
+                await self.state_manager.mark_goal_clarification_resolved(goal_record)
+            except Exception:
+                logger.warning(
+                    "[GoalLifecycle] checkpoint mark_goal_clarification_resolved failed",
+                    exc_info=True,
+                )
+        return unblocked

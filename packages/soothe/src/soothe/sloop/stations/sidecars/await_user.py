@@ -123,22 +123,22 @@ async def node_await_clarification(
                 await ctx.ce.save()
             except Exception:
                 logger.warning("[await_clarification] CE save before pause failed", exc_info=True)
-        # Mark the goal index as parked so the orphan-loop repair on the
-        # next worker load preserves the running state. The manual path
-        # pauses inside `policy.answer` below via a LangGraph interrupt
-        # and does not flow through `park_for_clarification`.
-        goal_record = getattr(ctx, "goal_record", None)
-        if goal_record is not None:
-            try:
-                await ctx.state_manager.mark_goal_awaiting_clarification(
-                    goal_record,
-                    reason=request.origin_node or "clarification",
-                )
-            except Exception:
-                logger.warning(
-                    "[await_clarification] mark_goal_awaiting_clarification failed",
-                    exc_info=True,
-                )
+        # Park the goal for clarification via the single-owner facade
+        # (RFC-SDK-003 §6). ``park_for_clarification`` writes CE
+        # ``mark_awaiting_clarification`` first, then mirrors the status to
+        # the checkpoint ``GoalIndexEntry``. Without the CE mark the goal
+        # stays ``active``; the resume skips ``answer_clarification`` and
+        # silently drops the answer (loop 6e19).
+        try:
+            await ctx.park_for_clarification(
+                pending_dict,
+                reason=request.origin_node or "clarification",
+            )
+        except Exception:
+            logger.warning(
+                "[await_clarification] park_for_clarification failed",
+                exc_info=True,
+            )
     else:
         logger.info(
             "[await_clarification] resume turn; skipping clarification_requested re-emit "
@@ -188,22 +188,14 @@ async def node_await_clarification(
         },
     )
 
-    # IG-LOOP-021 park hygiene: the goal was parked (sloop record) before
-    # the policy answered; an answered request — human or veritas — must
-    # clear the park so later completion gates see a live status instead of
-    # a stale `awaiting_clarification` (bf99: veritas auto-answered while the
-    # record stayed parked, and the completion path raced it).
-    goal_record = getattr(ctx, "goal_record", None)
-    if goal_record is not None and ctx.state_manager is not None:
-        try:
-            await ctx.state_manager.mark_goal_clarification_resolved(goal_record)
-        except Exception:
-            logger.warning(
-                "[await_clarification] mark_goal_clarification_resolved failed",
-                exc_info=True,
-            )
-
-    unblocked = await ctx.resolve_parked_clarification(list(answer.answers))
+    # IG-LOOP-021 park hygiene: the goal was parked (sloop record + CE)
+    # before the policy answered; an answered request — human or veritas —
+    # must clear the park so later completion gates see a live status
+    # instead of a stale `awaiting_clarification` (bf99: veritas auto-answered
+    # while the record stayed parked, and the completion path raced it).
+    # RFC-SDK-003 §6: resolve via the single-owner facade so CE and
+    # checkpoint stay in sync.
+    unblocked = await ctx.resolve_clarification(list(answer.answers))
     if unblocked:
         goal_id = getattr(request.loop_state, "goal_id", None) or getattr(ctx, "ce_goal_id", None)
         loop_id = getattr(ctx.state_manager, "loop_id", None)

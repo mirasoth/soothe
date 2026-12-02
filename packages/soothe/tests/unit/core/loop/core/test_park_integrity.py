@@ -240,18 +240,29 @@ def _answer_ctx() -> SimpleNamespace:
             )
         )
     )
+    state_manager = SimpleNamespace(
+        mark_goal_awaiting_clarification=AsyncMock(),
+        mark_goal_clarification_resolved=AsyncMock(),
+    )
+    goal_record = SimpleNamespace(goal_id="goal-0")
+
+    async def _park(pending, *, reason=""):
+        await state_manager.mark_goal_awaiting_clarification(goal_record, reason=reason)
+
+    async def _resolve(answers):
+        await state_manager.mark_goal_clarification_resolved(goal_record)
+        return False
+
     return SimpleNamespace(
         relay=None,
         clarification_policy=policy,
         emit=AsyncMock(),
         ce=None,
-        state_manager=SimpleNamespace(
-            mark_goal_awaiting_clarification=AsyncMock(),
-            mark_goal_clarification_resolved=AsyncMock(),
-        ),
-        goal_record=SimpleNamespace(goal_id="goal-0"),
+        state_manager=state_manager,
+        goal_record=goal_record,
         loop_state=SimpleNamespace(clarification_history=[]),
-        resolve_parked_clarification=AsyncMock(return_value=False),
+        park_for_clarification=_park,
+        resolve_clarification=_resolve,
     )
 
 
