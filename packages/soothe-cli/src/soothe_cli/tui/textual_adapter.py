@@ -3134,8 +3134,9 @@ def _should_show_clarification_prompt(
 ) -> bool:
     """Return True when TUI should show the interactive clarification card.
 
-    In auto mode, clarifications are resolved/deferred by policy and should not
-    render "Awaiting your answer" UI prompts in the TUI message stream.
+    `manual` gates and `auto_confirm` proposals (IG-SLP-017: a veritas answer
+    awaiting the human's confirmation) both render the card. In plain `auto`
+    mode clarifications are resolved by policy without a human-visible card.
     """
     mode = event_data.get("mode")
     if isinstance(mode, str) and mode.strip():
@@ -3144,9 +3145,33 @@ def _should_show_clarification_prompt(
         normalized = fallback_mode.strip().lower()
     else:
         normalized = "auto"
-    if normalized not in {"auto", "manual"}:
+    if normalized not in {"auto", "manual", "auto_confirm"}:
         normalized = "auto"
-    return normalized == "manual"
+    return normalized in {"manual", "auto_confirm"}
+
+
+def _auto_answer_of(data: dict[str, Any]) -> list[str] | None:
+    """Veritas proposal on a `clarification_requested` event, if well-formed."""
+    mode = str(data.get("mode") or "").strip().lower()
+    raw = data.get("auto_answer")
+    if mode != "auto_confirm" or not isinstance(raw, list) or not raw:
+        return None
+    answers = [str(a).strip() for a in raw]
+    return answers if all(answers) else None
+
+
+def _auto_confidence_of(data: dict[str, Any]) -> float | None:
+    raw = data.get("confidence")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return float(raw)
+    return None
+
+
+def _confirm_timeout_of(data: dict[str, Any]) -> float:
+    raw = data.get("confirm_timeout_s")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+        return float(raw)
+    return 0.0
 
 
 async def _mount_manual_clarification_input(
@@ -3157,6 +3182,9 @@ async def _mount_manual_clarification_input(
     plan_path: str = "",
     plan_markdown: str = "",
     step_id: str = "",
+    auto_answer: list[str] | None = None,
+    auto_confidence: float | None = None,
+    confirm_timeout_s: float = 0.0,
 ) -> str:
     """Mount (or reuse) the inline clarification answer widget.
 
@@ -3191,6 +3219,10 @@ async def _mount_manual_clarification_input(
             continue
         if incoming_step and getattr(_w, "_step_id", "") != incoming_step:
             continue
+        if auto_answer and not getattr(_w, "_submitted", False):
+            # A later re-announce carrying the veritas proposal upgrades the
+            # already-mounted card into its confirm state.
+            _w.arm_auto_confirm(auto_answer, auto_confidence, confirm_timeout_s)
         return _key
 
     target_step_id = str(step_id or "").strip()
@@ -3241,6 +3273,9 @@ async def _mount_manual_clarification_input(
             body_path=str(plan_path or "") if is_hitl else None,
             allow_custom=not is_hitl,
             comment_option_index=comment_option_index,
+            auto_answer=auto_answer if is_structured else None,
+            auto_confidence=auto_confidence,
+            confirm_timeout_s=confirm_timeout_s,
         )
         adapter._clarification_input_by_step[target_step_id] = input_widget
         dock = getattr(adapter, "_approval_dock", None)
@@ -4561,6 +4596,9 @@ async def execute_task_textual(
                                             plan_path=plan_path,
                                             plan_markdown=plan_markdown,
                                             step_id=str(data.get("step_id") or ""),
+                                            auto_answer=_auto_answer_of(data),
+                                            auto_confidence=_auto_confidence_of(data),
+                                            confirm_timeout_s=_confirm_timeout_of(data),
                                         )
                                         if adapter._pause_spinner:
                                             await adapter._pause_spinner(SPINNER_LABEL_INPUT)
@@ -4577,6 +4615,22 @@ async def execute_task_textual(
                             if event_type == LOOP_CLARIFICATION_ANSWERED:
                                 clarification_pending = False
                                 adapter._clarification_pending = False
+                                # IG-SLP-017: an answer applied without this
+                                # card's own submission (e.g. the confirm
+                                # window disabled) closes any still-open card
+                                # from the answers carried on the event.
+                                answered_questions = data.get("questions")
+                                answered_list = data.get("answers")
+                                if isinstance(answered_list, list) and answered_list:
+                                    for _w in list(adapter._clarification_input_by_step.values()):
+                                        if not getattr(_w, "_submitted", False) and (
+                                            not isinstance(answered_questions, list)
+                                            or answered_questions == list(_w._questions)
+                                        ):
+                                            _w.mark_answered_externally(
+                                                [str(a) for a in answered_list],
+                                                source=str(data.get("source") or "veritas"),
+                                            )
                                 # Evict already-submitted clarification cards so a
                                 # later approval for a different step is not
                                 # deduped against this answered one (the loop

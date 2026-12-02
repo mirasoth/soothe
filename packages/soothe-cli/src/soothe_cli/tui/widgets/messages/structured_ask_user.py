@@ -19,6 +19,7 @@ from textual.containers import Horizontal, Vertical
 from textual.content import Content
 from textual.events import Click, DescendantFocus
 from textual.message import Message
+from textual.timer import Timer
 from textual.widgets import Button, Input, Static
 
 from soothe_cli.display import theme
@@ -510,6 +511,7 @@ class StructuredAskUserWidget(Vertical):
             answers: list[str],
             widget_id: str,
             origin_node: str = "",
+            source: str = "human",
         ) -> None:
             super().__init__()
             self.step_id = step_id
@@ -517,6 +519,16 @@ class StructuredAskUserWidget(Vertical):
             self.answers = answers
             self.widget_id = widget_id
             self.origin_node = origin_node
+            # "veritas" when the submitted answers are the untouched veritas
+            # proposal (confirm window expired or explicitly confirmed).
+            self.source = source
+
+    class AutoConfirmExpired(Message):
+        """The confirm window ran out with the proposal untouched."""
+
+        def __init__(self, widget: StructuredAskUserWidget) -> None:
+            super().__init__()
+            self.widget = widget
 
     def __init__(
         self,
@@ -530,6 +542,9 @@ class StructuredAskUserWidget(Vertical):
         body_path: str | None = None,
         allow_custom: bool = True,
         comment_option_index: int | None = None,
+        auto_answer: list[str] | None = None,
+        auto_confidence: float | None = None,
+        confirm_timeout_s: float = 0.0,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -561,6 +576,141 @@ class StructuredAskUserWidget(Vertical):
         self._body_expanded = False
         self._plan_body_widget: Static | None = None
         self._plan_body_text: str = ""
+        # IG-SLP-017 confirm window over a veritas proposal.
+        self._auto_answer: tuple[str, ...] = tuple(a for a in (auto_answer or []) if a)
+        self._auto_confidence = auto_confidence
+        self._confirm_timeout_s = max(0.0, float(confirm_timeout_s or 0.0))
+        self._confirm_timer: Timer | None = None
+        self._confirm_remaining = 0
+        self._confirm_taken_over = False
+        self._external_source: str | None = None
+
+    # ── Confirm window (IG-SLP-017) ─────────────────────────────────
+
+    @property
+    def _confirm_proposing(self) -> bool:
+        """True while an armed proposal has not been taken over."""
+        return (
+            bool(self._auto_answer)
+            and self._confirm_timeout_s > 0
+            and not self._confirm_taken_over
+            and not self._submitted
+        )
+
+    def arm_auto_confirm(
+        self,
+        auto_answer: list[str] | None,
+        auto_confidence: float | None = None,
+        confirm_timeout_s: float = 0.0,
+    ) -> None:
+        """Preselect a veritas proposal and start (or restart) the countdown.
+
+        No-op once the card is submitted or already armed; a re-announce of
+        the same proposal must not reset a running timer.
+        """
+        if self._submitted or self._confirm_timer is not None:
+            return
+        self._auto_answer = tuple(a for a in (auto_answer or []) if a)
+        self._auto_confidence = auto_confidence
+        self._confirm_timeout_s = max(0.0, float(confirm_timeout_s or 0.0))
+        if not self._confirm_proposing or self._degraded:
+            return
+        self._preselect(self._auto_answer)
+        if self.is_mounted:
+            self._update_option_highlight()
+            self._update_tab_highlight()
+            self._update_submit_state()
+            self._start_confirm_timer()
+            self._refresh_title()
+
+    def rearm_confirm_timer(self, seconds: float = 1.0) -> None:
+        """Retry the expiry shortly (a resume turn is still in flight)."""
+        if self._submitted or not self._confirm_proposing:
+            return
+        self._confirm_remaining = max(1, int(seconds))
+        self._start_confirm_timer()
+
+    def _preselect(self, answers: tuple[str, ...]) -> None:
+        """Select the proposed answer on every question it addresses."""
+        for q_idx, answer in enumerate(answers[: self._num_questions]):
+            match = None
+            for opt_idx, opt in enumerate(self._question_options(q_idx)):
+                if str(opt.get("label", "")).strip().casefold() == answer.strip().casefold():
+                    match = opt_idx
+                    break
+            if match is not None:
+                self._selected[q_idx] = match
+                self._custom_texts[q_idx] = ""
+                if q_idx == self._current_q:
+                    self._highlighted = match
+            elif self._allow_custom:
+                self._selected[q_idx] = 3
+                self._custom_texts[q_idx] = answer
+                if q_idx == self._current_q:
+                    self._highlighted = 3
+        if self._custom_input is not None and self._custom_texts.get(self._current_q):
+            with suppress(Exception):
+                self._custom_input.value = self._custom_texts[self._current_q]
+
+    def _start_confirm_timer(self) -> None:
+        self._stop_confirm_timer()
+        if self._confirm_remaining <= 0:
+            self._confirm_remaining = max(1, int(self._confirm_timeout_s))
+        try:
+            self._confirm_timer = self.set_interval(1.0, self._tick_confirm)
+        except Exception:  # noqa: BLE001
+            self._confirm_timer = None
+            return
+        self._refresh_confirm_line()
+
+    def _stop_confirm_timer(self) -> None:
+        if self._confirm_timer is not None:
+            self._confirm_timer.stop()
+            self._confirm_timer = None
+
+    def _tick_confirm(self) -> None:
+        if not self._confirm_proposing:
+            self._stop_confirm_timer()
+            return
+        self._confirm_remaining -= 1
+        if not self._all_answered:
+            # The proposal could not be mapped onto every question (e.g. an
+            # approval card with no matching option): never submit a partial
+            # answer, the human decides.
+            self._take_over()
+            return
+        if self._confirm_remaining <= 0:
+            self._stop_confirm_timer()
+            self.post_message(self.AutoConfirmExpired(self))
+            return
+        self._refresh_confirm_line()
+
+    def _confirm_line(self) -> str:
+        """The countdown / take-over line, or "" when not in confirm mode."""
+        if self._submitted or not self._auto_answer:
+            return ""
+        if self._confirm_taken_over:
+            return "You took over — this is now your decision"
+        confidence = f" ({self._auto_confidence:.2f})" if self._auto_confidence is not None else ""
+        return (
+            f"Veritas proposes{confidence}: applying in {self._confirm_remaining}s "
+            "· any edit takes over"
+        )
+
+    def _refresh_confirm_line(self) -> None:
+        try:
+            self.query_one("#saq-confirm-line", Static).update(self._confirm_line())
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _take_over(self) -> None:
+        """A human edit stops the countdown; the request becomes a human gate."""
+        if not self._confirm_proposing:
+            return
+        self._confirm_taken_over = True
+        self._stop_confirm_timer()
+        self._refresh_confirm_line()
+        self._refresh_title()
 
     # ── Properties ───────────────────────────────────────────────────
 
@@ -652,8 +802,18 @@ class StructuredAskUserWidget(Vertical):
             title = "Review this plan"
         elif self._is_tool_approval:
             title = self._tool_approval_title()
+            if self._confirm_proposing:
+                title = f"{title} — veritas proposes: {', '.join(self._auto_answer)}"
         elif self._submitted and self._answers:
-            title = "Answered (from human)"
+            title = (
+                "Answered (veritas, confirmed)"
+                if self._answer_source() == "veritas"
+                else "Answered (from human)"
+            )
+        elif self._confirm_proposing:
+            title = "Veritas proposed an answer"
+        elif self._confirm_taken_over:
+            title = "Your decision (you took over)"
         elif self._submit_review_open:
             title = "Review your answers"
         else:
@@ -790,6 +950,10 @@ class StructuredAskUserWidget(Vertical):
         # Top visual separator — clearly distinguishes the QA widget from
         # surrounding messages in the transcript.
         yield Static("─" * 60, classes="saq-separator", markup=False)
+        if self._auto_answer:
+            # Confirm-window status line (countdown / take-over); blank once
+            # the proposal resolved.
+            yield Static(self._confirm_line(), id="saq-confirm-line", markup=False)
         # HITL plan review: render the plan body above the options.
         if self._is_plan_review and self._body_markdown.strip():
             body = _strip_plan_frontmatter(self._body_markdown)
@@ -1045,9 +1209,14 @@ class StructuredAskUserWidget(Vertical):
         # Render plan body markdown for HITL plan review.
         if self._is_plan_review:
             self._render_plan_body()
+        if self._confirm_proposing:
+            # IG-SLP-017: preselect the veritas proposal and start counting.
+            self._preselect(self._auto_answer)
         self._update_option_highlight()
         self._update_tab_highlight()
         self._update_submit_state()
+        if self._confirm_proposing:
+            self._start_confirm_timer()
         # IG-CLNT-005: the widget never self-focuses on mount; the approval
         # dock's focus coordinator auto-focuses the interactive head card on
         # push/promote so the operator can answer with ↑/↓/Enter right away.
@@ -1510,16 +1679,30 @@ class StructuredAskUserWidget(Vertical):
 
     # ── Finalize ──────────────────────────────────────────────────
 
+    def _answer_source(self) -> str:
+        """ "veritas" when the collected answers are the untouched proposal."""
+        if self._external_source is not None:
+            return self._external_source
+        if not self._auto_answer or self._confirm_taken_over:
+            return "human"
+        return (
+            "veritas"
+            if tuple(self._answers) == self._auto_answer[: len(self._answers)]
+            else "human"
+        )
+
     def _finalize(self) -> None:
         """Collect answers and post Submitted."""
         if self._submitted:
             return
+        self._stop_confirm_timer()
         self._submitted = True
         self.remove_class("is-reviewing")
         self.add_class("is-submitted")
         self._answers = self._answers_collected()
         self._refresh_title()
         self._refresh_answered_summary()
+        self._refresh_confirm_line()
         self.post_message(
             self.Submitted(
                 step_id=self._step_id,
@@ -1527,6 +1710,7 @@ class StructuredAskUserWidget(Vertical):
                 answers=self._answers,
                 widget_id=self._widget_id,
                 origin_node=self._origin_node,
+                source=self._answer_source(),
             )
         )
 
@@ -1534,6 +1718,7 @@ class StructuredAskUserWidget(Vertical):
         """Post Submitted with empty answers."""
         if self._submitted:
             return
+        self._stop_confirm_timer()
         self._submitted = True
         self.remove_class("is-reviewing")
         self.add_class("is-submitted")
@@ -1550,6 +1735,27 @@ class StructuredAskUserWidget(Vertical):
             )
         )
 
+    def mark_answered_externally(self, answers: list[str], *, source: str = "veritas") -> None:
+        """Collapse an un-submitted card whose request was answered elsewhere.
+
+        The host applied an answer without this card submitting (for example
+        a veritas answer applied directly when the confirm window is
+        disabled). Like :meth:`void_stale` this posts no ``Submitted`` — the
+        loop already has the answer — but it renders the answer so the
+        transcript shows what was decided.
+        """
+        if self._submitted:
+            return
+        self._stop_confirm_timer()
+        self._submitted = True
+        self._external_source = source
+        self._answers = list(answers)
+        self.remove_class("is-reviewing")
+        self.add_class("is-submitted")
+        self._refresh_title()
+        self._refresh_answered_summary()
+        self._refresh_confirm_line()
+
     def void_stale(self) -> None:
         """Silently resolve an unanswered card whose goal already terminated.
 
@@ -1563,6 +1769,7 @@ class StructuredAskUserWidget(Vertical):
         self._submitted = True
         self._voided = True
         self._answers = []
+        self._stop_confirm_timer()
         self.remove_class("is-reviewing")
         self.add_class("is-submitted")
         self._refresh_title()
@@ -1575,6 +1782,7 @@ class StructuredAskUserWidget(Vertical):
             return
         if self._num_questions <= 1:
             return
+        self._take_over()
         self._current_q = (self._current_q - 1) % self._num_questions
         self._update_question_display()
 
@@ -1583,12 +1791,14 @@ class StructuredAskUserWidget(Vertical):
             return
         if self._num_questions <= 1:
             return
+        self._take_over()
         self._current_q = (self._current_q + 1) % self._num_questions
         self._update_question_display()
 
     def action_prev_option(self) -> None:
         if self._degraded or self._submitted or self._submit_review_open:
             return
+        self._take_over()
         num_opts = len(self._question_options(self._current_q))
         total = num_opts + (1 if self._allow_custom else 0)
         self._highlighted = (self._highlighted - 1) % total
@@ -1598,6 +1808,7 @@ class StructuredAskUserWidget(Vertical):
     def action_next_option(self) -> None:
         if self._degraded or self._submitted or self._submit_review_open:
             return
+        self._take_over()
         num_opts = len(self._question_options(self._current_q))
         total = num_opts + (1 if self._allow_custom else 0)
         self._highlighted = (self._highlighted + 1) % total
@@ -1628,6 +1839,9 @@ class StructuredAskUserWidget(Vertical):
                     self._schedule_focus(self._custom_input)
             return
         # Select the highlighted option
+        if self._confirm_proposing and self._highlighted != self._selected.get(self._current_q):
+            # Enter on anything other than the proposal is a human choice.
+            self._take_over()
         self._selected[self._current_q] = self._highlighted
         self._update_option_highlight()
         self._update_tab_highlight()
@@ -1651,6 +1865,10 @@ class StructuredAskUserWidget(Vertical):
         # decision; finalizing here would send empty answers for the
         # unanswered tools, which the host maps to the fail-safe reject.
         if self._is_hitl and self._num_questions == 1:
+            self._finalize()
+            return
+        if self._confirm_proposing and self._all_answered:
+            # Enter on the untouched proposal confirms it early (no recap).
             self._finalize()
             return
         if not self._all_answered:
@@ -1757,6 +1975,11 @@ class StructuredAskUserWidget(Vertical):
     def _on_input_changed(self, event: Input.Changed) -> None:
         """Update the custom-empty hint when the custom input text changes."""
         if event.input is self._custom_input:
+            if self._confirm_proposing and str(
+                event.input.value or ""
+            ).strip() != self._custom_texts.get(self._current_q, ""):
+                # Editing the proposed free text is a take-over.
+                self._take_over()
             try:
                 hint = self.query_one("#saq-custom-hint", Static)
                 text = str(event.input.value or "").strip()

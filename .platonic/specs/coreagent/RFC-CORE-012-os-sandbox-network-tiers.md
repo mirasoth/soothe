@@ -2,7 +2,8 @@
 
 **RFC**: 908
 **Title**: os_sandbox Network Access Tiers — Loopback, Local Network, Public
-**Status**: Draft
+**Status**: Deprecated
+**Superseded By**: [RFC-CORE-013](RFC-CORE-013-unified-sandbox-network-policy.md) (2026-12-02 — backend-neutral `sandbox.network` intent, capability negotiation, two-column posture; hard cut, legacy `network` keys are migration errors)
 **Kind**: Architecture Design
 **Created**: 2026-12-01
 **Authors**: Xiaming Chen

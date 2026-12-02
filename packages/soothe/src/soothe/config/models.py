@@ -1426,12 +1426,15 @@ class InlineGateConfig(BaseModel):
 class AskUserGateConfig(BaseModel):
     """`AskUserGateMiddleware` inline veritas fast-path config.
 
-    When enabled and clarification mode is `auto`, the gate answers
-    confident `ask_user` questions inline (synthetic `ToolMessage`, zero
-    interrupts) and defers everything else to the station with a
-    `gate_deferred` marker so veritas never runs twice. Model, prompt,
-    context depth, and the confidence threshold reuse the existing
-    `agent.veritas` / `agent.clarification.auto_min_confidence` values.
+    When enabled and clarification mode is `auto`, the gate runs veritas
+    inline on `ask_user` calls. Without an attached human it answers
+    confident questions inline (synthetic `ToolMessage`, zero interrupts).
+    With an attached human the confident answer is proposed to the human
+    instead: the call is deferred to the station with a `gate_deferred`
+    marker carrying `auto_answer`, so veritas never runs twice and the human
+    gets a confirm window. Model, prompt, context depth, and the confidence
+    threshold reuse the existing `agent.veritas` /
+    `agent.clarification.auto_min_confidence` values.
     """
 
     enabled: bool = True
@@ -1472,10 +1475,17 @@ class ClarificationConfig(BaseModel):
     callers that want a clarification must emit an `ask_user` interrupt.
     """
 
-    auto_min_confidence: float = Field(default=0.4, ge=0.0, le=1.0)
+    auto_min_confidence: float = Field(default=0.65, ge=0.0, le=1.0)
     """Below this confidence, `AutoClarificationPolicy` treats the result as a
     failure and applies the fallback path (TUI: degrade to manual; autopilot:
-    retry)."""
+    retry). Shared by the ask_user middleware gate and the station policy."""
+
+    auto_confirm_timeout_s: float = Field(default=10.0, ge=0.0)
+    """Seconds a confident veritas answer is *proposed* to an attached human
+    before it applies (IG-SLP-017). The surface preselects the proposal and
+    counts down; any edit stops the timer and turns the request into a human
+    gate. `0` disables the window: the veritas answer applies immediately.
+    Ignored without an attached human (autopilot)."""
 
     degrade_to_manual_on_failure: bool = True
     """When True and a human is attached (TUI), route *all* veritas failures

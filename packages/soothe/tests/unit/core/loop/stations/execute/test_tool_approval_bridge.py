@@ -250,13 +250,14 @@ def test_build_clarification_resume_payload_non_instructive_reject_no_message() 
 
 
 def test_auto_policy_routes_tool_approval_to_human() -> None:
-    """tool_approval is hardcoded to route to the human relay;
-    the force_manual_origins whitelist no longer exists."""
-    from soothe.sloop.clarification.auto import _HUMAN_GATE_ORIGINS
+    """tool_approval without a human is a human gate (gate_kinds owns the set);
+    with a human it is an auto_confirm proposal the human must confirm."""
+    from soothe.sloop.clarification.gate_kinds import HUMAN_GATE_ORIGINS, classify_gate
 
-    # tool_approval is NOT in _HUMAN_GATE_ORIGINS (it has its own branch), but
-    # it routes to the human relay via the dedicated _answer_tool_approval path.
-    assert ORIGIN_TOOL_APPROVAL not in _HUMAN_GATE_ORIGINS
-    assert "plan_mode_review" in _HUMAN_GATE_ORIGINS
-    assert "rail_pause" in _HUMAN_GATE_ORIGINS
-    assert "execute" not in _HUMAN_GATE_ORIGINS
+    assert ORIGIN_TOOL_APPROVAL not in HUMAN_GATE_ORIGINS
+    assert classify_gate(ORIGIN_TOOL_APPROVAL, human_attached=True) == "auto_confirm"
+    assert classify_gate(ORIGIN_TOOL_APPROVAL, human_attached=False) == "human"
+    assert "plan_mode_review" in HUMAN_GATE_ORIGINS
+    assert "rail_pause" in HUMAN_GATE_ORIGINS
+    assert "coverage_gate" in HUMAN_GATE_ORIGINS
+    assert "execute" not in HUMAN_GATE_ORIGINS

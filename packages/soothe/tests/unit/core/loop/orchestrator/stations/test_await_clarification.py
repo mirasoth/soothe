@@ -642,3 +642,22 @@ async def test_first_turn_without_goal_record_skips_mark_safely() -> None:
     result = await node_await_clarification(ctx, _pending_state())
     assert result["relay_state"]["answers"]
     assert ctx.state_manager.mark_calls == []
+
+
+async def test_answered_event_carries_the_answers_for_surface_cleanup() -> None:
+    """IG-SLP-017: a surface holding an un-submitted card can close it from the
+    answered event alone (the original 'awaiting your answer' stale-card bug)."""
+    policy = _InteractivePolicyStub(
+        ClarificationAnswer(answers=("auth flows",), source="veritas", confidence=0.8)
+    )
+    ctx = _StubCtx(policy=policy)
+
+    await node_await_clarification(ctx, _pending_state())
+
+    answered = [p for n, p in ctx.emitted if n == "clarification_answered"]
+    assert len(answered) == 1
+    assert answered[0]["answers"] == ["auth flows"]
+    assert answered[0]["questions"] == ["What aspect to refine?"]
+    assert answered[0]["origin_node"] == "execute"
+    assert answered[0]["gate"] == "auto_confirm"  # execute origin under a human
+    assert answered[0]["source"] == "veritas"

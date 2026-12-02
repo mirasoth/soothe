@@ -6,6 +6,10 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from soothe.sloop.clarification.approval_options import decision_options
+from soothe.sloop.clarification.gate_kinds import (
+    METADATA_AUTO_ANSWER,
+    METADATA_AUTO_CONFIDENCE,
+)
 from soothe.sloop.clarification.interrupt_kinds import (
     INTERRUPT_TYPE_ASK_USER,
     InterruptKind,
@@ -59,6 +63,20 @@ class ClarificationDetector:
             raw_kind = value.get("gate_deferred_kind")
             if isinstance(raw_kind, str) and raw_kind.strip():
                 metadata["gate_deferred_kind"] = raw_kind
+            # IG-SLP-017: a confident answer awaiting the human's confirmation
+            # rides on the interrupt; persist it on the request so it survives
+            # the relay checkpoint into the resume turn.
+            raw_proposal = value.get(METADATA_AUTO_ANSWER)
+            if isinstance(raw_proposal, list) and raw_proposal:
+                metadata[METADATA_AUTO_ANSWER] = [str(a) for a in raw_proposal]
+                raw_confidence = value.get(METADATA_AUTO_CONFIDENCE)
+                if isinstance(raw_confidence, (int, float)) and not isinstance(
+                    raw_confidence, bool
+                ):
+                    metadata[METADATA_AUTO_CONFIDENCE] = float(raw_confidence)
+                raw_rationale = value.get("auto_rationale")
+                if isinstance(raw_rationale, str) and raw_rationale.strip():
+                    metadata["auto_rationale"] = raw_rationale
         return ClarificationRequest(
             questions=questions,
             origin_node=origin_node,

@@ -7,15 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Veritas auto-answers are now proposed to the human instead of being applied silently (IG-SLP-017). With a human attached, a confident veritas answer to an `ask_user` question is shown on a TUI card preselected with the proposal and a **10 s countdown** (`agent.clarification.auto_confirm_timeout_s`, `0` disables the window). Any edit — moving the cursor, picking another option, changing the free text — stops the countdown and turns the request into a human gate; Enter confirms the proposal early; expiry submits it through the normal answer turn, recorded as `source=veritas` with `auto_answer_confirmed` in the audit. The ACP channel runs the same window on `elicitation/create` and applies the proposal when the client does not answer in time.
+- Tool approvals take the same confirm path: with a human attached, veritas (or its decision fast path) proposes `Approve` / `Reject` / `Approve & remember`, preselected on the approval card with the same countdown. A token outside the decision vocabulary is not proposed (plain human gate), the confirm window disabled means a plain human gate, and without a human attached tool approval is never granted by veritas.
+
+### Changed
+
+- Clarification gates are classified in one place (`sloop.clarification.gate_kinds`): `plan_mode_review`, `rail_pause` and — new — `coverage_gate` are **human gates** that never reach veritas; `ask_user` and tool approvals with a human attached are veritas proposals with a confirm window; without a human the veritas answer applies immediately for `ask_user`, while tool approval stays a human gate. The ask_user middleware gate, the station policy, both `clarification_requested` emitters and the TUI all read this classifier; the middleware no longer answers confident `ask_user` calls inline when a human is attached, and the duplicated veritas result classification is shared. In autopilot a coverage gate now follows the human-gate ladder (retry sentinel when opted in, otherwise the goal parks until a human connects) instead of being answered by veritas.
+- `agent.clarification.auto_min_confidence` defaults to **0.65** (was 0.4).
+- `clarification_answered` events carry `questions`, `answers`, `origin_node`, `step_id` and `gate` so a surface holding an open card can close it; the TUI marks such a card answered instead of leaving it at "Awaiting your answer".
+- The skill-loading message card is simplified: the `User request: …` row is removed (the card now shows only the title row and the skill description), and body expansion toggles only from a click on the title row — clicks on the description or rendered body no longer expand the card, matching the step card's title-row click behavior. The Ctrl+O toggle is unchanged.
+
 ### Fixed
 
 - A clarification answer (ask_user, coverage gate, plan-mode review) now resumes the parked goal record in place instead of minting a new goal record. Previously the new record's id (`…_goal_1`) mismatched the ids the relay inbox entry and scratch projection were tagged with (`…_goal_0`), so the relay's stale-goal filters dropped the parked clarification and scratch on hydration — leaving the loop without a decision and cascading three fatal errors ("Execute without decision" → "Record iteration without plan/decision" → "Goal completion reached without plan result") while the human answer was discarded.
 - Resume replays of veritas-arbitrated clarifications (e.g. coverage gates) no longer re-run the veritas LLM on the answer turn; the recorded human answer is consumed directly through the interactive relay, saving a wasted LLM round trip.
 - A terminal execute fatal (no decision on scratch) routes straight to FINALIZE instead of cascading through record/reconcile, which fatal on the same empty scratch. Step-level fatals keep the record → reconcile → root_eval recovery flow.
-
-### Changed
-
-- The skill-loading message card is simplified: the `User request: …` row is removed (the card now shows only the title row and the skill description), and body expansion toggles only from a click on the title row — clicks on the description or rendered body no longer expand the card, matching the step card's title-row click behavior. The Ctrl+O toggle is unchanged.
 
 ## [1.4.3] - 2026-12-01
 

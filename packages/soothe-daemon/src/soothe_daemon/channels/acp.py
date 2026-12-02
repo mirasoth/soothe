@@ -1041,6 +1041,33 @@ def _clarification_elicitation_params(
     }
 
 
+def _auto_answer_from_event(
+    data: dict[str, Any], question_count: int
+) -> tuple[list[str] | None, float]:
+    """Read the veritas proposal from a `clarification_requested` payload.
+
+    Returns `(answers, confirm_timeout_s)`; `(None, 0.0)` when the request is
+    a plain human gate or the proposal is malformed.
+    """
+    if str(data.get("mode") or "") != "auto_confirm":
+        return None, 0.0
+    raw = data.get("auto_answer")
+    if not isinstance(raw, list) or len(raw) != question_count:
+        return None, 0.0
+    answers: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            return None, 0.0
+        answers.append(item.strip())
+    try:
+        timeout = float(data.get("confirm_timeout_s") or 0.0)
+    except (TypeError, ValueError):
+        return None, 0.0
+    if timeout <= 0:
+        return None, 0.0
+    return answers, timeout
+
+
 def _clarification_answers_from_response(
     response: dict[str, Any],
     questions: list[Any],
@@ -3352,8 +3379,20 @@ class ACPChannel(Channel):
         if not isinstance(questions, list) or not questions:
             return False
 
+        # IG-SLP-017: a confident veritas answer rides on the event as a
+        # proposal; it applies when the client does not answer in time.
+        auto_answer, confirm_timeout_s = _auto_answer_from_event(data, len(questions))
+
         state = self._get_state(_current_connection.get())
-        if not state.client_supports_form_elicitation:
+        request_id = self._next_request_id
+        self._next_request_id += 1
+        fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        # `pending_permissions` is really "outbound client requests awaiting a
+        # reply" — `_handle_response` routes purely by request id — so an
+        # elicitation shares it rather than duplicating the plumbing.
+        state.pending_permissions[request_id] = fut
+
+        if not state.client_supports_form_elicitation and auto_answer is None:
             # ACP says to treat an omitted capability as unsupported, so an
             # elicitation would be dropped on the floor. Leave the question
             # unasked (the previous behaviour) rather than park the turn on a
@@ -3364,30 +3403,25 @@ class ACPChannel(Channel):
                 session_id,
                 origin_node,
             )
+            state.pending_permissions.pop(request_id, None)
             return True
 
-        request_id = self._next_request_id
-        self._next_request_id += 1
-        fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
-        # `pending_permissions` is really "outbound client requests awaiting a
-        # reply" — `_handle_response` routes purely by request id — so an
-        # elicitation shares it rather than duplicating the plumbing.
-        state.pending_permissions[request_id] = fut
-
         logger.info(
-            "[ACP] Clarification request: session=%s, origin=%s, questions=%d",
+            "[ACP] Clarification request: session=%s, origin=%s, questions=%d, proposal=%s",
             session_id,
             origin_node,
             len(questions),
+            "yes" if auto_answer is not None else "no",
         )
-        await self._write_jsonrpc(
-            {
-                "jsonrpc": "2.0",
-                "id": request_id,
-                "method": "elicitation/create",
-                "params": _clarification_elicitation_params(session_id, questions),
-            }
-        )
+        if state.client_supports_form_elicitation:
+            await self._write_jsonrpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "elicitation/create",
+                    "params": _clarification_elicitation_params(session_id, questions),
+                }
+            )
 
         # Deliberately not awaited inline: the turn that raised the question is
         # still running on this consumer, and blocking here would withhold its
@@ -3400,6 +3434,8 @@ class ACPChannel(Channel):
                 questions=questions,
                 origin_node=origin_node,
                 plan_path=str(data.get("plan_path") or ""),
+                auto_answer=auto_answer,
+                confirm_timeout_s=confirm_timeout_s,
             )
         )
         self._clarification_tasks.add(task)
@@ -3415,6 +3451,8 @@ class ACPChannel(Channel):
         questions: list[Any],
         origin_node: str,
         plan_path: str,
+        auto_answer: list[str] | None = None,
+        confirm_timeout_s: float = 0.0,
     ) -> None:
         """Await the client's answer and submit it as a clarification turn.
 
@@ -3422,17 +3460,34 @@ class ACPChannel(Channel):
         ordinary turn carrying `clarification_answers` — the same way its own CLI
         answers — and the `clarification_answer` flag is what routes that turn
         into the suspended graph instead of starting a new goal.
+
+        With `auto_answer` the wait is a confirm window: a reply inside it is
+        the human's answer, and expiry applies the veritas proposal.
         """
+        proposing = auto_answer is not None and confirm_timeout_s > 0
         try:
-            response = await asyncio.wait_for(fut, timeout=_PERMISSION_TIMEOUT_S)
+            response = await asyncio.wait_for(
+                fut, timeout=confirm_timeout_s if proposing else _PERMISSION_TIMEOUT_S
+            )
         except TimeoutError:
-            logger.warning("[ACP] Clarification timed out for session=%s", session_id)
-            return
+            if not proposing:
+                logger.warning("[ACP] Clarification timed out for session=%s", session_id)
+                return
+            logger.info(
+                "[ACP] Clarification confirm window expired for session=%s; "
+                "applying the veritas answer",
+                session_id,
+            )
+            response = {"action": "accept", "content": {"answers": list(auto_answer or [])}}
         except asyncio.CancelledError:
             logger.info("[ACP] Clarification cancelled for session=%s", session_id)
             return
 
         answers = _clarification_answers_from_response(response, questions)
+        if answers is None and proposing:
+            # Any dismissal inside the window is a non-answer from the human;
+            # the proposal still stands.
+            answers = list(auto_answer or [])
         if answers is None:
             # Dismissed: Soothe raises `ClarificationDeferredError` for "no
             # answer", which is the honest outcome. Never invent one — for plan

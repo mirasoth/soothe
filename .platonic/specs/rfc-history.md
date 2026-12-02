@@ -2,8 +2,8 @@
 
 This document tracks the chronological evolution of RFCs in the Soothe project.
 
-**Last Updated**: 2026-12-01
-**Total RFCs**: 99 (80 active + 19 archived)
+**Last Updated**: 2026-12-02
+**Total RFCs**: 100 (81 active + 19 archived)
 
 > Summary statistics (by status and kind) live in [rfc-index.md](rfc-index.md).
 > The RFC lifecycle (Draft → Proposed → Accepted → Implemented → Deprecated →
@@ -11,6 +11,76 @@ This document tracks the chronological evolution of RFCs in the Soothe project.
 > `rfc-index.md`.
 
 ## Recent Changes
+
+### 2026-12-02 (RFC-CORE-013 unified sandbox network policy)
+
+- **RFC-CORE-013 — Added**: Unified Sandbox Network Policy — Backend-Neutral
+  Intent, Capability Negotiation, Honest Posture (Architecture Design,
+  Draft). Supersedes RFC-CORE-012 after a three-round design review of the
+  2026-12-02 unified sandbox network policy draft (enforced-column
+  vocabulary, feasibility-before-ranking negotiation, hard cut without a
+  compatibility window, `local_network` → `lan` rename):
+  - Policy moves out of backend sub-configs into a single backend-neutral
+    `security.sandbox.network` **intent object**: a closed class registry
+    (`loopback` / `lan` / `public` / `metadata` / `multicast`), three-state
+    rules (`allow` / `deny` / `unmanaged`), refinements (`loopback_ports`,
+    `domains`, `unix_sockets`, `dns`), a `strict` switch inferred from
+    whether a policy was written, and an `enforcement` block that carries
+    wiring only. Unnamed classes are `unmanaged`; there is no hidden default
+    that invents intent.
+  - The whole `SandboxConfig` block is **relocated under the `security`
+    section** (`sandbox.*` → `security.sandbox.*`), so the security-relevant
+    config surface lives in one place; the top-level `sandbox:` key is part
+    of the hard cut and becomes a migration error (this also supersedes
+    RFC-CORE-011's configuration location; its backend semantics are
+    unchanged).
+  - Backends publish **capabilities as data** (`NetworkCapabilities`:
+    `provides` / `selectable` per class, scope, bypass surface,
+    verification), and one pure `negotiate()` filters infeasible mechanisms
+    **before** ranking (a written `allow` with no feasible mechanism is
+    fatal; a weaker native tier can never win a tiebreak and then raise
+    while a satisfying relay is available). Probes are injected so the
+    negotiation module performs no I/O.
+  - The posture becomes a **two-column ledger**: `intent` and `enforced`
+    never share fields; `enforced` states reachability facts (`allow` /
+    `deny`) and never reuses `unmanaged`; `uncontrolled` lists what the
+    mechanism has no handle on; `gaps == written deny ∧ enforced allow`.
+    This removes the RFC-CORE-012 conflation where `local_network: true`
+    could mean either "operator allowed it" or "platform could not deny it",
+    and fixes the RFC-CORE-012 docstring claim that metadata endpoints are
+    denied in every tier.
+  - Two mechanisms become capability providers: `relay` (bwrap netns + UDS
+    egress relay + libc shim, `verification: runtime`) and `external`
+    (k8s NetworkPolicy / CNI / Kata VM firewall, mandatory `attestation_ref`,
+    `verification: static` — an attestation is a claim, not a runtime
+    proof). The flowjet egress-relay design is demoted to a mechanism
+    implementation note; policy ownership stays with soothe-nano and this
+    RFC. ArcBox's SDK network bool is derived from the plan.
+  - Error timing follows knowledge: backend-independent rules at load,
+    probed-tier capability rules at construction, class satisfaction at
+    negotiation; backends re-raise with their own exception type so
+    existing callers keep matching.
+  - **Hard cut** (single release): the legacy top-level `sandbox:` block and
+    its `backend.os_sandbox.network` / `backend.arcbox.network` / `egress`
+    keys, plus boolean `security.sandbox.network`, are load-time migration
+    errors naming the new location (the `_reject_legacy_egress_key`
+    pattern); no dual-read window, no `schema` field, no boolean shortcuts.
+    The class formerly named `local_network` is `lan`.
+  - Carried forward from RFC-CORE-012: probed Seatbelt grammar facts (§5.2
+    there → §5.3 here), jurisdiction (§5.10 → §5.10), and the IPv4-mapped /
+    UDP / multicast open questions. Open here: `strict` vs
+    `verification: static`, `deny_cidrs` load-time coverage, deployment
+    generator ownership, backend-config discriminated union.
+  - Implementation tracked in
+    [IG-CORE-015](../impl/coreagent/IG-CORE-015-unified-sandbox-network-policy.md)
+    (pure `sandbox/network.py` + negotiation, config relocation to
+    `security.sandbox` with legacy-key rejection, os_local/arcbox/factory/
+    builder rewiring with Seatbelt byte-parity, bwrap relay wiring, host
+    config rewrites; flowjet settings accessor recorded as a floor-bump
+    follow-up).
+- **RFC-CORE-012 — Deprecated**: superseded by RFC-CORE-013 (configuration
+  location, boolean switches, per-tier refusal matrix, and boolean posture
+  replaced). Implementation of its relay non-goal lands under RFC-CORE-013.
 
 ### 2026-12-01 (RFC-CORE-012 os_sandbox network tiers)
 

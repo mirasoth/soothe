@@ -1314,14 +1314,20 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
         step_id_for_card = ""
         if head_entry.resume_ticket is not None:
             step_id_for_card = str(getattr(head_entry.resume_ticket, "step_id", "") or "")
+        from soothe.sloop.clarification.gate_kinds import build_requested_payload
+
+        # `gate_kinds` owns the mode: a human gate announces `manual`, a
+        # request veritas already answered announces `auto_confirm` with the
+        # proposal so the surface can start its confirm window here, and an
+        # unanswered auto request announces `auto` (the station re-announces
+        # once veritas has answered or deferred).
         await ctx.emit(
             "clarification_requested",
-            {
-                "questions": list(head_request.questions),
-                "origin_node": head_request.origin_node,
-                "mode": "manual",
-                "step_id": step_id_for_card,
-            },
+            build_requested_payload(
+                getattr(ctx, "clarification_policy", None),
+                head_request,
+                step_id=step_id_for_card,
+            ),
         )
 
         logger.info(

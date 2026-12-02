@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -43,6 +44,11 @@ def _request(*, origin_node: str = ORIGIN_EXECUTE) -> ClarificationRequest:
     )
 
 
+_APPROVAL_META: dict[str, Any] = {
+    "action_requests": [{"name": "run_command", "args": {"command": "pytest -xvs"}}]
+}
+
+
 def _tool_approval_request(command: str) -> ClarificationRequest:
     return ClarificationRequest(
         questions=("Approve run_command?",),
@@ -60,7 +66,7 @@ def _tool_approval_request(command: str) -> ClarificationRequest:
             active_skills=(),
             active_mcp_servers=(),
         ),
-        metadata={"action_requests": [{"name": "run_command", "args": {"command": command}}]},
+        metadata=_APPROVAL_META,
     )
 
 
@@ -93,16 +99,21 @@ class _AnnounceFallback:
         self.answer_calls = 0
         self.upgrade_calls = 0
         self.upgrade_announces: list[bool] = []
+        self.upgrade_kwargs: list[dict[str, Any]] = []
 
     async def answer(self, request: ClarificationRequest) -> ClarificationAnswer:
         self.answer_calls += 1
         return self._answer
 
     async def answer_as_manual_fallback(
-        self, request: ClarificationRequest, *, announce: bool = True
+        self, request: ClarificationRequest, *, announce: bool = True, **kwargs: Any
     ) -> ClarificationAnswer:
         self.upgrade_calls += 1
         self.upgrade_announces.append(announce)
+        self.upgrade_kwargs.append(kwargs)
+        auto = kwargs.get("auto_answer")
+        if auto is not None:
+            return ClarificationAnswer(answers=tuple(auto), source="veritas")
         return self._answer
 
 
@@ -496,27 +507,75 @@ async def test_rail_pause_uses_fallback_and_skips_veritas() -> None:
 
 
 @pytest.mark.asyncio
-async def test_coverage_gate_routes_to_veritas() -> None:
-    """coverage_gate is NOT a human gate — veritas determines."""
+async def test_coverage_gate_is_a_human_gate() -> None:
+    """coverage_gate (direction choice) never reaches veritas (IG-SLP-017)."""
     calls: list[ClarificationRequest] = []
 
     async def _veritas(req: ClarificationRequest) -> VeritasAnswerSchema:
         calls.append(req)
         return VeritasAnswerSchema(answers=["go"], confidence=0.9, defer=False)
 
-    policy = AutoClarificationPolicy(_veritas)
+    fallback = _AnnounceFallback()
+    policy = AutoClarificationPolicy(_veritas, interactive_fallback=fallback)
     request = _request(origin_node=ORIGIN_COVERAGE_GATE)
     ans = await policy.answer(request)
+    assert ans.source == "human"
+    assert calls == []
+    assert fallback.answer_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_confident_veritas_is_proposed_to_an_attached_human() -> None:
+    """With a human attached, a confident answer is a proposal, not a verdict."""
+    fallback = _AnnounceFallback()
+    policy = AutoClarificationPolicy(
+        _veritas_returning(
+            VeritasAnswerSchema(answers=["auth flows"], confidence=0.9, defer=False, rationale="r")
+        ),
+        interactive_fallback=fallback,
+    )
+    ans = await policy.answer(_request())
+    assert ans.source == "veritas"  # the stub echoes the proposal
+    assert fallback.upgrade_kwargs[0]["auto_answer"] == ("auth flows",)
+    assert fallback.upgrade_kwargs[0]["auto_confidence"] == pytest.approx(0.9)
+    assert fallback.upgrade_announces == [True]
+
+
+@pytest.mark.asyncio
+async def test_confirm_window_disabled_applies_veritas_immediately() -> None:
+    """`auto_confirm_timeout_s=0` keeps the pre-IG-SLP-017 immediate apply."""
+    fallback = _AnnounceFallback()
+    policy = AutoClarificationPolicy(
+        _veritas_returning(
+            VeritasAnswerSchema(answers=["auth flows"], confidence=0.9, defer=False)
+        ),
+        interactive_fallback=fallback,
+        confirm_timeout_s=0,
+    )
+    ans = await policy.answer(_request())
     assert ans.source == "veritas"
-    assert calls == [request]
+    assert fallback.upgrade_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_low_confidence_veritas_degrades_to_human() -> None:
+    """0.64 is below the 0.65 bar: the human decides."""
+    fallback = _AnnounceFallback()
+    policy = AutoClarificationPolicy(
+        _veritas_returning(VeritasAnswerSchema(answers=["guess"], confidence=0.64, defer=False)),
+        interactive_fallback=fallback,
+    )
+    ans = await policy.answer(_request())
+    assert ans.source == "human"
+    assert fallback.upgrade_calls == 1
 
 
 @pytest.mark.asyncio
 async def test_resume_replay_skips_veritas_and_consumes_human_answer() -> None:
-    """A resume replay must NOT re-run veritas on an already-deferred gate.
+    """A resume replay must NOT re-run veritas on an already-parked gate.
 
-    Regression for the coverage-gate resume: the park happened because
-    veritas deferred the request; re-running the LLM on the resume turn
+    Regression for the coverage-gate resume: the park happened because the
+    request was waiting for the human; re-running the LLM on the resume turn
     answered the same question again (a wasted round trip) before degrading
     to the relay that consumes the recorded human answer anyway. With the
     fix, the resume replay delegates straight to the interactive fallback
@@ -533,7 +592,7 @@ async def test_resume_replay_skips_veritas_and_consumes_human_answer() -> None:
 
     fallback = _AnnounceFallback()
     policy = AutoClarificationPolicy(_veritas, interactive_fallback=fallback)
-    request = _request(origin_node=ORIGIN_COVERAGE_GATE)
+    request = _request(origin_node=ORIGIN_EXECUTE)
     request = replace(request, metadata={**request.metadata, "resume_turn": True})
 
     ans = await policy.answer(request)
@@ -560,13 +619,61 @@ async def test_resume_replay_without_fallback_still_runs_veritas() -> None:
         return VeritasAnswerSchema(answers=["go"], confidence=0.9, defer=False)
 
     policy = AutoClarificationPolicy(_veritas)
-    request = _request(origin_node=ORIGIN_COVERAGE_GATE)
+    request = _request(origin_node=ORIGIN_EXECUTE)
     request = replace(request, metadata={**request.metadata, "resume_turn": True})
 
     ans = await policy.answer(request)
 
     assert ans.source == "veritas"
     assert calls == [request]
+
+
+@pytest.mark.asyncio
+async def test_gate_deferred_proposal_is_forwarded_to_the_human() -> None:
+    """A middleware proposal on the metadata is re-announced as a confirm window."""
+    fallback = _AnnounceFallback()
+    policy = AutoClarificationPolicy(
+        _veritas_returning(VeritasAnswerSchema(answers=["never"], confidence=0.99)),
+        interactive_fallback=fallback,
+    )
+    request = _request()
+    request = replace(
+        request,
+        metadata={
+            "gate_deferred": True,
+            "gate_deferred_kind": "auto_confirm",
+            "auto_answer": ["yes"],
+            "auto_confidence": 0.8,
+        },
+    )
+    ans = await policy.answer(request)
+    assert ans.source == "veritas"  # the stub echoes the proposal
+    assert fallback.upgrade_kwargs[0]["auto_answer"] == ("yes",)
+    assert fallback.upgrade_kwargs[0]["auto_confidence"] == pytest.approx(0.8)
+    assert fallback.upgrade_kwargs[0]["confirm_timeout_s"] == 10.0
+    assert fallback.upgrade_announces == [True]
+
+
+@pytest.mark.asyncio
+async def test_gate_deferred_proposal_applies_without_a_human() -> None:
+    """Nobody can confirm the proposal: the veritas answer stands."""
+    policy = AutoClarificationPolicy(
+        _veritas_returning(VeritasAnswerSchema(answers=["never"], confidence=0.99))
+    )
+    request = _request()
+    request = replace(
+        request,
+        metadata={
+            "gate_deferred": True,
+            "gate_deferred_kind": "auto_confirm",
+            "auto_answer": ["yes"],
+            "auto_confidence": 0.8,
+        },
+    )
+    ans = await policy.answer(request)
+    assert ans.source == "veritas"
+    assert ans.answers == ("yes",)
+    assert ans.confidence == pytest.approx(0.8)
 
 
 @pytest.mark.asyncio
@@ -621,21 +728,82 @@ async def test_human_gate_does_not_affect_veritas_origins() -> None:
 # ---- tool_approval routing (RFC-634: middleware-originated interrupts) ----
 
 
-@pytest.mark.asyncio
-async def test_tool_approval_routes_to_interactive_fallback() -> None:
-    """A middleware tool_approval interrupt goes straight to the human relay —
-    the gate already resolved deterministic verdicts inline, so veritas never
-    runs for this origin."""
+_APPROVAL_QUESTION: dict[str, Any] = {
+    "question": "Approve run_command?",
+    "header": "Approve run_command",
+    "options": [
+        {"label": "Approve", "description": ""},
+        {"label": "Reject", "description": ""},
+        {"label": "Approve & remember", "description": ""},
+    ],
+}
 
+
+def _structured_tool_approval_request() -> ClarificationRequest:
+    return replace(_tool_approval_request("pytest -xvs"), questions=(_APPROVAL_QUESTION,))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("token", "label"),
+    [("approve", "Approve"), ("deny", "Reject"), ("Approve & remember", "Approve & remember")],
+)
+async def test_tool_approval_proposes_the_veritas_decision(token: str, label: str) -> None:
+    """With a human attached veritas decides and the human confirms (IG-SLP-017).
+
+    The proposal is the card's option label so the surface can preselect it
+    and the resumed answer compares verbatim.
+    """
+    fallback = _AnnounceFallback()
+    policy = AutoClarificationPolicy(
+        _veritas_returning(VeritasAnswerSchema(answers=[token], confidence=0.9, defer=False)),
+        interactive_fallback=fallback,
+    )
+    ans = await policy.answer(_structured_tool_approval_request())
+    assert fallback.upgrade_kwargs[0]["auto_answer"] == (label,)
+    assert fallback.upgrade_kwargs[0]["confirm_timeout_s"] == 10.0
+    assert fallback.upgrade_announces == [True]
+    assert ans.source == "veritas"
+
+
+@pytest.mark.asyncio
+async def test_tool_approval_unrecognized_veritas_answer_is_a_human_gate() -> None:
+    fallback = _AnnounceFallback()
+    policy = AutoClarificationPolicy(
+        _veritas_returning(VeritasAnswerSchema(answers=["maybe"], confidence=0.95)),
+        interactive_fallback=fallback,
+    )
+    await policy.answer(_structured_tool_approval_request())
+    assert fallback.upgrade_kwargs == [{}]  # plain relay, no proposal
+
+
+@pytest.mark.asyncio
+async def test_tool_approval_never_applies_without_a_confirmation() -> None:
+    """Window disabled with a human attached: plain human gate, never a grant."""
+    fallback = _AnnounceFallback()
+    policy = AutoClarificationPolicy(
+        _veritas_returning(VeritasAnswerSchema(answers=["approve"], confidence=0.99)),
+        interactive_fallback=fallback,
+        confirm_timeout_s=0,
+    )
+    ans = await policy.answer(_structured_tool_approval_request())
+    assert fallback.upgrade_kwargs == [{}]
+    assert ans.source == "human"
+
+
+@pytest.mark.asyncio
+async def test_tool_approval_resume_replay_skips_veritas() -> None:
     async def _veritas(_req: ClarificationRequest) -> VeritasAnswerSchema:
-        raise AssertionError("veritas must not run for tool_approval origins")
+        raise AssertionError("resume replay must not re-run veritas")
 
     fallback = _AnnounceFallback()
     policy = AutoClarificationPolicy(_veritas, interactive_fallback=fallback)
-    ans = await policy.answer(_tool_approval_request("pytest -xvs"))
-    assert ans is fallback._answer  # noqa: SLF001
-    assert fallback.upgrade_announces == [True]
-    assert fallback.answer_calls == 0
+    request = replace(
+        _structured_tool_approval_request(), metadata={"resume_turn": True, **_APPROVAL_META}
+    )
+    ans = await policy.answer(request)
+    assert fallback.upgrade_announces == [False]
+    assert ans.source == "human"
 
 
 @pytest.mark.asyncio

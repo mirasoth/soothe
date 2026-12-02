@@ -1,11 +1,15 @@
 """Inline veritas fast path for `ask_user` tool calls.
 
-`AskUserGateMiddleware` runs veritas in ``aafter_model`` and answers
-confident questions with a synthetic `ToolMessage` (zero interrupts).
-Defer / failure outcomes are re-emitted as a ``gate_deferred`` interrupt
-so the station skips its own veritas call; without an attached human they
-hard-defer (goal parks in awaiting_clarification) unless the operator
-opted into `autopilot_retry_on_fail`.
+`AskUserGateMiddleware` runs veritas in ``aafter_model`` and, when no human
+is attached (or the step runs in bypass mode), answers confident questions
+with a synthetic `ToolMessage` (zero interrupts). With a human attached a
+confident answer is *proposed*: it rides on the ``gate_deferred`` interrupt
+as ``auto_answer`` so the station parks on the interactive relay and the
+human can confirm or override it (IG-SLP-017). Defer / failure outcomes are
+re-emitted as a ``gate_deferred`` interrupt too, so the station skips its
+own veritas call; without an attached human they hard-defer (goal parks in
+awaiting_clarification) unless the operator opted into
+`autopilot_retry_on_fail`.
 
 Channel closure invariants (IG-LOOP-018): every ask_user question ends in
 exactly one of — a veritas answer, a human answer, an explicit unanswered
@@ -27,6 +31,14 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.types import interrupt
 
 from soothe.events.catalog import CLARIFICATION_AUTO_ANSWERED, CLARIFICATION_UNANSWERED
+from soothe.sloop.clarification.auto import DEFAULT_MIN_CONFIDENCE
+from soothe.sloop.clarification.gate_kinds import (
+    METADATA_AUTO_ANSWER,
+    METADATA_AUTO_CONFIDENCE,
+    classify_gate,
+    classify_veritas_result,
+    veritas_answers,
+)
 from soothe.sloop.clarification.interrupt_kinds import INTERRUPT_TYPE_ASK_USER
 from soothe.sloop.clarification.origins import ORIGIN_EXECUTE
 from soothe.sloop.clarification.protocol import (
@@ -34,16 +46,13 @@ from soothe.sloop.clarification.protocol import (
     LoopStateView,
 )
 from soothe.sloop.middleware.auto_mode_context import AutoModeContext
-from soothe.subagents.veritas.implementation import (
-    _FORCED_DEFER_PREFIX_STRUCTURED,
-    _FORCED_DEFER_RATIONALE_QUESTION,
-)
 from soothe.subagents.veritas.schemas import VeritasAnswerSchema
 from soothe.utils.text import truncate_text
 
 logger = logging.getLogger(__name__)
 
 _ASK_USER_TOOL = "ask_user"
+GATE_KIND_AUTO_CONFIRM = "auto_confirm"
 
 # Configurable key the executor writes the per-step LoopStateView under.
 _LOOP_VIEW_KEY = "soothe_veritas_loop_view"
@@ -62,7 +71,15 @@ _NO_ANSWER_SENTINEL = "(no answer provided for this question)"
 class _GateOutcome:
     """One ask_user call's gate outcome."""
 
-    __slots__ = ("questions", "result", "kind", "failed", "inline_retry", "malformed")
+    __slots__ = (
+        "questions",
+        "result",
+        "kind",
+        "failed",
+        "inline_retry",
+        "malformed",
+        "needs_confirm",
+    )
 
     def __init__(
         self,
@@ -73,6 +90,7 @@ class _GateOutcome:
         failed: bool = False,
         inline_retry: bool = False,
         malformed: bool = False,
+        needs_confirm: bool = False,
     ) -> None:
         self.questions = questions or []
         self.result = result
@@ -80,10 +98,20 @@ class _GateOutcome:
         self.failed = failed
         self.inline_retry = inline_retry
         self.malformed = malformed
+        # IG-SLP-017: veritas answered confidently and a human is attached —
+        # the answer rides on the deferred interrupt as a proposal instead of
+        # being applied inline.
+        self.needs_confirm = needs_confirm
 
     @property
     def confident(self) -> bool:
-        return self.result is not None and self.kind is None and not self.failed
+        """True when the outcome resolves inline without a human."""
+        return (
+            self.result is not None
+            and self.kind is None
+            and not self.failed
+            and not self.needs_confirm
+        )
 
 
 class AskUserGateMiddleware(AgentMiddleware):
@@ -93,7 +121,7 @@ class AskUserGateMiddleware(AgentMiddleware):
         self,
         veritas_answer: Any,
         *,
-        min_confidence: float = 0.4,
+        min_confidence: float = DEFAULT_MIN_CONFIDENCE,
         default_clarification_mode: str = "auto",
         autopilot_retry_on_fail: bool = True,
     ) -> None:
@@ -171,12 +199,24 @@ class AskUserGateMiddleware(AgentMiddleware):
         ]
         answers_by_idx: dict[int, str] = {}
         if deferred and not ctx.bypass:
-            payload = {
+            payload: dict[str, Any] = {
                 "type": INTERRUPT_TYPE_ASK_USER,
                 "questions": [q for _, _, o in deferred for q in o.questions],
                 "gate_deferred": True,
-                "gate_deferred_kind": next((o.kind for _, _, o in deferred if o.kind), "explicit"),
             }
+            proposal = _bundle_proposal(deferred)
+            if proposal is not None:
+                # Every deferred call is a confident answer awaiting the
+                # human's confirmation: the station proposes the whole set.
+                answers, confidence, rationale = proposal
+                payload["gate_deferred_kind"] = GATE_KIND_AUTO_CONFIRM
+                payload[METADATA_AUTO_ANSWER] = list(answers)
+                payload[METADATA_AUTO_CONFIDENCE] = confidence
+                payload["auto_rationale"] = rationale
+            else:
+                payload["gate_deferred_kind"] = next(
+                    (o.kind for _, _, o in deferred if o.kind), "explicit"
+                )
             resumed = interrupt(payload)
             self._distribute_answers(deferred, resumed, answers_by_idx)
 
@@ -302,11 +342,16 @@ class AskUserGateMiddleware(AgentMiddleware):
                 )
             return _GateOutcome(questions, None, "structured_output_failed", failed=True)
 
-        kind = self._classify(result)
+        kind = classify_veritas_result(result, min_confidence=self._min_confidence)
         if kind is None:
-            answers = [str(a).strip() for a in result.answers]
-            if not answers or any(not a for a in answers):
+            if veritas_answers(result) is None:
                 return _GateOutcome(questions, None, "explicit")
+            # Bypass mode never parks on the human: the gate is `auto` there.
+            gate = classify_gate(
+                request.origin_node, human_attached=ctx.human_attached and not ctx.bypass
+            )
+            if gate == "auto_confirm":
+                return _GateOutcome(questions, result, None, needs_confirm=True)
             return _GateOutcome(questions, result, None)
 
         # Defer / failure: bypass or autopilot opt-in renders the honest
@@ -320,18 +365,6 @@ class AskUserGateMiddleware(AgentMiddleware):
                 inline_retry=True,
             )
         return _GateOutcome(questions, None, kind)
-
-    def _classify(self, result: VeritasAnswerSchema) -> str | None:
-        """Resolve a veritas result to a defer kind, or `None` to accept."""
-        if result.defer:
-            if result.rationale.startswith(_FORCED_DEFER_PREFIX_STRUCTURED):
-                return "structured_output_failed"
-            if result.rationale == _FORCED_DEFER_RATIONALE_QUESTION:
-                return "answer_was_question"
-            return "explicit"
-        if result.confidence < self._min_confidence:
-            return "low_confidence"
-        return None
 
     @staticmethod
     def _extract_questions(tool_call: Any) -> list[dict[str, Any]] | None:
@@ -453,6 +486,28 @@ class AskUserGateMiddleware(AgentMiddleware):
                 )
         except Exception:  # noqa: BLE001 — observability only, never fatal
             pass
+
+
+def _bundle_proposal(
+    deferred: list[tuple[int, Any, _GateOutcome]],
+) -> tuple[tuple[str, ...], float, str] | None:
+    """Veritas proposal for a deferred bundle, or `None` for a human gate.
+
+    A bundle is proposable only when every deferred call is a confident
+    answer awaiting confirmation; one genuine defer makes the whole bundle a
+    human decision. Confidence is the minimum across the calls.
+    """
+    answers: list[str] = []
+    confidence: float | None = None
+    rationales: list[str] = []
+    for _, _, outcome in deferred:
+        if not outcome.needs_confirm or outcome.result is None:
+            return None
+        answers.extend(str(a).strip() for a in outcome.result.answers)
+        value = float(outcome.result.confidence)
+        confidence = value if confidence is None else min(confidence, value)
+        rationales.append(str(outcome.result.rationale or ""))
+    return tuple(answers), float(confidence or 0.0), " | ".join(r for r in rationales if r)
 
 
 __all__ = ["AskUserGateMiddleware"]

@@ -368,8 +368,9 @@ class TestFailSafes:
 class TestBatchMix:
     @pytest.mark.asyncio
     async def test_mixed_confident_and_deferred(self, monkeypatch) -> None:
-        """Confident calls inline-answer; deferred ones bundle into one
-        interrupt; non-ask_user calls untouched."""
+        """With a human attached every ask_user call goes to the human as one
+        bundle; a bundle that mixes a proposal with a genuine defer is a
+        plain human gate (no `auto_answer` on the interrupt)."""
         results = [
             _schema(["pkg-a"], confidence=0.9),
             _schema(defer=True, rationale="no evidence"),
@@ -394,15 +395,18 @@ class TestBatchMix:
             ]
         )
         result = await _gate(_SeqVeritas()).aafter_model(state, _runtime(human=True))
-        # Only the deferred question reached the human.
         assert len(captured) == 1
-        assert [q["question"] for q in captured[0]["questions"]] == ["What DB?"]
+        assert [q["question"] for q in captured[0]["questions"]] == [
+            "Which package?",
+            "What DB?",
+        ]
+        assert "auto_answer" not in captured[0]
         ai = result["messages"][0]
         assert [tc["id"] for tc in ai.tool_calls] == ["c3"]
         answers = {
             m.tool_call_id: m.content for m in result["messages"] if isinstance(m, ToolMessage)
         }
-        assert "pkg-a" in answers["c1"]
+        assert "human pick" in answers["c1"]
         assert "human pick" in answers["c2"]
 
     @pytest.mark.asyncio

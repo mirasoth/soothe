@@ -228,7 +228,25 @@ class _ExecutionMixin:
             questions=card_questions,
             answers=list(event.answers),
             origin_node=getattr(event, "origin_node", "") or "",
+            source=getattr(event, "source", "human") or "human",
         )
+
+    async def on_structured_ask_user_widget_auto_confirm_expired(
+        self,
+        event: StructuredAskUserWidget.AutoConfirmExpired,
+    ) -> None:
+        """Confirm window expired: apply the untouched veritas proposal.
+
+        Finalizes through the normal ``Submitted`` path so the resume turn is
+        byte-identical to a human submission. If a resume turn is still in
+        flight the card re-arms for a second instead of losing the answer.
+        """
+        event.stop()
+        widget = event.widget
+        if getattr(self, "_agent_running", False):
+            widget.rearm_confirm_timer(1.0)
+            return
+        widget._finalize()  # noqa: SLF001  # posts Submitted → handler above
 
     async def _handle_clarification_submitted(
         self,
@@ -237,6 +255,7 @@ class _ExecutionMixin:
         questions: list,
         answers: list[str],
         origin_node: str = "",
+        source: str = "human",
     ) -> None:
         """Forward clarification answers to the daemon so the loop graph resumes."""
         adapter = self._ui_adapter
@@ -261,7 +280,7 @@ class _ExecutionMixin:
                 step_widget.set_clarification_details(
                     questions=list(questions),
                     answers=list(answers),
-                    source="human",
+                    source=source,
                     confidence=None,
                 )
             except Exception:  # noqa: BLE001

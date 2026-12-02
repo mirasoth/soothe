@@ -97,6 +97,7 @@ def build_clarification_policy_for_runner(
         interactive_fallback=interactive_fallback,
         degrade_to_manual_on_failure=clar_cfg.degrade_to_manual_on_failure,
         autopilot_retry_on_fail=clar_cfg.autopilot_retry_on_fail,
+        confirm_timeout_s=clar_cfg.auto_confirm_timeout_s,
     )
 
 

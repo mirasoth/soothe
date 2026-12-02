@@ -6,6 +6,11 @@ import logging
 from dataclasses import replace
 from typing import Any
 
+from soothe.sloop.clarification.gate_kinds import (
+    build_requested_payload,
+    classify_gate,
+    human_attached_to,
+)
 from soothe.sloop.clarification.origins import ORIGIN_PLAN_MODE_REVIEW
 from soothe.sloop.clarification.protocol import (
     ClarificationDeferredError,
@@ -77,11 +82,7 @@ async def node_await_clarification(
             questions=request.questions,
         )
 
-    requested_payload: dict[str, Any] = {
-        "questions": list(request.questions),
-        "origin_node": request.origin_node,
-        "mode": _mode_for_policy(policy, origin_node=request.origin_node),
-    }
+    requested_payload: dict[str, Any] = build_requested_payload(policy, request)
     if request.origin_node == ORIGIN_PLAN_MODE_REVIEW:
         _attach_plan_review_payload(requested_payload, ctx, pending)
 
@@ -170,12 +171,20 @@ async def node_await_clarification(
             questions=request.questions,
         )
 
+    gate = classify_gate(request.origin_node, human_attached=human_attached_to(policy))
     await ctx.emit(
         _EVT_CLARIFICATION_ANSWERED,
         {
             "source": answer.source,
             "confidence": answer.confidence,
             "defer": answer.defer,
+            # Surfaces close any still-open card for this request from the
+            # answers themselves (the park path's resume turn already did).
+            "questions": list(request.questions),
+            "answers": list(answer.answers),
+            "origin_node": request.origin_node,
+            "step_id": str((request.metadata or {}).get("step_id") or ""),
+            "gate": gate,
         },
     )
 
@@ -352,15 +361,5 @@ def _question_text(question: Any) -> str:
 
 
 def _mode_for_policy(policy: Any, *, origin_node: str | None = None) -> str:
-    from soothe.sloop.clarification.auto import _HUMAN_GATE_ORIGINS, AutoClarificationPolicy
-    from soothe.sloop.clarification.interactive import InteractiveClarificationPolicy
-
-    if isinstance(policy, InteractiveClarificationPolicy):
-        return "manual"
-    if isinstance(policy, AutoClarificationPolicy):
-        # Structural human gates and tool_approval route straight to the relay
-        # (veritas skips them); everything else is veritas-arbitrated (auto).
-        if origin_node and (origin_node in _HUMAN_GATE_ORIGINS or origin_node == "tool_approval"):
-            return "manual"
-        return "auto"
-    return "manual"
+    """Emit mode for a pending clarification — `gate_kinds` owns the rule."""
+    return str(build_requested_payload(policy, origin_node=origin_node)["mode"])

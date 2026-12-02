@@ -8,6 +8,11 @@ from typing import Any
 
 from langgraph.types import interrupt
 
+from soothe.sloop.clarification.gate_kinds import (
+    METADATA_AUTO_ANSWER,
+    MODE_AUTO_CONFIRM,
+    MODE_MANUAL,
+)
 from soothe.sloop.clarification.interrupt_kinds import INTERRUPT_TYPE_CLARIFICATION
 from soothe.sloop.clarification.origins import (
     ORIGIN_PLAN_MODE_REVIEW,
@@ -54,15 +59,32 @@ class InteractiveClarificationPolicy:
         return self._merge_escalated_rule_id(answer)
 
     async def answer_as_manual_fallback(
-        self, request: ClarificationRequest, *, announce: bool = True
+        self,
+        request: ClarificationRequest,
+        *,
+        announce: bool = True,
+        auto_answer: tuple[str, ...] | None = None,
+        auto_confidence: float | None = None,
+        confirm_timeout_s: float = 0.0,
+        auto_rationale: str | None = None,
     ) -> ClarificationAnswer:
-        """Re-announce as `mode=manual` then pause (auto→manual upgrade).
+        """Re-announce as a human-visible gate then pause (auto→manual upgrade).
 
-        The TUI only mounts the interactive card for `mode=manual` emits;
-        resume replays pass `announce=False` since the card already exists.
+        The TUI only mounts the interactive card for `manual` and
+        `auto_confirm` emits; resume replays pass `announce=False` since the
+        card already exists. With `auto_answer` the pause is a confirm window
+        over a veritas proposal (IG-SLP-017): the surface preselects the
+        proposal and may apply it when the window expires.
         """
         self._escalated_rule_id = self._metadata_rule_id(request)
-        answer = await self._answer(request, announce=announce)
+        answer = await self._answer(
+            request,
+            announce=announce,
+            auto_answer=auto_answer,
+            auto_confidence=auto_confidence,
+            confirm_timeout_s=confirm_timeout_s,
+            auto_rationale=auto_rationale,
+        )
         return self._merge_escalated_rule_id(answer)
 
     @staticmethod
@@ -80,26 +102,40 @@ class InteractiveClarificationPolicy:
         return merge_answer_audit(answer, escalated_rule_id=rule_id)
 
     async def _answer(
-        self, request: ClarificationRequest, *, announce: bool
+        self,
+        request: ClarificationRequest,
+        *,
+        announce: bool,
+        auto_answer: tuple[str, ...] | None = None,
+        auto_confidence: float | None = None,
+        confirm_timeout_s: float = 0.0,
+        auto_rationale: str | None = None,
     ) -> ClarificationAnswer:
+        proposing = auto_answer is not None and confirm_timeout_s > 0
         if announce and self._emit is not None:
-            await self._emit(
-                "clarification_requested",
-                {
-                    "questions": list(request.questions),
-                    "origin_node": request.origin_node,
-                    "mode": "manual",
-                    "step_id": str((request.metadata or {}).get("step_id") or ""),
-                },
-            )
-
-        payload = interrupt(
-            {
-                "type": INTERRUPT_TYPE_CLARIFICATION,
-                "interrupt_id": request.origin_interrupt_id,
+            payload: dict[str, Any] = {
                 "questions": list(request.questions),
+                "origin_node": request.origin_node,
+                "mode": MODE_AUTO_CONFIRM if proposing else MODE_MANUAL,
+                "step_id": str((request.metadata or {}).get("step_id") or ""),
             }
-        )
+            if proposing:
+                assert auto_answer is not None  # narrowed by `proposing`
+                payload[METADATA_AUTO_ANSWER] = list(auto_answer)
+                if auto_confidence is not None:
+                    payload["confidence"] = auto_confidence
+                payload["confirm_timeout_s"] = confirm_timeout_s
+            await self._emit("clarification_requested", payload)
+
+        interrupt_payload: dict[str, Any] = {
+            "type": INTERRUPT_TYPE_CLARIFICATION,
+            "interrupt_id": request.origin_interrupt_id,
+            "questions": list(request.questions),
+        }
+        if proposing:
+            assert auto_answer is not None  # narrowed by `proposing`
+            interrupt_payload[METADATA_AUTO_ANSWER] = list(auto_answer)
+        payload = interrupt(interrupt_payload)
 
         answers = self._extract_answers(
             payload, expected=len(request.questions), origin=request.origin_node
@@ -111,9 +147,45 @@ class InteractiveClarificationPolicy:
                 kind="explicit",
             )
 
+        return self._answer_with_provenance(
+            tuple(answers),
+            proposal=auto_answer if proposing else None,
+            confidence=auto_confidence,
+            rationale=auto_rationale,
+        )
+
+    @staticmethod
+    def _answer_with_provenance(
+        answers: tuple[str, ...],
+        *,
+        proposal: tuple[str, ...] | None,
+        confidence: float | None,
+        rationale: str | None = None,
+    ) -> ClarificationAnswer:
+        """Attribute a resumed answer to veritas or the human.
+
+        A resume that returns the proposal verbatim is the veritas answer
+        (applied by the confirm window or explicitly confirmed); anything
+        else is a human answer that overrode the proposal.
+        """
+        if proposal is None:
+            return ClarificationAnswer(answers=answers, source="human")
+        # Action-selector origins pad a trailing empty comment slot on
+        # resume; compare the substantive answers only.
+        if tuple(a for a in answers if a) == tuple(a for a in proposal if a):
+            audit: dict[str, Any] = {"auto_answer_confirmed": True}
+            if rationale:
+                audit["rationale"] = rationale
+            return ClarificationAnswer(
+                answers=answers,
+                source="veritas",
+                confidence=confidence,
+                audit=audit,
+            )
         return ClarificationAnswer(
-            answers=tuple(answers),
+            answers=answers,
             source="human",
+            audit={"overrode_auto_answer": True, "auto_answer": list(proposal)},
         )
 
     # RFC-634 removed the station-side static pre-filter (the

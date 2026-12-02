@@ -2,7 +2,7 @@
 
 This document defines the terminology and naming conventions used in this project.
 
-**Last Updated**: 2026-08-19
+**Last Updated**: 2026-12-02
 
 > Note: Also covers start-phase intake & branch routing terms (RFC-LOOP-025),
 > LoopRail streaming slice / worktree terms (RFC-LOOP-017 §9, RFC-LOOP-018), and
@@ -297,6 +297,22 @@ This document defines the terminology and naming conventions used in this projec
 | Action-tree green | No pending/active action or ask_user leaves; unresolved failed blocks Eval. Distinct from `tree_green()` once eval nodes exist. | RFC-SLP-003 |
 | `StepCloseReport` | Fast-model structured close of an action step: `goal_portion_complete`, `early_exit`, `deferred_items`, `recommendations`. Triggers Eval when `early_exit` or nonempty `deferred_items`. Not keyword matching on worker prose. | RFC-SLP-003 |
 | Early-exit | Structured claim that the worker stopped with leftover or recommended work while marking the step complete. Untrusted until Eval. | RFC-SLP-003 |
+
+### Sandbox Network Policy Terms (RFC-CORE-013)
+
+| Term | Definition | Introduced In |
+|------|------------|---------------|
+| NetworkPolicy (intent) | The backend-neutral `security.sandbox.network` object: what the operator wants reachable, independent of how it is enforced. | RFC-CORE-013 |
+| security.sandbox | The sandbox tool-placement and backend configuration block, nested under the `security` section (relocated from the top-level `sandbox` key by RFC-CORE-013's hard cut). | RFC-CORE-013 |
+| NetworkCapabilities | Data published by a sandbox tier/mechanism after probing: which classes it can `provide` or selectively deny, scope, bypass surface, verification level. | RFC-CORE-013 |
+| NetworkPlan | The mechanism chosen by `negotiate()` for one policy, plus its wiring and the classes it satisfies. | RFC-CORE-013 |
+| NetworkPosture | The two-column ledger emitted at build time: `intent` / `enforced` / `uncontrolled` / `gaps` plus scope, verification, residual risk. | RFC-CORE-013 |
+| Class | A named destination category (`loopback`, `lan`, `public`, `metadata`, `multicast`) whose semantics are relative to the execution environment's scope. | RFC-CORE-013 |
+| `lan` | The private/link-local/carrier-grade-NAT destination class (renamed from RFC-CORE-012's `local_network`). | RFC-CORE-013 |
+| Rule | Per-class intent value: `allow`, `deny`, or `unmanaged` ("no opinion"). `unmanaged` is intent-only; the `enforced` column never uses it. | RFC-CORE-013 |
+| Gap | A written `deny` whose enforced reachability is `allow` (`intent == deny ∧ enforced == allow`). | RFC-CORE-013 |
+| Uncontrolled | A class the mechanism has no independent handle on; structural, reported separately from gaps. | RFC-CORE-013 |
+| Scope | `host_process` / `netns` / `guest_vm` / `pod` — determines what "loopback" and "LAN" mean for a class. | RFC-CORE-013 |
 
 ### Code Naming
 
