@@ -1,4 +1,3 @@
-# Soothe development agent config (nano-owned). Composed with soothe.yml at load;
 # host-owned keys (cron, agent.loop, ...) belong in soothe.yml, not here.
 # ${VAR} placeholders are expanded from the environment before validation.
 
@@ -8,7 +7,7 @@ providers:
     api_base_url: "${DASHSCOPE_BASE_URL}"
     api_key: "${DASHSCOPE_API_KEY}"
     models:
-      - glm-5.2
+      - glm-5.3
       - qwen3.7-plus
       - qwen3.6-flash
       - text-embedding-v4
@@ -56,7 +55,7 @@ providers:
     api_base_url: "${DS2_BASE_URL}"
     api_key: "${DS2_API_KEY}"
     models:
-      - glm-5.2
+      - glm-5.3
       - qwen3.7-plus
       - qwen3.6-flash
 
@@ -65,7 +64,7 @@ providers:
     api_base_url: "${DS3_BASE_URL}"
     api_key: "${DS3_API_KEY}"
     models:
-      - glm-5.2
+      - glm-5.3
       - qwen3.7-plus
       - qwen3.6-flash
 
@@ -74,7 +73,7 @@ providers:
     api_base_url: "${DS4_BASE_URL}"
     api_key: "${DS4_API_KEY}"
     models:
-      - glm-5.2
+      - glm-5.3
       - qwen3.7-plus
       - qwen3.6-flash
 
@@ -83,7 +82,7 @@ providers:
     api_base_url: "${DS5_BASE_URL}"
     api_key: "${DS5_API_KEY}"
     models:
-      - glm-5.2
+      - glm-5.3
       - qwen3.7-plus
       - qwen3.6-flash
 
@@ -92,7 +91,7 @@ providers:
     api_base_url: "${DS6_BASE_URL}"
     api_key: "${DS6_API_KEY}"
     models:
-      - glm-5.2
+      - glm-5.3
       - qwen3.7-plus
       - qwen3.6-flash
 
@@ -101,7 +100,7 @@ providers:
     api_base_url: "${DS10_BASE_URL}"
     api_key: "${DS10_API_KEY}"
     models:
-      - glm-5.2
+      - glm-5.3
       - qwen3.7-plus
       - qwen3.6-flash
 
@@ -110,7 +109,7 @@ providers:
     api_base_url: "${DS11_BASE_URL}"
     api_key: "${DS11_API_KEY}"
     models:
-      - glm-5.2
+      - glm-5.3
       - qwen3.7-plus
       - qwen3.6-flash
 
@@ -119,7 +118,7 @@ providers:
     api_base_url: "${DS12_BASE_URL}"
     api_key: "${DS12_API_KEY}"
     models:
-      - glm-5.2
+      - glm-5.3
       - qwen3.7-plus
       - qwen3.6-flash
 
@@ -128,7 +127,7 @@ providers:
     api_base_url: "${DS13_BASE_URL}"
     api_key: "${DS13_API_KEY}"
     models:
-      - glm-5.2
+      - glm-5.3
       - qwen3.7-plus
       - qwen3.6-flash
 
@@ -137,7 +136,7 @@ providers:
     api_base_url: "${DS14_BASE_URL}"
     api_key: "${DS14_API_KEY}"
     models:
-      - glm-5.2
+      - glm-5.3
       - qwen3.7-plus
       - qwen3.6-flash
 
@@ -146,7 +145,7 @@ providers:
     api_base_url: "${DS15_BASE_URL}"
     api_key: "${DS15_API_KEY}"
     models:
-      - glm-5.2
+      - glm-5.3
       - qwen3.7-plus
       - qwen3.6-flash
 
@@ -155,7 +154,7 @@ providers:
     api_base_url: "${DS16_BASE_URL}"
     api_key: "${DS16_API_KEY}"
     models:
-      - glm-5.2
+      - glm-5.3
       - qwen3.7-plus
       - qwen3.6-flash
 
@@ -164,7 +163,7 @@ providers:
     api_base_url: "${DS18_BASE_URL}"
     api_key: "${DS18_API_KEY}"
     models:
-      - glm-5.2
+      - glm-5.3
       - qwen3.7-plus
       - qwen3.6-flash
 
@@ -175,9 +174,9 @@ router_profiles:
   # Single-instance baseline: every role resolves to one dashscope endpoint.
   - name: glm
     router:
-      default: "dashscope:glm-5.2"
+      default: "dashscope:glm-5.3"
       fast: "dashscope:qwen3.6-flash"
-      think: "dashscope:glm-5.2"
+      think: "dashscope:glm-5.3"
       image: "dashscope:qwen3.7-plus"
       ocr: "omlx:DeepSeek-OCR-4bit"
 
@@ -185,9 +184,9 @@ router_profiles:
   # ocr stays on the local omlx model instead of the cloud pool.
   - name: glm-mm
     router:
-      default: "ds2:glm-5.2;ds3:glm-5.2;ds4:glm-5.2;ds5:glm-5.2;ds6:glm-5.2;ds10:glm-5.2;ds11:glm-5.2;ds12:glm-5.2;ds13:glm-5.2;ds14:glm-5.2;ds15:glm-5.2;ds16:glm-5.2;ds18:glm-5.2"
+      default: "ds2:glm-5.3;ds3:glm-5.3;ds4:glm-5.3;ds5:glm-5.3;ds6:glm-5.3;ds10:glm-5.3;ds11:glm-5.3;ds12:glm-5.3;ds13:glm-5.3;ds14:glm-5.3;ds15:glm-5.3;ds16:glm-5.3;ds18:glm-5.3"
       fast: "ds2:qwen3.6-flash;ds3:qwen3.6-flash;ds4:qwen3.6-flash;ds5:qwen3.6-flash;ds6:qwen3.6-flash;ds10:qwen3.6-flash;ds11:qwen3.6-flash;ds12:qwen3.6-flash;ds13:qwen3.6-flash;ds14:qwen3.6-flash;ds15:qwen3.6-flash;ds16:qwen3.6-flash;ds18:qwen3.6-flash"
-      think: "ds2:glm-5.2;ds3:glm-5.2;ds4:glm-5.2;ds5:glm-5.2;ds6:glm-5.2;ds10:glm-5.2;ds11:glm-5.2;ds12:glm-5.2;ds13:glm-5.2;ds14:glm-5.2;ds15:glm-5.2;ds16:glm-5.2;ds18:glm-5.2"
+      think: "ds2:glm-5.3;ds3:glm-5.3;ds4:glm-5.3;ds5:glm-5.3;ds6:glm-5.3;ds10:glm-5.3;ds11:glm-5.3;ds12:glm-5.3;ds13:glm-5.3;ds14:glm-5.3;ds15:glm-5.3;ds16:glm-5.3;ds18:glm-5.3"
       image: "ds2:qwen3.7-plus;ds3:qwen3.7-plus;ds4:qwen3.7-plus;ds5:qwen3.7-plus;ds6:qwen3.7-plus;ds10:qwen3.7-plus;ds11:qwen3.7-plus;ds12:qwen3.7-plus;ds13:qwen3.7-plus;ds14:qwen3.7-plus;ds15:qwen3.7-plus;ds16:qwen3.7-plus;ds18:qwen3.7-plus"
       ocr: "omlx:DeepSeek-OCR-4bit"
 
