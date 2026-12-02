@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.4] - 2026-12-02
+
 ### Added
 
 - The TUI step-card title shows the **thread context-window usage percentage** while a step runs (`ctx 42%` segment in the running meta line). CoreAgent relays `LoopState.context_percentage_consumed` on `step.started` / `step.retry` / `step.completed` events, the step-event binders carry it as `MessageData.step_context_pct` (0..1 fraction, wire-golden refreshed), and the daemon card-patch path updates the same field live.
@@ -32,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Both Docker Compose stacks (root `docker-compose.yml` and `config/production/docker-compose.yml`), the Compose-only `config/production/example.env` and `config/develop/init-langfuse-db.sql`, and all `make docker-*` / `reset-the-world` targets. Deployment is Helm-only; there is no Compose compatibility path. Existing Compose state must be copied into the new PVCs before cutover.
 - Resume replays of veritas-arbitrated clarifications (e.g. coverage gates) no longer re-run the veritas LLM on the answer turn; the recorded human answer is consumed directly through the interactive relay, saving a wasted LLM round trip.
 - A terminal execute fatal (no decision on scratch) routes straight to FINALIZE instead of cascading through record/reconcile, which fatal on the same empty scratch. Step-level fatals keep the record → reconcile → root_eval recovery flow.
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.4.3...v1.4.4
 
 ## [1.4.3] - 2026-12-01
 
