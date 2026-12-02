@@ -2,11 +2,11 @@
 
 > Implementation guide for the RFC-CORE-013 unified sandbox network policy in soothe-nano.
 >
-> **Crate/Module**: `soothe_nano` (`sandbox/network.py` new, `sandbox/os_local.py`, `sandbox/arcbox.py`, `sandbox/factory.py`, `sandbox/placement.py` untouched, `config/models.py`, `config/settings.py`, `agent/builder.py`, docs)
+> **Crate/Module**: `soothe_nano` (`sandbox/network.py` new, `sandbox/os_local.py`, `sandbox/arcbox.py`, `sandbox/factory.py`, `sandbox/placement.py` config reads, `config/models.py`, `config/settings.py`, `agent/builder.py`, docs)
 > **Source**: Derived from [RFC-CORE-013](../../specs/coreagent/RFC-CORE-013-unified-sandbox-network-policy.md)
-> **Related RFCs**: [RFC-CORE-011](../../specs/coreagent/RFC-CORE-011-os-local-sandbox-backend.md) (backend contract, config location superseded), [RFC-CORE-008](../../specs/coreagent/RFC-CORE-008-operation-security-protocol.md) (L3 stays above), superseded [RFC-CORE-012](../../specs/coreagent/RFC-CORE-012-os-sandbox-network-tiers.md)
+> **Related RFCs**: [RFC-CORE-011](../../specs/coreagent/RFC-CORE-011-os-local-sandbox-backend.md) (backend contract, config location superseded), [RFC-CORE-008](../../specs/coreagent/RFC-CORE-008-operation-security-protocol.md) (L3 stays above), superseded [RFC-CORE-012](../../archive/specs/RFC-CORE-012-os-sandbox-network-tiers.md)
 > **Language**: Python 3.11+ (pydantic v2)
-> **Status**: Draft
+> **Status**: Completed (implementation landed 2026-12-02 — §12; uncommitted)
 
 ---
 
@@ -62,6 +62,9 @@ This guide concretizes RFC-CORE-013 but MUST NOT contradict it. Every RFC §5 cl
 8. **Relay env keys are wiring, not policy.** `FLOWJET_EGRESS_RELAY_*` and `LD_PRELOAD` are injected by the sandbox session alongside (not through) `env_allowlist`; the allowlist itself is unchanged.
 9. **`sandbox_posture` (process posture) is untouched** — only `network_posture` changes shape. The builder's `sandbox_network` property keeps its name and returns the new dict.
 10. **Parallel WIP warning.** The soothe-nano worktree currently carries a parallel session's changes (`tests/unit/test_tools_twin.py` modified; HEAD `374a17c` unpushed). Do not touch that file; commit only paths from this guide's task list (`git commit -- <paths>`).
+11. **Ranking order (implementation feedback).** `score` is `(gap count, mechanism preference, verification)`, with preference `native > hypervisor > netns > relay > external > uncontrolled`. Verification-first (the original RFC §5.6 wording) would let a declared healthy relay displace the structural netns tier for a loopback-only policy; the RFC was revised in step. Feature requirements (`loopback_ports`, `domains`, `dns: relay`) join the feasibility filter (Step 1b), and an unsatisfiable feature set is a capability error naming the mechanisms that could provide it.
+12. **ArcBox guest-local loopback.** The hypervisor reports **all** classes as `uncontrolled`; a written `loopback: deny` is enforced-but-inert (nothing listens in the guest; host daemons are unreachable regardless — `loopback_reach: guest_only` carries the honesty). Without this the RFC's cross-platform ArcBox row would have shown a spurious loopback gap. `RFC-CORE-013` was revised in step.
+13. **Config relocation blast radius includes `sandbox/placement.py`.** `resolve_placement` and the shuttle byte cap read `config.sandbox.*` through `getattr`; both were switched to `config.security.sandbox.*` and their test fixtures updated. `docs/arcbox-backend.md` needed no change (it has no network-config surface).
 
 ---
 
@@ -104,7 +107,7 @@ backend tier probe ──▶ NetworkCapabilities + NetworkPlan   (network.py, pu
 * `sandbox/network.py` MUST NOT import `os_local`, `arcbox`, `factory`, or any pydantic config model; stdlib + `dataclasses`/`typing` only.
 * `config/models.py` MUST NOT import `sandbox/network.py` (config parses to its own types; `parse_policy` lives in network.py and is called by backends/builder at construction).
 * Backends import `network.py` (allowed direction only).
-* `placement.py` and the `BaseSandbox` contract are untouched.
+* `placement.py` may read `config.security.sandbox.*` (placement overrides, shuttle byte cap) — it was updated during the relocation; the `BaseSandbox` contract is untouched.
 
 ---
 
@@ -499,6 +502,33 @@ nano: full unit suite + ruff + format + mypy (touched modules; pre-existing `bui
 ## 11. Migration / Compatibility
 
 Hard cut, single release (RFC §5.9): no aliases, no dual-read. Breaking changes: top-level `sandbox:` block (moves to `security.sandbox`), `OsNetworkConfig` and both backend `network` fields removed, boolean `network` shortcuts removed, posture dict re-shaped, `local_network` → `lan`. Migration path = the RFC §5.9 mapping table, quoted in CHANGELOG and docs. Rollback = version rollback.
+
+---
+
+## 12. Implementation Record (2026-12-02)
+
+All in-scope tasks landed; **Task 8 (flowjet) remains a documented follow-up** and no code was changed in that repository. Tasks 2–5 were executed as one atomic change set (the config removal breaks `os_local` / `builder` imports immediately), with the suite green at handoff.
+
+| Task | Status | Evidence |
+|---|---|---|
+| 1 — `sandbox/network.py` + tests | **DONE** | `tests/unit/sandbox/test_network_policy.py` — 62 passed; mypy clean; import-boundary test pins purity |
+| 2 — config surface + relocation | **DONE** | `NetworkPolicyConfig` / `NetworkEnforcement` / `RelayWiring` / `ExternalEnforcement`; `SandboxConfig.network`; `SecurityConfig.sandbox`; root `sandbox:` migration validator; new `test_network_config.py` (35 cases) |
+| 3 — `os_local` integration | **DONE** | caps per tier, negotiation in `__init__`, plan→`_NetworkPolicy` adapter (Seatbelt clause generator untouched), bwrap relay binds/env/healthcheck, new `network_posture`; profile snapshots byte-identical |
+| 4 — ArcBox | **DONE** | `_ARCBOX_CAPABILITIES`, NIC derived from the plan, `network_posture`; `from_config` keeps the legacy boolean for direct callers |
+| 5 — factory + builder | **DONE** | registry-driven `create(config, *, network=...)`; `config.security.sandbox` (4 builder sites + `placement.py` 2 reads); protocol posture read |
+| 6 — docs + host configs | **DONE** | nano `docs/os-sandbox-backend.md` §6.1/§10 and CHANGELOG; host `config/develop/nano.yml`, `config/production/nano.yml`, daemon `nano.yml` template (`config/templates/nano.yml` is a symlink to it), host CHANGELOG + wiki pointer sync |
+| 7 — verification | **DONE** | below |
+| 8 — flowjet accessor | **FOLLOW-UP** | contract recorded; lands with the floor-bump train |
+
+**Verification results**:
+
+* soothe-nano: `pytest tests/unit/ -q` → **2398 passed, 46 skipped**; `ruff check` + `ruff format --check` on all 17 touched Python files → clean; `mypy` on the 9 touched source modules → **10 pre-existing errors** (settings.py YAML stubs/Any returns, arcbox.py Any returns, placement.py `None` not callable, builder.py:350 middleware variance — all present on HEAD, none introduced; `sandbox/network.py` is clean).
+* Host YAML validation: all four `nano.yml` files parse with `SootheConfig.from_yaml_file` against the new schema (`security.sandbox.enabled` / `network=None`).
+* Host: `scripts/verify_finally.sh` → **All checks passed** (uv sync, boundaries, format, lint, vulture, all three test suites incl. 1506 daemon tests).
+* `docs/wiki/changelog.md` pointer synced via `scripts/sync_wiki_changelog.sh`.
+* The parallel session's `tests/unit/test_tools_twin.py` was left untouched; a parallel session staged the working tree mid-run (use `git diff HEAD` / pathspec commits, never `git stash`).
+
+**Spec/implementation reconciliation**: RFC-CORE-013 §5.6 ranking order, §5.7 cross-platform intent (`metadata: deny`) and ArcBox `uncontrolled` set were revised in step; the RFC header carries an implementation-feedback line.
 
 ---
 

@@ -1,0 +1,42 @@
+{{- if .Values.langfuse.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "soothe.fullname" . }}-langfuse-worker
+  labels:
+    {{- include "soothe.labels" . | nindent 4 }}
+    app.kubernetes.io/component: langfuse-worker
+spec:
+  replicas: {{ .Values.langfuse.worker.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "soothe.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: langfuse-worker
+  template:
+    metadata:
+      labels:
+        {{- include "soothe.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: langfuse-worker
+    spec:
+      containers:
+        - name: worker
+          image: "{{ .Values.langfuse.worker.image.repository }}:{{ .Values.langfuse.worker.image.tag }}"
+          imagePullPolicy: {{ include "soothe.imagePullPolicy" . }}
+          envFrom:
+            - secretRef:
+                name: {{ include "soothe.secretName" . }}
+          env:
+            {{- include "soothe.langfuseAppEnv" . | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 3030
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 12
+          resources:
+            {{- toYaml .Values.langfuse.worker.resources | nindent 12 }}
+{{- end }}

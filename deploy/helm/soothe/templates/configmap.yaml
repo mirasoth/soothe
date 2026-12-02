@@ -1,0 +1,20 @@
+{{- if or .Values.langfuse.enabled .Values.daemon.enabled }}
+{{- if and .Values.daemon.enabled (not .Values.daemon.config.nanoYml) }}
+{{- fail "daemon.config.nanoYml is required when daemon.enabled=true; pass --set-file daemon.config.nanoYml=<path>" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "soothe.fullname" . }}-config
+  labels:
+    {{- include "soothe.labels" . | nindent 4 }}
+data:
+  {{- if .Values.langfuse.enabled }}
+  init-langfuse-db.sql: |
+{{ .Values.langfuse.initSql | indent 4 }}
+  {{- end }}
+  {{- if .Values.daemon.enabled }}
+  nano.yml: |
+{{ .Values.daemon.config.nanoYml | indent 4 }}
+  {{- end }}
+{{- end }}

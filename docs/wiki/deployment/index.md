@@ -20,7 +20,7 @@ This guide covers production deployment patterns, monitoring setup, security har
 
 | Topic | Guide | Key Focus |
 |-------|-------|-----------|
-| Production Setup | [Production Setup](production-setup.md) | Docker Compose, PostgreSQL, pgvector |
+| Production Setup | [Production Setup](production-setup.md) | Helm chart, PostgreSQL, pgvector |
 | Monitoring | [Monitoring Guide](monitoring.md) | Langfuse, logs, health checks |
 | Security | [Security Hardening](security.md) | Reverse proxy, TLS, access control |
 | Scaling | [Scaling Strategies](scaling.md) | Horizontal scaling, load balancing |
@@ -114,7 +114,7 @@ Before deploying to production, verify:
 - [ ] PostgreSQL database configured and accessible
 - [ ] pgvector extension installed
 - [ ] Network connectivity between daemon and database
-- [ ] Persistent storage mounted (Docker volumes)
+- [ ] Persistent storage mounted (PVCs)
 - [ ] Reverse proxy configured (if exposing WebSocket/HTTP)
 
 ### Security
@@ -129,7 +129,7 @@ Before deploying to production, verify:
 
 - [ ] Langfuse observability enabled (optional but recommended)
 - [ ] Log collection configured
-- [ ] Health checks enabled in Docker Compose
+- [ ] Health checks enabled in the Helm chart
 - [ ] Alerting configured for critical errors
 
 ### Backup & Recovery
@@ -141,42 +141,47 @@ Before deploying to production, verify:
 
 ## Quick Start: Production Deployment
 
-Using Docker Compose (recommended):
+Using the Helm chart (recommended):
 
 ```bash
-# 1. Clone deployment files
-cd soothe/config/production
+# 1. Validate the chart and render manifests locally
+make helm-lint && make helm-template
 
-# 2. Configure environment
-vim example.env   # Set API keys, passwords
+# 2. Deploy the production stack.
+#    Provider keys are read from the host environment (OPENAI_BASE_URL,
+#    OPENAI_API_KEY, TAVILY_API_KEY, TYPESAFE_API_KEY); the daemon's
+#    config/production/nano.yml is mounted from a ConfigMap via --set-file.
+make helm-prod-up
 
-# 3. Create nano.yml
-cp nano.yml ~/.soothe/config/nano.yml
-
-# 4. Deploy stack
-docker compose up -d
-
-# 5. Verify deployment
-docker compose ps
-docker compose logs soothed
+# 3. Verify deployment
+make helm-prod-status
+kubectl -n soothe-prod logs deploy/soothe-daemon
 ```
+
+`config/production/example.env` has been removed. API keys instead come from the
+host environment, a gitignored `values-secrets.yaml` passed via
+`HELM_EXTRA_VALUES="-f <path>"`, or an `existingSecret` pointing at an externally
+managed Kubernetes Secret.
 
 See [Production Setup](production-setup.md) for detailed steps.
 
 ## Deployment Patterns
 
-### Pattern 1: Docker Compose (Recommended)
+### Pattern 1: Helm (Recommended)
 
 **Pros**:
-- Single-command deployment
-- Built-in health checks
-- Automatic restarts
-- Volume management
-- Network isolation
+- Single-command deployment via the Makefile targets
+- Built-in health probes
+- Rolling updates and automatic restarts
+- PVC-backed persistent storage (retained on uninstall)
+- Namespace/NetworkPolicy isolation
 
 **Use**: Standard production deployments
 
-See: `config/production/docker-compose.yml` and [Production Setup](production-setup.md)
+Compose profiles no longer exist: Langfuse is enabled only in `values-dev.yaml`,
+and the daemon only in `values-prod.yaml`.
+
+See: `deploy/helm/soothe/` and [Production Setup](production-setup.md)
 
 ### Pattern 2: Kubernetes
 
@@ -301,7 +306,7 @@ observability:
 
 ### 3. Set Up Monitoring
 
-- Enable health checks in Docker Compose
+- Enable health checks in the Helm chart
 - Configure log aggregation (ELK, Loki, etc.)
 - Set up alerting (PagerDuty, Slack, etc.)
 
@@ -313,9 +318,9 @@ See [Monitoring Guide](monitoring.md)
 # PostgreSQL backup
 pg_dump -h postgres-host -U user soothe_checkpoints > backup.sql
 
-# Docker volume backup
-docker run --rm -v soothe_postgres_data:/data -v $(pwd):/backup \
-  alpine tar czf /backup/postgres_data.tar.gz /data
+# PVC backup (pgvector data on data-soothe-pgvector-0)
+kubectl -n soothe-prod exec statefulset/soothe-pgvector -- \
+  tar czf - -C /var/lib/postgresql/data . > postgres_data.tar.gz
 ```
 
 See [Backup Recovery](backup-recovery.md)

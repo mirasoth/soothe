@@ -1,7 +1,7 @@
 """Integration tests for shared PostgreSQL pools (+ checkpointer singleton).
 
-Requires PostgreSQL at ``127.0.0.1:6432`` (docker-compose soothe-pgvector) or
-``SOOTHE_TEST_POSTGRES_BASE_DSN``. Run with::
+Requires PostgreSQL at ``127.0.0.1:6432`` (Helm dev overlay's ``soothe-pgvector``
+NodePort) or ``SOOTHE_TEST_POSTGRES_BASE_DSN``. Run with::
 
     pytest packages/soothe/tests/integration/core/persistence/test_shared_postgres_pools_integration.py --run-integration -v
 """

@@ -40,6 +40,11 @@ SOOTHE_CLARIFICATION_MODE_KEY = "soothe_clarification_mode"
 # False (autopilot), safety escalations degrade to inline instructive rejects.
 SOOTHE_HUMAN_ATTACHED_KEY = "soothe_human_attached"
 
+# IG-SLP-017: an armed `AskUserResumeMarker` on a clarification-resume
+# invoke. The ask_user gate skips its veritas call while the marker is armed
+# (the human answer is already queued as the interrupt's resume value).
+SOOTHE_ASK_USER_RESUME_KEY = "soothe_ask_user_resume"
+
 # Step description + user goal text propagated so the DecomposeTaskMiddleware
 # can run a TypeSafe (JEV) finish-vs-split decision before injecting the tool.
 SOOTHE_STEP_DESCRIPTION_KEY = "soothe_step_description"
@@ -66,6 +71,7 @@ __all__ = [
     "SOOTHE_IS_DAG_ROOT_KEY",
     "SOOTHE_CLARIFICATION_MODE_KEY",
     "SOOTHE_HUMAN_ATTACHED_KEY",
+    "SOOTHE_ASK_USER_RESUME_KEY",
     "SOOTHE_STEP_DESCRIPTION_KEY",
     "SOOTHE_USER_GOAL_KEY",
     "positive_config_int",

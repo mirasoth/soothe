@@ -27,3 +27,6 @@ namespaces:
   sloop:
     prefix: SLP
     description: Sloop graph topology, recursive decomposition & eval threads
+  deploy:
+    prefix: DEP
+    description: Deployment & infrastructure — Helm charts, local/production stacks

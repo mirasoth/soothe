@@ -348,10 +348,15 @@ See [Transport Guide](multi-transport.md).
 
 ### How do I deploy Soothe in production?
 
-**Docker Compose** (recommended):
+**Helm chart** (recommended):
 ```bash
-cd config/production && vim example.env && docker compose up -d
+make helm-lint && make helm-template   # validate + render manifests
+make helm-prod-up                     # provider keys read from host env
 ```
+API keys come from the host environment (`OPENAI_BASE_URL`, `OPENAI_API_KEY`,
+`TAVILY_API_KEY`, `TYPESAFE_API_KEY`), a gitignored `values-secrets.yaml` passed
+with `HELM_EXTRA_VALUES="-f <path>"`, or an `existingSecret` pointing at an
+externally managed Kubernetes Secret.
 
 See [Production Setup](deployment/production-setup.md) for full guide.
 
@@ -527,7 +532,7 @@ See [Testing Guide](testing-guide.md).
 make test-unit
 
 # Integration tests (requires PostgreSQL)
-docker compose -f docker-compose.yml up -d
+make helm-dev-up
 make test-integration
 
 # Full verification
@@ -757,7 +762,7 @@ observability:
 
 **Local Langfuse** (dev):
 ```bash
-docker compose -f docker-compose.yml up -d
+make helm-dev-up   # Langfuse UI is on NodePort 3300
 # UI: http://localhost:3300
 ```
 

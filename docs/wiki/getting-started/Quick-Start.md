@@ -74,31 +74,37 @@ docker run --rm -d --name soothed \
   registry.cn-hangzhou.aliyuncs.com/lacogito/soothed:latest
 ```
 
-### Option C: Docker Compose (production full stack)
+### Option C: Helm (production full stack)
 
 Production-ready stack with PostgreSQL + pgvector + Soothe daemon:
 
 ```bash
-cd config/production
-vim example.env   # Set your API keys
-docker compose up -d
+# API keys are read from the host shell (config/production/example.env is gone)
+export OPENAI_API_KEY=sk-...
+export OPENAI_BASE_URL=https://your-provider-endpoint/v1   # OpenAI-compatible providers
+
+make helm-lint && make helm-template   # validate + render manifests
+make helm-prod-up                     # install/upgrade the prod release
 ```
+Secrets may also come from a gitignored `values-secrets.yaml` via
+`HELM_EXTRA_VALUES="-f <path>"`, or from an `existingSecret` pointing at an
+externally managed Kubernetes Secret.
 
 **Production stack components:**
 
-| Component | Image | Port |
-|-----------|-------|------|
-| PostgreSQL + pgvector | `registry.cn-hangzhou.aliyuncs.com/lacogito/pgvector:pg17` | 5432 (internal) |
-| Soothe Daemon | `registry.cn-hangzhou.aliyuncs.com/lacogito/soothed:latest` | 8765 |
+| Component | Workload | Access |
+|-----------|----------|--------|
+| PostgreSQL + pgvector | `statefulset/soothe-pgvector` | Dev: NodePort 6432; Prod: `kubectl -n soothe-prod port-forward svc/soothe-pgvector 6432:5432` |
+| Soothe Daemon | `deploy/soothe-daemon` | `kubectl -n soothe-prod port-forward svc/soothe-daemon 18765:18765` |
 
-**Required environment variables** (in `config/production/example.env`):
+**Required environment variables** (host shell, forwarded by `make helm-prod-up`;
+`config/production/example.env` no longer exists):
 
 ```bash
-OPENAI_API_KEY=sk-...              # Required for production
-OPENAI_BASE_URL=...                # Required for OpenAI-compatible providers
-TAVILY_API_KEY=...                 # Optional (web search)
-SOOTHE_WORKSPACE_HOST_ROOT=...     # Optional (default: $HOME)
-SOOTHE_DEBUG=false                 # Optional (default: false)
+export OPENAI_API_KEY=sk-...       # Required for production
+export OPENAI_BASE_URL=...         # Required for OpenAI-compatible providers
+export TAVILY_API_KEY=...          # Optional (web search)
+export TYPESAFE_API_KEY=...        # Optional
 ```
 
 **Persistence configuration** (production):
@@ -137,13 +143,13 @@ shared_buffers: 256MB
 work_mem: 64MB
 ```
 
-Full production deployment guide: see [`config/production/README.md`](../../../config/production/README.md).
+Full production deployment guide: see [Production Setup](../deployment/production-setup.md) and `deploy/helm/soothe/`.
 
 ---
 
 ### Option D: Local pip (development only)
 
-> ⚠️ **Development use only.** For production, use Docker Compose (Option C).
+> ⚠️ **Development use only.** For production, use the Helm chart (Option C).
 
 ```bash
 pip install -U soothe soothe-daemon
@@ -250,7 +256,7 @@ soothed status
 
 ### Key Persistence Parameters
 
-| Parameter | Production (Docker Compose) | Development (SQLite) |
+| Parameter | Production (Helm) | Development (SQLite) |
 |-----------|------------------------------|----------------------|
 | `default_backend` | `postgresql` | `sqlite` (default) |
 | `archive_enabled` | `true` | `true` |

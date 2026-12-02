@@ -1,0 +1,39 @@
+{{- if .Values.langfuse.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "soothe.fullname" . }}-minio-init
+  labels:
+    {{- include "soothe.labels" . | nindent 4 }}
+    app.kubernetes.io/component: minio-init
+spec:
+  backoffLimit: 10
+  template:
+    metadata:
+      labels:
+        {{- include "soothe.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: minio-init
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: minio-init
+          image: "{{ .Values.langfuse.minioInit.image.repository }}:{{ .Values.langfuse.minioInit.image.tag }}"
+          imagePullPolicy: {{ include "soothe.imagePullPolicy" . }}
+          entrypoint: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              until mc alias set --insecure local http://{{ include "soothe.fullname" . }}-minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"; do sleep 2; done
+              mc mb --ignore-existing local/{{ .Values.langfuse.minioInit.bucket }}
+          env:
+            - name: MINIO_ROOT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "soothe.secretName" . }}
+                  key: LANGFUSE_MINIO_ROOT_USER
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "soothe.secretName" . }}
+                  key: LANGFUSE_MINIO_ROOT_PASSWORD
+{{- end }}

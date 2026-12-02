@@ -342,41 +342,52 @@ workspace_mount:
   host_root: null
   container_root: null
 
-# Sandbox-mode tool execution — off by default; opt in explicitly here.
-# Enabled, the shell family (run_command / run_python / run_background / …)
-# and all file tools run inside the backend below instead of on the host.
-# Constraints (macOS Seatbelt / Linux bwrap tiers, measured):
-#   - Network follows the `os_sandbox.network` policy (RFC-CORE-012). Key
-#     omitted → tier default: on macOS Seatbelt public-only (public internet
-#     reachable, loopback denied — note private ranges stay reachable, a
-#     documented Seatbelt filter-grammar limitation); on bwrap structurally
-#     loopback-only; on Landlock uncontrolled. Explicit `network` configs on
-#     bwrap/Landlock error loudly; `network: false` is the offline shortcut.
-#     The egress relay (domain allowlists, subnet selection) is follow-up.
-#   - Writes and reads outside the bound workspace + scratch are denied, so
-#     interpreters / venvs / packages outside the workspace cannot be loaded.
-#   - Every file tool becomes a sandboxed subprocess (tens of ms per op) and
-#     run_python is a one-shot python3 per call (no cross-call state).
-# sandbox:
-#   enabled: true
-#   backend:
-#     type: os_sandbox
-#     os_sandbox: {}
-#     # linux_tier: auto        # auto | bwrap | landlock (landlock needs allow_degraded)
-#     # allow_degraded: false
-#     # default_timeout: 120
-#     # env_allowlist: [PATH, LANG, LC_ALL, LC_CTYPE, HOME]
-#     # network: false          # offline shortcut (all switches off)
-#     # network: true           # public-only shortcut (the RFC defaults)
-#     # network:                # explicit form (Seatbelt tier):
-#     #   loopback: false         # local machine (127.0.0.0/8 + ::1)
-#     #   loopback_ports: null    # [11434] narrows loopback to listed ports
-#     #   local_network: false    # inexpressible on Seatbelt → loud error
-#     #   public: true            # broad allow; loopback denied per its
-#     #                             # switch; private ranges stay reachable
-#     #                             # (documented limitation)
-#     #   domains: null           # reserved → non-null is a loud error (relay RFC)
-#     #   unix_sockets: []        # UDS path allowlist, default deny
+# Sandbox-mode tool execution — off by default; opt in explicitly under the
+# `security:` section above (RFC-CORE-013 moved the block here from the
+# top-level `sandbox:` key).
+#
+# Loader-enforced rules:
+#   - enabled: true requires a `backend` block.
+#   - `network` requires enabled: true — it is a dead key otherwise.
+#   - No boolean shortcuts (hard cut): network intent is written via
+#     `classes`, not `loopback: true`.
+#
+# os_sandbox example (host OS-primitive backend):
+#   sandbox:
+#     enabled: true
+#     network:                      # omit the whole block for the tier default
+#       classes: {loopback: deny, lan: deny, public: allow, metadata: deny}
+#       # loopback_ports: [8080]    # narrows loopback; only with loopback: allow
+#       # unix_sockets: []          # explicit path allowlist; default deny
+#       # domains: [example.com]    # relay-enforced only; loud error elsewhere
+#       dns: auto                   # auto | resolver | relay | none
+#       strict: auto                # false accepts reported enforcement gaps
+#       # enforcement: {mode: relay, relay: {transport: uds, socket: <uds>, shim: <so>}}
+#     backend:
+#       type: os_sandbox
+#       os_sandbox:
+#         linux_tier: auto          # auto | bwrap | landlock
+#         allow_degraded: false     # true accepts the Landlock degraded tier
+#         default_timeout: 120
+#         # env_allowlist: [PATH, LANG, TERM]   # exact keys the child receives
+#     # on_deny: raise              # raise | drop for tools without placement
+#     # placement_overrides: {my_tool: host}    # host | guest | shuttle | deny
+#     # max_sandboxes: 8
+#
+# arcbox example (microVM backend; guest NIC derives from the network policy —
+# `classes: {public: allow}` for a guest NIC, `network` omitted for an
+# isolated guest):
+#   sandbox:
+#     enabled: true
+#     network: {classes: {public: allow}}
+#     backend:
+#       type: arcbox
+#       arcbox: {image: registry.example/soothe-nano-vm-prod, vcpus: 2, mem_mib: 2048}
+#
+# Tier defaults when `network` is omitted: Seatbelt public-only (macOS),
+# bwrap loopback-only (Linux full tier), Landlock no network boundary
+# (Linux degraded tier). Unnamed classes are `unmanaged` — the class is named
+# `lan` (the former `local_network` key is gone).
 
 optimization:
   failure_intent:

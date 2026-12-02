@@ -239,30 +239,29 @@ vault kv get -format=json secret/soothe > soothe_secrets_backup.json
 gpg --symmetric soothe_secrets_backup.json
 ```
 
-## Docker Volume Backup
+## Persistent Volume (PVC) Backup
 
 ### Volume Backup Script
 
 ```bash
 #!/bin/bash
-# backup-docker-volumes.sh
+# backup-pvcs.sh — stream the PVC contents out through the running workloads
 
 BACKUP_DIR="/var/backups/soothe/volumes"
 DATE=$(date +%Y%m%d)
+NS="soothe-prod"
 
 mkdir -p ${BACKUP_DIR}
 
-# Backup PostgreSQL volume
-docker run --rm \
-    -v soothe_postgres_data:/source:ro \
-    -v ${BACKUP_DIR}:/backup \
-    alpine tar czf /backup/postgres_data_${DATE}.tar.gz -C /source .
+# pgvector data (StatefulSet PVC data-soothe-pgvector-0)
+kubectl -n ${NS} exec statefulset/soothe-pgvector -- \
+    tar czf - -C /var/lib/postgresql/data . \
+    > ${BACKUP_DIR}/postgres_data_${DATE}.tar.gz
 
-# Backup daemon volume
-docker run --rm \
-    -v soothe_daemon_data:/source:ro \
-    -v ${BACKUP_DIR}:/backup \
-    alpine tar czf /backup/daemon_data_${DATE}.tar.gz -C /source .
+# daemon state + workspaces (PVCs soothe-daemon-state / soothe-daemon-workspaces)
+kubectl -n ${NS} exec deploy/soothe-daemon -- \
+    tar czf - -C /var/lib/soothe . \
+    > ${BACKUP_DIR}/daemon_data_${DATE}.tar.gz
 
 # Upload to S3
 aws s3 sync ${BACKUP_DIR}/ s3://soothe-backups/volumes/
@@ -272,28 +271,31 @@ aws s3 sync ${BACKUP_DIR}/ s3://soothe-backups/volumes/
 
 ```bash
 #!/bin/bash
-# restore-docker-volumes.sh
+# restore-pvcs.sh
 
 BACKUP_DATE="20260606"
 BACKUP_DIR="/var/backups/soothe/volumes"
+NS="soothe-prod"
 
-# Stop services
-docker compose down
+# `make helm-prod-down` retains PVCs; to wipe data instead, delete them explicitly:
+#   kubectl -n ${NS} delete pvc --all
+# Quiesce writes (stop clients) before restoring; the pods below must be running.
 
-# Restore PostgreSQL volume
-docker run --rm \
-    -v soothe_postgres_data:/target \
-    -v ${BACKUP_DIR}:/backup \
-    alpine sh -c "cd /target && tar xzf /backup/postgres_data_${BACKUP_DATE}.tar.gz"
+# Copy archives into the pods, then extract into the PVC-backed directories.
+# Restore pgvector data (StatefulSet PVC data-soothe-pgvector-0)
+kubectl -n ${NS} cp ${BACKUP_DIR}/postgres_data_${BACKUP_DATE}.tar.gz \
+    statefulset/soothe-pgvector:/tmp/postgres_data.tar.gz
+kubectl -n ${NS} exec statefulset/soothe-pgvector -- \
+    sh -c "tar xzf /tmp/postgres_data.tar.gz -C /var/lib/postgresql/data"
 
-# Restore daemon volume
-docker run --rm \
-    -v soothe_daemon_data:/target \
-    -v ${BACKUP_DIR}:/backup \
-    alpine sh -c "cd /target && tar xzf /backup/daemon_data_${BACKUP_DATE}.tar.gz"
+# Restore daemon state + workspaces (PVCs soothe-daemon-state / soothe-daemon-workspaces)
+kubectl -n ${NS} cp ${BACKUP_DIR}/daemon_data_${BACKUP_DATE}.tar.gz \
+    deploy/soothe-daemon:/tmp/daemon_data.tar.gz
+kubectl -n ${NS} exec deploy/soothe-daemon -- \
+    sh -c "tar xzf /tmp/daemon_data.tar.gz -C /var/lib/soothe"
 
 # Start services
-docker compose up -d
+make helm-prod-up
 ```
 
 ## Disaster Recovery
@@ -322,9 +324,8 @@ BACKUP_DATE="20260606"
 BACKUP_FILE="/var/backups/soothe/soothe_backup_${BACKUP_DATE}.tar.gz"
 RESTORE_DIR="/tmp/soothe_restore"
 
-# Stop daemon
-docker compose stop soothed
-# Or systemd: sudo systemctl stop soothed
+# Stop daemon (or: sudo systemctl stop soothed for systemd)
+kubectl -n soothe-prod scale deploy/soothe-daemon --replicas=0
 
 # Extract backup
 mkdir -p ${RESTORE_DIR}
@@ -351,9 +352,8 @@ done
 cp ${RESTORE_DIR}/nano.yml /var/lib/soothe/config/nano.yml
 cp ${RESTORE_DIR}/.env /var/lib/soothe/.env
 
-# Start daemon
-docker compose start soothed
-# Or systemd: sudo systemctl start soothed
+# Start daemon (or: sudo systemctl start soothed for systemd)
+kubectl -n soothe-prod scale deploy/soothe-daemon --replicas=1
 
 # Verify restore
 psql -h localhost -U postgres -d soothe_metadata \
@@ -371,7 +371,7 @@ WAL_DIR="/var/backups/soothe/wal"
 RESTORE_DIR="/var/lib/postgresql/restore"
 
 # Stop PostgreSQL
-docker compose stop soothe-pgvector
+kubectl -n soothe-prod scale statefulset/soothe-pgvector --replicas=0
 
 # Create restore directory
 mkdir -p ${RESTORE_DIR}

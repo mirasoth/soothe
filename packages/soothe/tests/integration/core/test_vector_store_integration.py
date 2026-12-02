@@ -8,7 +8,7 @@ import pytest_asyncio
 
 pytestmark = pytest.mark.integration
 
-# Default matches repo docker-compose.yml: soothe-pgvector service on host port 6432,
+# Default matches the Helm dev overlay: soothe-pgvector on NodePort 6432,
 # database soothe_vectors (auto-provisioned on daemon startup).
 _DEFAULT_PGVECTOR_DSN = "postgresql://postgres:postgres@127.0.0.1:6432/soothe_vectors"
 

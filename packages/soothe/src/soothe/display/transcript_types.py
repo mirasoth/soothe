@@ -42,6 +42,7 @@ UPDATABLE_FIELDS: frozenset[str] = frozenset(
         "step_recovered",
         "step_prior_tool_calls",
         "step_prior_duration_ms",
+        "step_context_pct",
         "cognition_plan_status",
         "cognition_plan_iteration",
         "cognition_plan_action",
@@ -199,6 +200,13 @@ class MessageData:
 
     step_prior_duration_ms: int | None = None
     """Duration summed across failed attempts preceding the final one (STEP_PROGRESS only)."""
+
+    step_context_pct: float | None = None
+    """Thread context-window usage fraction, 0..1 (STEP_PROGRESS only).
+
+    Relay of `LoopState.context_percentage_consumed` on step lifecycle events;
+    None when unknown (older events / not yet accounted).
+    """
 
     cognition_plan_status: str | None = None
     """Plan status: continue, replan, done (COGNITION_REASON only)."""

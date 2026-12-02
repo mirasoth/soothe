@@ -35,6 +35,10 @@ from soothe.sloop.clarification.events import (
     ClarificationDeferredEvent,
     ClarificationRequestedEvent,
 )
+from soothe.sloop.engine.execute.graph_interrupt import (
+    STEP_DISPATCH_RETRY_EVENT,
+    STEP_HEARTBEAT_EVENT,
+)
 from soothe.sloop.utils.events import LoopAgentReasonEvent
 from soothe.sloop.utils.messages import (
     loop_assistant_messages_chunk,
@@ -509,6 +513,7 @@ def _forward_messages_chunk(
     - `custom` mode: `soothe.stream.tool_call.update` (main graph and subgraph)
     - `custom` mode: curated `soothe.subagent.*` progress (sparse metadata)
     - `custom` mode: `soothe.cognition.llm.call.boundary` (reasoning line break)
+    - `custom` mode: stream heartbeat and dispatch-retry notices (spinner honesty)
 
     Args:
         chunk: Deepagents stream chunk `(namespace, mode, data)`.
@@ -519,6 +524,8 @@ def _forward_messages_chunk(
     if isinstance(chunk, tuple) and len(chunk) == _STREAM_CHUNK_LEN:
         _namespace, mode, data = chunk
         if mode == "custom" and isinstance(data, dict):
+            if str(data.get("type", "")) in (STEP_HEARTBEAT_EVENT, STEP_DISPATCH_RETRY_EVENT):
+                return True
             if _is_subagent_wire_custom_chunk(chunk):
                 return True
             if _is_tool_call_update_chunk(chunk):
@@ -746,6 +753,9 @@ class StrangeLoopMixin:
                         StrangeLoopStepStartedEvent(
                             step_id=str(event_data.get("step_id", "")),
                             description=step_title_with_goal(event_data["description"], user_input),
+                            context_percentage_consumed=float(
+                                event_data.get("context_percentage_consumed") or 0.0
+                            ),
                         ).to_dict()
                     )
 
@@ -782,6 +792,9 @@ class StrangeLoopMixin:
                             prior_tool_calls=int(event_data.get("prior_tool_calls", 0)),
                             prior_duration_ms=int(event_data.get("prior_duration_ms", 0)),
                             next_backoff_ms=int(event_data.get("next_backoff_ms", 0)),
+                            context_percentage_consumed=float(
+                                event_data.get("context_percentage_consumed") or 0.0
+                            ),
                         ).to_dict()
                     )
 
@@ -816,6 +829,9 @@ class StrangeLoopMixin:
                             ),
                             prior_attempts_duration_ms=int(
                                 event_data.get("prior_attempts_duration_ms", 0)
+                            ),
+                            context_percentage_consumed=float(
+                                event_data.get("context_percentage_consumed") or 0.0
                             ),
                         ).to_dict()
                     )

@@ -100,7 +100,7 @@ Watch live jobs, goals, and step DAGs in the TUI's `/context` modal — an
 htop-style dashboard ported from the classic `top` view (toggle views with
 `a` / `s` / `l` / `d`, scroll with `j`/`k`).
 
-📖 **[Quick Start guide](docs/wiki/getting-started/Quick-Start.md)** — Docker, local daemon, production stack, first prompt.
+📖 **[Quick Start guide](docs/wiki/getting-started/Quick-Start.md)** — Helm, local daemon, production stack, first prompt.
 
 ### Language clients
 
@@ -143,7 +143,7 @@ Soothe is the center of a small, focused ecosystem. Each project has one job:
 | Resource | Description |
 |----------|-------------|
 | [Wiki](https://mirasoth.github.io/soothe/) | User, operator, and developer guides |
-| [Quick Start](docs/wiki/getting-started/Quick-Start.md) | Install, daemon, first prompt, Docker, production |
+| [Quick Start](docs/wiki/getting-started/Quick-Start.md) | Install, daemon, first prompt, Helm, production |
 | [Installation](docs/wiki/getting-started/Installation.md) | Package overview, methods, troubleshooting |
 | [CLI Reference](docs/wiki/cli-reference.md) | All `soothe` and `soothed` commands |
 | [TUI Guide](docs/wiki/tui-guide.md) | Slash commands, keyboard shortcuts, `/context` dashboard |

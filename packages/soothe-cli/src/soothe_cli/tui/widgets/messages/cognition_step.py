@@ -169,6 +169,9 @@ class CognitionStepMessage(Vertical):
         self._last_retry_error: str = ""
         self._input_tokens: int = 0
         self._output_tokens: int = 0
+        # Thread context-window usage fraction (0..1) relayed from CoreAgent
+        # step lifecycle events; None until first accounted.
+        self._context_pct: float | None = None
         self._interrupt_message: str | None = None
         self._deferred_interrupted: str | None = None
         self._rows: list[_StepToolRow] = []
@@ -252,6 +255,22 @@ class CognitionStepMessage(Vertical):
         if self._status in ("running", "pending"):
             self._sync_step_card_surface()
 
+    def set_context_pct(self, pct: float) -> None:
+        """Record the thread context-window usage fraction (0..1).
+
+        Relay of `LoopState.context_percentage_consumed` from CoreAgent step
+        lifecycle events. Non-positive values are ignored (unknown). The
+        running title repaints so the `ctx N%` meta segment stays live.
+        """
+        if not isinstance(pct, (int, float)) or isinstance(pct, bool):
+            return
+        value = max(0.0, min(1.0, float(pct)))
+        if value <= 0.0:
+            return
+        self._context_pct = value
+        if self._status in ("running", "pending"):
+            self._sync_step_card_surface()
+
     def _token_budget_suffix(self) -> str:
         """Token budget suffix for status lines, e.g. `↑1.2K ↓345`."""
         if not (self._input_tokens or self._output_tokens):
@@ -282,6 +301,7 @@ class CognitionStepMessage(Vertical):
             format_token=format_token_count,
             retry_attempt=self._retry_attempt if self._retry_attempt > 0 else 0,
             retry_max=self._retry_max,
+            context_pct=self._context_pct,
         )
 
     def _retry_meta_suffix(self) -> str:

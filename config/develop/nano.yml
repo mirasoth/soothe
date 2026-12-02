@@ -238,29 +238,18 @@ tools:
 # keeps this restricted.
 security:
   allow_paths_outside_workspace: true
+  sandbox:
+    enabled: false
+    # network:
+    #   classes:
+    #     loopback: allow
+    #     public: allow
+    backend:
+      type: os_sandbox
+      os_sandbox:
+        linux_tier: auto
 
-# Dev sandbox posture (RFC-CORE-012): engage the os_sandbox boundary but
-# leave the network wide open — loopback (local omlx / dev services on
-# localhost) plus the public internet. `local_network` is intentionally
-# absent: inexpressible on the Seatbelt tier (loud config error) and private
-# ranges are reachable under `public` anyway per the documented filter-grammar
-# limitation. macOS-only block — on a Linux bwrap/Landlock host remove the
-# `network` key entirely (explicit network config errors loudly there).
-# Production keeps the whole `network` key omitted (public-only).
-sandbox:
-  enabled: false
-  backend:
-    type: os_sandbox
-    os_sandbox:
-      network:
-        loopback: true
-        public: true
-
-# Local dev observability: DEBUG file logging only. Langfuse tracing is
-# disabled; the local Langfuse stack (docker compose --profile langfuse)
-# and its placeholder credentials are intentionally not wired here —
-# re-enable by setting enabled: true and restoring public_key/secret_key/
-# host when the dev Langfuse containers are running.
+# Local dev observability: DEBUG file logging only.
 observability:
   log_file_level: DEBUG
   langfuse:

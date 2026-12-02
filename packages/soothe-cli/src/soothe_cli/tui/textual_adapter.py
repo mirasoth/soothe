@@ -101,6 +101,7 @@ from soothe_cli.display.spinner_labels import (
     SPINNER_LABEL_EXECUTING,
     SPINNER_LABEL_INPUT,
     SPINNER_LABEL_OFFLOADING,
+    SPINNER_LABEL_RETRYING,
     SPINNER_LABEL_SUBMITTING,
     SPINNER_LABEL_SYNTHESIZING,
     SPINNER_LABEL_THINKING,
@@ -148,6 +149,8 @@ from soothe_cli.runtime.token_usage import (
     fetch_conversation_token_count,
 )
 from soothe_cli.runtime.turn.prepare import (
+    STEP_DISPATCH_RETRY_EVENT,
+    STEP_HEARTBEAT_EVENT,
     PreparedTurnChunk,
     TurnPrepareState,
     prepare_turn_chunk,
@@ -2389,6 +2392,40 @@ async def _sync_goal_completion_thinking_row_time(
     await adapter._set_spinner(SPINNER_LABEL_THINKING, turn_start_mono=start)
 
 
+async def _replace_stale_offloading_spinner(
+    adapter: TextualUIAdapter,
+    *,
+    event_type: str,
+    data: dict[str, Any],
+    goal_loop_start_monotonic: float | None,
+    turn_start_monotonic: float | None,
+    clarification_pending: bool | None = None,
+) -> None:
+    """Replace an offloading spinner when stream progress contradicts it."""
+    start = _goal_loop_elapsed_start(
+        goal_loop_start_monotonic=goal_loop_start_monotonic,
+        turn_start_monotonic=turn_start_monotonic,
+    )
+    if event_type == STEP_DISPATCH_RETRY_EVENT:
+        if not adapter._set_spinner:
+            return
+        attempt = int(data.get("attempt") or 0)
+        max_attempts = int(data.get("max_attempts") or 0)
+        hint = f"attempt {attempt}/{max_attempts}" if attempt and max_attempts else None
+        await adapter._set_spinner(
+            SPINNER_LABEL_RETRYING,
+            turn_start_mono=start,
+            hint_extra=hint,
+        )
+        return
+    await _sync_goal_completion_thinking_row_time(
+        adapter,
+        goal_loop_start_monotonic=goal_loop_start_monotonic,
+        turn_start_monotonic=turn_start_monotonic,
+        clarification_pending=clarification_pending,
+    )
+
+
 def _loop_id_for_remote_state(config: RunnableConfig, daemon_session: Any) -> str:
     """Resolve checkpoint thread id for daemon `loop_state_*` RPCs.
 
@@ -4364,10 +4401,21 @@ async def execute_task_textual(
 
                     elif current_stream_mode == "custom":
                         if isinstance(data, dict):
+                            event_type = str(data.get("type", ""))
+                            if event_type in (STEP_HEARTBEAT_EVENT, STEP_DISPATCH_RETRY_EVENT):
+                                if summarization_in_progress:
+                                    await _replace_stale_offloading_spinner(
+                                        adapter,
+                                        event_type=event_type,
+                                        data=data,
+                                        goal_loop_start_monotonic=goal_loop_start_monotonic,
+                                        turn_start_monotonic=start_time,
+                                        clarification_pending=clarification_pending,
+                                    )
+                                continue
                             apply_card = adapter._apply_card_wire_frame
                             if callable(apply_card) and await apply_card(data):
                                 continue
-                            event_type = str(data.get("type", ""))
                             if event_type == TOOL_CALL_UPDATES_BATCH:
                                 updates = data.get("updates")
                                 if isinstance(updates, list):
@@ -4725,6 +4773,9 @@ async def execute_task_textual(
                                     elif description:
                                         step_widget.set_description(description)
                                     step_widget.set_running()
+                                    context_pct = data.get("context_percentage_consumed")
+                                    if isinstance(context_pct, (int, float)) and context_pct > 0:
+                                        step_widget.set_context_pct(float(context_pct))
                                     if not ns_key:
                                         _sync_goal_tree_step_phase(
                                             adapter,

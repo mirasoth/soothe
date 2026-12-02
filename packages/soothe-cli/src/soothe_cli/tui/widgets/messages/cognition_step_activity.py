@@ -153,12 +153,13 @@ def compact_step_title_meta(
     format_token: Any = None,
     retry_attempt: int = 0,
     retry_max: int = 0,
+    context_pct: float | None = None,
 ) -> str:
     """Compact middot meta for the step title.
 
-    Forms: ` · 45s · 12/1 · ↑8.1K ↓2.0K` plus an in-flight retry segment
-    (` · ↻ retry 2/5`). Description is not truncated; callers append this
-    string after the full step brief.
+    Forms: ` · 45s · 12/1 · ↑8.1K ↓2.0K · ctx 42%` plus an in-flight retry
+    segment (` · ↻ retry 2/5`). Description is not truncated; callers append
+    this string after the full step brief.
     """
     parts: list[str] = []
     if elapsed_secs is not None:
@@ -170,6 +171,9 @@ def compact_step_title_meta(
     if input_tokens or output_tokens:
         fmt = format_token if callable(format_token) else str
         parts.append(f"↑{fmt(int(input_tokens))} ↓{fmt(int(output_tokens))}")
+    if context_pct is not None and context_pct > 0.0:
+        pct = min(100, int(round(float(context_pct) * 100)))
+        parts.append(f"ctx {pct}%")
     if not parts:
         return ""
     return " · " + " · ".join(parts)

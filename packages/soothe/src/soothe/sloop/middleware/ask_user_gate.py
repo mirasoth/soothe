@@ -35,6 +35,7 @@ from soothe.sloop.clarification.auto import DEFAULT_MIN_CONFIDENCE
 from soothe.sloop.clarification.gate_kinds import (
     METADATA_AUTO_ANSWER,
     METADATA_AUTO_CONFIDENCE,
+    AskUserResumeMarker,
     classify_gate,
     classify_veritas_result,
     veritas_answers,
@@ -46,6 +47,7 @@ from soothe.sloop.clarification.protocol import (
     LoopStateView,
 )
 from soothe.sloop.middleware.auto_mode_context import AutoModeContext
+from soothe.sloop.utils.config_keys import SOOTHE_ASK_USER_RESUME_KEY
 from soothe.subagents.veritas.schemas import VeritasAnswerSchema
 from soothe.utils.text import truncate_text
 
@@ -169,6 +171,12 @@ class AskUserGateMiddleware(AgentMiddleware):
         view = self._loop_view(ctx)
         if view is None:
             return None
+        resume_marker = self._resume_marker(ctx)
+        if resume_marker is not None:
+            logger.info(
+                "[ask_user_gate] clarification resume replay; skipping veritas "
+                "(human answer queued as the interrupt resume value)"
+            )
         # Veritas leg activates in auto mode, or in bypass mode (defers
         # render the honest bypass sentinel). The validation leg below runs
         # in EVERY mode: malformed ask_user args must never reach the real
@@ -182,7 +190,9 @@ class AskUserGateMiddleware(AgentMiddleware):
             if not questions:
                 outcomes.append((idx, tc, _GateOutcome(None, None, None, malformed=True)))
                 continue
-            if veritas_leg:
+            if resume_marker is not None:
+                outcomes.append((idx, tc, _GateOutcome(questions, None, None)))
+            elif veritas_leg:
                 outcomes.append((idx, tc, await self._evaluate(tc, questions, ctx, view)))
             else:
                 # Non-auto mode: a valid ask_user passes through to the
@@ -218,6 +228,8 @@ class AskUserGateMiddleware(AgentMiddleware):
                     (o.kind for _, _, o in deferred if o.kind), "explicit"
                 )
             resumed = interrupt(payload)
+            if resume_marker is not None:
+                resume_marker.armed = False
             self._distribute_answers(deferred, resumed, answers_by_idx)
 
         revised: list[Any] = []
@@ -393,6 +405,14 @@ class AskUserGateMiddleware(AgentMiddleware):
         """Read the per-step LoopStateView from configurable."""
         view = ctx.configurable.get(_LOOP_VIEW_KEY)
         return view if isinstance(view, LoopStateView) else None
+
+    @staticmethod
+    def _resume_marker(ctx: AutoModeContext) -> AskUserResumeMarker | None:
+        """Return the armed clarification-resume marker on this invoke, if any."""
+        marker = ctx.configurable.get(SOOTHE_ASK_USER_RESUME_KEY)
+        if isinstance(marker, AskUserResumeMarker) and marker.armed:
+            return marker
+        return None
 
     def _distribute_answers(
         self,

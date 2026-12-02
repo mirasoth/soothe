@@ -1,0 +1,207 @@
+# Default values for the Soothe chart.
+# Everything is disabled except pgvector so `helm install` is deterministic.
+# Environment overlays: values-dev.yaml, values-prod.yaml.
+# Secrets: pass -f values-secrets.yaml (gitignored) or --set-string from env.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Use an externally managed Secret instead of the chart-rendered one.
+# When set, .Values.secrets is ignored for workload envFrom.
+existingSecret: ""
+
+imagePullPolicy: IfNotPresent
+
+# ---------------------------------------------------------------------------
+# PostgreSQL + pgvector
+# ---------------------------------------------------------------------------
+postgres:
+  image:
+    repository: registry.cn-hangzhou.aliyuncs.com/lacogito/pgvector
+    tag: pg17
+  command:
+    - postgres
+    - -c
+    - max_connections=200
+    - -c
+    - shared_buffers=256MB
+    - -c
+    - work_mem=64MB
+  service:
+    type: ClusterIP
+    port: 5432
+    # Set in values-dev.yaml for localhost access.
+    nodePort: null
+  persistence:
+    size: 20Gi
+    storageClass: ""
+  shmSize: 256Mi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 2Gi
+
+# ---------------------------------------------------------------------------
+# soothed daemon
+# ---------------------------------------------------------------------------
+daemon:
+  enabled: false
+  replicaCount: 1
+  image:
+    repository: registry.cn-hangzhou.aliyuncs.com/lacogito/soothed
+    tag: latest
+  # Supplied with `--set-file daemon.config.nanoYml=config/production/nano.yml`.
+  # The ConfigMap template fails loudly if this is empty while enabled.
+  config:
+    nanoYml: ""
+  # Container-side path used for workspace path translation.
+  workspaceHostRoot: /var/lib/soothe/workspaces
+  websocket:
+    host: 0.0.0.0
+    port: 18765
+  service:
+    type: ClusterIP
+    port: 18765
+  persistence:
+    state:
+      size: 20Gi
+      storageClass: ""
+    workspaces:
+      size: 50Gi
+      storageClass: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 2Gi
+  securityContext:
+    allowPrivilegeEscalation: false
+    runAsNonRoot: false
+
+# ---------------------------------------------------------------------------
+# Langfuse v3 observability (dev overlay only)
+# ---------------------------------------------------------------------------
+langfuse:
+  enabled: false
+  # Mounted into pgvector at /docker-entrypoint-initdb.d when enabled.
+  initSql: |
+    -- Dev only: Langfuse v3 DB on shared soothe-pgvector. Not used in production.
+    -- Soothe app DBs are auto-provisioned on daemon startup.
+
+    SELECT 'CREATE DATABASE langfuse'
+    WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'langfuse')\gexec
+  clickhouse:
+    image:
+      repository: registry.cn-hangzhou.aliyuncs.com/lacogito/clickhouse
+      tag: "24.8"
+    persistence:
+      size: 20Gi
+      storageClass: ""
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 2Gi
+  redis:
+    image:
+      repository: registry.cn-hangzhou.aliyuncs.com/lacogito/redis
+      tag: 8-alpine3.21
+    # Dev-only local password; also mirrored in secrets.LANGFUSE_REDIS_PASSWORD.
+    password: myredissecret
+    persistence:
+      size: 5Gi
+      storageClass: ""
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 512Mi
+  minio:
+    image:
+      repository: registry.cn-hangzhou.aliyuncs.com/lacogito/minio
+      tag: RELEASE.2025-05-24T17-08-30Z
+    persistence:
+      size: 20Gi
+      storageClass: ""
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        memory: 1Gi
+  minioInit:
+    image:
+      repository: registry.cn-hangzhou.aliyuncs.com/lacogito/minio-mc
+      tag: latest
+    bucket: langfuse
+  worker:
+    image:
+      repository: registry.cn-hangzhou.aliyuncs.com/lacogito/langfuse-worker
+      tag: "3"
+    replicaCount: 1
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 2Gi
+  web:
+    image:
+      repository: registry.cn-hangzhou.aliyuncs.com/lacogito/langfuse
+      tag: "3"
+    replicaCount: 1
+    service:
+      type: NodePort
+      port: 3000
+      nodePort: 3300
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 2Gi
+  # Non-secret NEXTAUTH_URL; the UI is reached through the NodePort.
+  nextAuthUrl: http://localhost:3300
+  telemetryEnabled: "false"
+  clickHouseClusterEnabled: "false"
+  redisTlsEnabled: "false"
+  s3Region: auto
+  s3ForcePathStyle: "true"
+  initOrgId: soothe-local-org
+  initOrgName: Soothe Local
+  initProjectId: soothe-dev
+  initProjectName: soothe-dev
+
+# ---------------------------------------------------------------------------
+# Secrets rendered into one chart Secret (unless existingSecret is set).
+# Replace empty values via -f values-secrets.yaml or --set-string.
+# ---------------------------------------------------------------------------
+secrets:
+  POSTGRES_USER: postgres
+  POSTGRES_PASSWORD: postgres
+  OPENAI_BASE_URL: ""
+  OPENAI_API_KEY: ""
+  # nano.yml expands ${DASHSCOPE_*} directly; keep both spellings available.
+  DASHSCOPE_BASE_URL: ""
+  DASHSCOPE_API_KEY: ""
+  TAVILY_API_KEY: ""
+  TYPESAFE_API_KEY: ""
+  SOOTHE_DEBUG: "false"
+  LANGFUSE_SALT: "langfuse_local_salt_min32chars_please"
+  LANGFUSE_ENCRYPTION_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
+  LANGFUSE_NEXTAUTH_SECRET: "langfuse_local_nextauth_secret_min32chars"
+  LANGFUSE_REDIS_PASSWORD: myredissecret
+  LANGFUSE_MINIO_ROOT_USER: minio
+  LANGFUSE_MINIO_ROOT_PASSWORD: miniosecret
+  LANGFUSE_CLICKHOUSE_USER: clickhouse
+  LANGFUSE_CLICKHOUSE_PASSWORD: clickhouse
+  LANGFUSE_INIT_PROJECT_PUBLIC_KEY: pk-lf-soothe-local
+  LANGFUSE_INIT_PROJECT_SECRET_KEY: sk-lf-soothe-local
+  LANGFUSE_INIT_USER_EMAIL: dev@soothe.local
+  LANGFUSE_INIT_USER_NAME: Soothe Dev
+  LANGFUSE_INIT_USER_PASSWORD: SootheLangfuseLocalDev1

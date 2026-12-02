@@ -1,0 +1,25 @@
+Soothe chart installed as release {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
+
+{{- if .Values.postgres }}
+
+PostgreSQL/pgvector:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "soothe.fullname" . }}-pgvector 5432:{{ .Values.postgres.service.port }}
+{{- end }}
+
+{{- if .Values.daemon.enabled }}
+
+soothed daemon:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "soothe.fullname" . }}-daemon 18765:{{ .Values.daemon.service.port }}
+  Health: curl http://127.0.0.1:18765/healthz
+{{- end }}
+
+{{- if .Values.langfuse.enabled }}
+
+Langfuse UI: NodePort {{ .Values.langfuse.web.service.nodePort }} (http://localhost:{{ .Values.langfuse.web.service.nodePort }})
+{{- end }}
+
+{{- if not .Values.existingSecret }}
+
+Secrets are rendered from .Values.secrets. For production set `existingSecret`
+to an externally managed Secret instead.
+{{- end }}

@@ -18,6 +18,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
 from soothe.sloop.engine.execute.graph_interrupt import (
     _STREAM_HEARTBEAT_SENTINEL,
+    STEP_HEARTBEAT_EVENT,
     DispatchTimeoutError,
     GraphStreamChunkReader,
     _classify_stream_chunk,
@@ -73,7 +74,7 @@ class TestClassifyStreamChunk:
         assert _classify_stream_chunk(chunk).result_tool_call_id == "c1"
 
     def test_custom_event_chunk(self) -> None:
-        chunk = ((), "custom", {"type": "step_heartbeat", "step_id": "X"})
+        chunk = ((), "custom", {"type": STEP_HEARTBEAT_EVENT, "step_id": "X"})
         assert _classify_stream_chunk(chunk).kind == "chunk"
 
     def test_malformed_tuple(self) -> None:

@@ -61,3 +61,22 @@ def test_strange_loop_step_completed_carries_clarification_when_set() -> None:
     assert d["clarification"]["answers"] == ["json"]
     assert d["clarification"]["source"] == "veritas"
     assert d["clarification"]["confidence"] == 0.9
+
+
+def test_step_events_relay_context_percentage_consumed() -> None:
+    started = StrangeLoopStepStartedEvent(
+        step_id="s-3",
+        description="Do work",
+        context_percentage_consumed=0.37,
+    )
+    d = started.to_dict()
+    assert d["context_percentage_consumed"] == 0.37
+
+    completed = StrangeLoopStepCompletedEvent(
+        step_id="s-3",
+        success=True,
+        summary="Done",
+        duration_ms=1000,
+        context_percentage_consumed=0.52,
+    )
+    assert completed.to_dict()["context_percentage_consumed"] == 0.52

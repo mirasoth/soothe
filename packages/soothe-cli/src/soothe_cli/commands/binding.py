@@ -373,6 +373,7 @@ def message_from_widget(widget: Widget) -> MessageData:
                 widget._interrupt_message if widget._interrupt_message else widget._last_summary
             ),
             step_tool_calls_json=json.dumps(widget.snapshot_tool_rows()),
+            step_context_pct=widget._context_pct,
         )
 
     if isinstance(widget, SkillMessage):

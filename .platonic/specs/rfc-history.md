@@ -78,9 +78,11 @@ This document tracks the chronological evolution of RFCs in the Soothe project.
     builder rewiring with Seatbelt byte-parity, bwrap relay wiring, host
     config rewrites; flowjet settings accessor recorded as a floor-bump
     follow-up).
-- **RFC-CORE-012 — Deprecated**: superseded by RFC-CORE-013 (configuration
-  location, boolean switches, per-tier refusal matrix, and boolean posture
-  replaced). Implementation of its relay non-goal lands under RFC-CORE-013.
+- **RFC-CORE-012 — Archived**: archived 2026-12-02 and moved to
+  `.platonic/archive/specs/RFC-CORE-012-os-sandbox-network-tiers.md`;
+  superseded by RFC-CORE-013 (configuration location, boolean switches,
+  per-tier refusal matrix, and boolean posture replaced). Implementation of
+  its relay non-goal lands under RFC-CORE-013.
 
 ### 2026-12-01 (RFC-CORE-012 os_sandbox network tiers)
 

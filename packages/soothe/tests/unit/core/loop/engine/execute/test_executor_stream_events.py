@@ -9,7 +9,11 @@ from unittest.mock import MagicMock
 import pytest
 
 from soothe.config import SootheConfig
-from soothe.sloop.engine.execute.executor import Executor
+from soothe.sloop.engine.execute.executor import Executor, _dispatch_retry_stream_event
+from soothe.sloop.engine.execute.graph_interrupt import (
+    STEP_DISPATCH_RETRY_EVENT,
+    STEP_HEARTBEAT_EVENT,
+)
 from soothe.sloop.engine.execute.step_wave_types import (
     StreamEvent,
     _append_parallel_stream_event,
@@ -41,7 +45,7 @@ def test_append_parallel_stream_event_retains_events_without_live_queue() -> Non
 @pytest.mark.asyncio
 async def test_stream_and_collect_forwards_step_heartbeat_custom_event() -> None:
     """Custom heartbeat chunks from interrupt_resume reach wire consumers."""
-    heartbeat: StreamEvent = ((), "custom", {"type": "step_heartbeat", "step_id": "S1"})
+    heartbeat: StreamEvent = ((), "custom", {"type": STEP_HEARTBEAT_EVENT, "step_id": "S1"})
 
     async def fake_stream() -> AsyncIterator[StreamEvent]:
         yield heartbeat
@@ -54,6 +58,23 @@ async def test_stream_and_collect_forwards_step_heartbeat_custom_event() -> None
     ]
 
     assert wire_rows[0].event == heartbeat
+
+
+def test_dispatch_retry_stream_event_carries_attempt_context() -> None:
+    """Dispatch retries reach clients as typed custom stream events."""
+    event = _dispatch_retry_stream_event("GDK-01", 2, 6, 240.0)
+
+    assert event == (
+        (),
+        "custom",
+        {
+            "type": STEP_DISPATCH_RETRY_EVENT,
+            "step_id": "GDK-01",
+            "attempt": 2,
+            "max_attempts": 6,
+            "idle_seconds": 240.0,
+        },
+    )
 
 
 @pytest.mark.asyncio
@@ -121,7 +142,7 @@ async def test_interrupt_resume_emits_raw_tuple_on_heartbeat(
     assert isinstance(first, tuple)
     assert first[0] == ()
     assert first[1] == "custom"
-    assert first[2]["type"] == "step_heartbeat"
+    assert first[2]["type"] == STEP_HEARTBEAT_EVENT
     assert first[2]["step_id"] == "HB-01"
 
     await stream.aclose()

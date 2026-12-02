@@ -1,7 +1,7 @@
 # RFC Index
 
 **Last Updated**: 2026-12-02
-**Total RFCs**: 100 (81 active, 19 archived)
+**Total RFCs**: 100 (80 active, 20 archived)
 
 This index is the canonical catalog of all RFCs in the Soothe project. It also
 serves as the deprecation list and archived-RFC table.
@@ -50,7 +50,7 @@ serves as the deprecation list and archived-RFC table.
 
 | Namespace | Prefix | RFCs | Description |
 |-----------|--------|------|-------------|
-| [`coreagent/](coreagent/rfc-index.md) | CORE | 13 | CoreAgent runtime - tools, workspace, filesystem security, context injection, local sandbox backends |
+| [`coreagent/](coreagent/rfc-index.md) | CORE | 12 | CoreAgent runtime - tools, workspace, filesystem security, context injection, local sandbox backends |
 | [`loop/](loop/rfc-index.md) | LOOP | 29 | StrangeLoop plan-execute loop - cognition, prompting, context, intake, middleware |
 | [`protocol/](protocol/rfc-index.md) | PROT | 7 | Protocol architectures (context, memory, planner, policy, durability, identity) |
 | [`daemon/](daemon/rfc-index.md) | DAEM | 8 | Daemon - events, MCP, channels, thread management, IPC |
@@ -77,7 +77,7 @@ Non-RFC root docs: [`rest-api-spec.md`](rest-api-spec.md) (daemon REST API contr
 | Implemented | 30 |
 | Draft | 9 |
 | Proposed | 1 |
-| Deprecated | 1 |
+| Deprecated | 0 |
 
 ## RFC Kind Summary
 
@@ -91,7 +91,7 @@ Non-RFC root docs: [`rest-api-spec.md`](rest-api-spec.md) (daemon REST API contr
 
 ## Archived RFCs
 
-Archived specs live in `.platonic/specs/archive/` and keep the IDs they held at archival time.
+Archived specs live in `.platonic/archive/specs/` and keep the IDs they held at archival time.
 
 - **RFC-200**: Autonomous Goal Management Loop - archived; Superseded By: RFC-222 (control flow), RFC-625 (GoalEngine architecture)
 - **RFC-203**: StrangeLoop State & Memory Architecture - archived; Superseded By: RFC-SDK-003
@@ -110,5 +110,6 @@ Archived specs live in `.platonic/specs/archive/` and keep the IDs they held at 
 - **RFC-700**: Desktop App Product Redesign - archived; Superseded By: RFC-CLNT-010 (client library architecture)
 - **RFC-CLNT-006**: DeepAgents CLI TUI Migration - archived 2026-10-21; Superseded By: Soothe-native TUI (RFC-CLNT-009 step cards, RFC-CLNT-003 presentation engine); deepagents migration withdrawn (IG-166 archived)
 - **RFC-CLNT-007**: Progressive Display Refinements Post-Migration - archived 2026-10-21; Superseded By: RFC-CLNT-009 (step-card display) and RFC-CLNT-003 (runtime presentation engine); StreamDisplayPipeline removed by IG-348
+- **RFC-CORE-012**: os_sandbox Network Access Tiers — Loopback, Local Network, Public - archived 2026-12-02; Superseded By: RFC-CORE-013 (unified backend-neutral network policy)
 - **RFC-LOOP-020**: Reasoning Quality & Progressive Actions - archived 2026-10-21; Superseded By: RFC-SLP-002 (decompose_task) and RFC-LOOP-021; LLMPlanner removed by IG-SLP-003
 - **RFC-SDK-001**: SDK Module Structure Refactoring - archived 2026-10-21; Superseded By: soothe-sdk package dissolved 2026-10-13 (commit 23b14a4c7); contracts moved to soothe-nano (PyPI) agent-axis + soothe host-axis

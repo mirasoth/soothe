@@ -1,0 +1,18 @@
+{{- if .Values.daemon.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "soothe.fullname" . }}-daemon
+  labels:
+    {{- include "soothe.labels" . | nindent 4 }}
+    app.kubernetes.io/component: daemon
+spec:
+  type: {{ .Values.daemon.service.type }}
+  ports:
+    - name: websocket
+      port: {{ .Values.daemon.service.port }}
+      targetPort: websocket
+  selector:
+    {{- include "soothe.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: daemon
+{{- end }}

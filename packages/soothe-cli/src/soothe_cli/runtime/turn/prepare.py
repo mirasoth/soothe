@@ -38,8 +38,13 @@ from soothe_cli.runtime.wire.messages import is_summarization_chunk, normalize_l
 _STREAM_CHUNK_LEN = 3
 _MSG_PAIR_LEN = 2
 
+STEP_HEARTBEAT_EVENT = "step_heartbeat"
+STEP_DISPATCH_RETRY_EVENT = "step_dispatch_retry"
+
 _MAIN_LOOP_CUSTOM_TYPES = frozenset(
     {
+        STEP_HEARTBEAT_EVENT,
+        STEP_DISPATCH_RETRY_EVENT,
         STREAM_TOOL_CALL_UPDATE,
         TOOL_CALL_UPDATES_BATCH,
         STRANGE_LOOP_STARTED,

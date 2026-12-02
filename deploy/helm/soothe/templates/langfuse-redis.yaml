@@ -1,0 +1,82 @@
+{{- if .Values.langfuse.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "soothe.fullname" . }}-redis
+  labels:
+    {{- include "soothe.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  serviceName: {{ include "soothe.fullname" . }}-redis
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "soothe.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: redis
+  template:
+    metadata:
+      labels:
+        {{- include "soothe.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: redis
+    spec:
+      containers:
+        - name: redis
+          image: "{{ .Values.langfuse.redis.image.repository }}:{{ .Values.langfuse.redis.image.tag }}"
+          imagePullPolicy: {{ include "soothe.imagePullPolicy" . }}
+          command:
+            - redis-server
+            - --requirepass
+            - {{ .Values.langfuse.redis.password | quote }}
+            - --maxmemory-policy
+            - noeviction
+          ports:
+            - name: redis
+              containerPort: 6379
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "redis-cli -a '{{ .Values.langfuse.redis.password }}' ping | grep -q PONG"]
+            initialDelaySeconds: 3
+            periodSeconds: 3
+            timeoutSeconds: 5
+            failureThreshold: 10
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "redis-cli -a '{{ .Values.langfuse.redis.password }}' ping | grep -q PONG"]
+            initialDelaySeconds: 3
+            periodSeconds: 3
+            timeoutSeconds: 5
+            failureThreshold: 10
+          resources:
+            {{- toYaml .Values.langfuse.redis.resources | nindent 12 }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.langfuse.redis.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.langfuse.redis.persistence.size }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "soothe.fullname" . }}-redis
+  labels:
+    {{- include "soothe.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  type: ClusterIP
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+  selector:
+    {{- include "soothe.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+{{- end }}

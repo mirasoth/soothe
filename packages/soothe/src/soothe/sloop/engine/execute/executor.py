@@ -33,6 +33,7 @@ from soothe.config.constants import (
     DEFAULT_TOOL_OUTPUT_CHARS,
 )
 from soothe.sloop.clarification.detector import ClarificationDetector
+from soothe.sloop.clarification.gate_kinds import AskUserResumeMarker
 from soothe.sloop.clarification.interrupt_kinds import (
     is_clarification_interrupt_payload,
 )
@@ -55,6 +56,8 @@ from soothe.sloop.engine.execute.act_wave_finalize import (
 from soothe.sloop.engine.execute.graph_interrupt import (
     _MAX_INTERRUPT_ITERATIONS,
     _STREAM_HEARTBEAT_SENTINEL,
+    STEP_DISPATCH_RETRY_EVENT,
+    STEP_HEARTBEAT_EVENT,
     DispatchTimeoutError,
     GraphStreamChunkReader,
 )
@@ -126,6 +129,7 @@ from soothe.sloop.state.schemas import (
     ToolCallHead,
     WaveStepProgress,
 )
+from soothe.sloop.utils.config_keys import SOOTHE_ASK_USER_RESUME_KEY
 from soothe.sloop.utils.goal_text import resolve_planning_goal, resolve_user_request
 from soothe.sloop.utils.messages import (
     LoopAIMessage,
@@ -164,6 +168,18 @@ _PRIOR_AI_OUTPUT_CAP = 4000
 
 
 # --- Helper functions ---
+
+
+def _is_ask_user_resume_payload(payload: Any) -> bool:
+    """True when a clarification resume payload answers an ask_user interrupt.
+
+    `build_clarification_resume_payload` shapes ask_user answers as
+    ``{interrupt_id: {"answers": [...]}}`` and tool-approval decisions as
+    ``{interrupt_id: {"decisions": [...]}}``.
+    """
+    if not isinstance(payload, dict):
+        return False
+    return any(isinstance(v, dict) and "answers" in v for v in payload.values())
 
 
 def _log_dependency_execution_residual(
@@ -231,6 +247,26 @@ def _extract_interrupts_from_graph_interrupt(exc: GraphInterrupt) -> tuple[Inter
     if isinstance(raw, (list, tuple)):
         return tuple(i for i in raw if isinstance(i, Interrupt))
     return ()
+
+
+def _dispatch_retry_stream_event(
+    step_id: str,
+    attempt: int,
+    max_attempts: int,
+    idle_seconds: float,
+) -> StreamEvent:
+    """Build the wire event announcing an in-stream dispatch retry."""
+    return (
+        (),
+        "custom",
+        {
+            "type": STEP_DISPATCH_RETRY_EVENT,
+            "step_id": step_id,
+            "attempt": attempt,
+            "max_attempts": max_attempts,
+            "idle_seconds": idle_seconds,
+        },
+    )
 
 
 def _capture_interrupts(
@@ -1075,6 +1111,11 @@ class Executor:
         if resume_answer_payload is not None:
             # One-shot: do not reuse across later steps sharing this Executor.
             self._clarification_resume_answer_payload = None
+            if _is_ask_user_resume_payload(resume_answer_payload):
+                # The replayed gate must not re-run veritas: the human answer
+                # is already queued as the interrupt's resume value.
+                configurable = graph_config.setdefault("configurable", {})
+                configurable[SOOTHE_ASK_USER_RESUME_KEY] = AskUserResumeMarker()
         clarification_enabled = (
             detector is not None and capture is not None and loop_state_view is not None
         )
@@ -1106,7 +1147,7 @@ class Executor:
                         yield (
                             (),
                             "custom",
-                            {"type": "step_heartbeat", "step_id": step_id},
+                            {"type": STEP_HEARTBEAT_EVENT, "step_id": step_id},
                         )
                         continue
 
@@ -2979,10 +3020,20 @@ class Executor:
                         pass_delegate_final = cont_accumulated_delegate
                         pass_execution_metrics["token_continuation_count"] = continuation_count
                         pass_execution_metrics["token_continuation_last_delta"] = last_delta_tokens
-                except DispatchTimeoutError:
+                except DispatchTimeoutError as exc:
                     if dispatch_retries_done >= max_dispatch_retries:
                         raise
                     dispatch_retries_done += 1
+                    _append_parallel_stream_event(
+                        events,
+                        _dispatch_retry_stream_event(
+                            step.id,
+                            dispatch_retries_done,
+                            max_dispatch_retries + 1,
+                            exc.timeout_seconds,
+                        ),
+                        live_event_queue,
+                    )
                     # Inter-retry backoff sleep: give the provider/network time
                     # to recover from transient stalls before re-dispatching.
                     # Scaled to dispatch_idle_seconds so tests with tiny idle

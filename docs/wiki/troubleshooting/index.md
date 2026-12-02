@@ -329,7 +329,7 @@ soothe loop delete abc123
 
 1. Start infrastructure (development stack):
 ```bash
-docker compose -f docker-compose.yml up -d
+make helm-dev-up  # pgvector + Langfuse
 ```
 
 2. Configure connection:

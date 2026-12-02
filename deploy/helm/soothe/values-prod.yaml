@@ -1,0 +1,13 @@
+# Production overlay: pgvector (ClusterIP) + soothed daemon with PVC state.
+# Usage: make helm-prod-up  (pass --set-file for the daemon config)
+
+postgres:
+  service:
+    type: ClusterIP
+    nodePort: null
+
+daemon:
+  enabled: true
+
+langfuse:
+  enabled: false

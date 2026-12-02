@@ -115,3 +115,70 @@ def test_merge_keeps_latest_retry_attempt_and_recovery() -> None:
     # The started card's description survives the merge chain.
     assert merged.step_progress_description == "flaky step"
     assert merged.step_summary == "done"
+
+
+def test_step_events_relay_context_percentage() -> None:
+    started = convert_event_to_message_data(
+        _event_row(
+            "soothe.cognition.strange_loop.step.started",
+            {"step_id": "s2", "description": "step", "context_percentage_consumed": 0.37},
+        )
+    )
+    assert started is not None
+    assert started.step_context_pct == 0.37
+
+    completed = convert_event_to_message_data(
+        _event_row(
+            "soothe.cognition.strange_loop.step.completed",
+            {
+                "step_id": "s2",
+                "success": True,
+                "duration_ms": 1_000,
+                "context_percentage_consumed": 0.52,
+            },
+        )
+    )
+    assert completed is not None
+    assert completed.step_context_pct == 0.52
+
+    retry = convert_event_to_message_data(
+        _event_row(
+            "soothe.cognition.strange_loop.step.retry",
+            {
+                "step_id": "s2",
+                "attempt": 2,
+                "max_attempts": 5,
+                "context_percentage_consumed": 0.6,
+            },
+        )
+    )
+    assert retry is not None
+    assert retry.step_context_pct == 0.6
+
+
+def test_step_events_without_context_percentage_leave_field_none() -> None:
+    card = convert_event_to_message_data(_STARTED_EVENT)
+    assert card is not None
+    assert card.step_context_pct is None
+
+
+def test_merge_prefers_fresh_context_percentage() -> None:
+    started = convert_event_to_message_data(_STARTED_EVENT)
+    completed = convert_event_to_message_data(
+        _event_row(
+            "soothe.cognition.strange_loop.step.completed",
+            {
+                "step_id": "s1",
+                "success": True,
+                "duration_ms": 1_000,
+                "context_percentage_consumed": 0.52,
+            },
+        )
+    )
+    assert started is not None and completed is not None
+    merged = merge_step_progress(started, completed)
+    assert merged.step_context_pct == 0.52
+
+    # Older events (no field) must not clobber a value already on the card.
+    merged = merge_step_progress(merged, started)
+    assert merged.step_context_pct == 0.52

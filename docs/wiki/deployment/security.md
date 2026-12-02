@@ -163,20 +163,36 @@ soothe --daemon-host soothe.your-domain.com --daemon-port 443 -p "Check status"
 Use [OAuth2 Proxy](https://oauth2-proxy.github.io/oauth2-proxy/) with nginx:
 
 ```yaml
-# docker-compose.yml
-services:
-  oauth2-proxy:
-    image: quay.io/oauth2-proxy/oauth2-proxy:v7.4.0
-    environment:
-      OAUTH2_PROXY_PROVIDER: oidc
-      OAUTH2_PROXY_CLIENT_ID: <client_id>
-      OAUTH2_PROXY_CLIENT_SECRET: <client_secret>
-      OAUTH2_PROXY_OIDC_ISSUER_URL: https://accounts.google.com
-      OAUTH2_PROXY_COOKIE_SECRET: <random_secret>
-      OAUTH2_PROXY_UPSTREAM: http://soothed:8765
-
-  soothed:
-    image: registry.cn-hangzhou.aliyuncs.com/lacogito/soothed:latest
+# Kubernetes Deployment (oauth2-proxy in front of the daemon)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oauth2-proxy
+spec:
+  template:
+    spec:
+      containers:
+        - name: oauth2-proxy
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.4.0
+          env:
+            - name: OAUTH2_PROXY_PROVIDER
+              value: oidc
+            - name: OAUTH2_PROXY_CLIENT_ID
+              value: <client_id>
+            - name: OAUTH2_PROXY_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: oauth2-proxy-secrets
+                  key: client-secret
+            - name: OAUTH2_PROXY_OIDC_ISSUER_URL
+              value: https://accounts.google.com
+            - name: OAUTH2_PROXY_COOKIE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: oauth2-proxy-secrets
+                  key: cookie-secret
+            - name: OAUTH2_PROXY_UPSTREAM
+              value: http://soothe-daemon:18765
 ```
 
 ### Rate Limiting
@@ -281,21 +297,19 @@ sudo certbot --nginx -d soothe.your-domain.com
 
 **Best practices**:
 
-1. **Environment variables** (Docker):
-   ```yaml
-   # docker-compose.yml
-   services:
-     soothed:
-       environment:
-         OPENAI_API_KEY: ${OPENAI_API_KEY}
-         OPENAI_BASE_URL: ${OPENAI_BASE_URL}
-   ```
-   
-   **`.env` file** (not committed):
+1. **Environment variables** (Helm): provider keys are read from the host shell
+   by `make helm-prod-up` and rendered into the chart Secret. Export them before
+   deploying:
    ```bash
-   OPENAI_API_KEY=sk-...
-   OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1  # Optional for OpenAI-compatible
+   export OPENAI_API_KEY=sk-...
+   export OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1  # Optional for OpenAI-compatible
+   export TAVILY_API_KEY=...     # Optional (web search)
+   export TYPESAFE_API_KEY=...   # Optional
    ```
+   Alternatively, pass a gitignored `values-secrets.yaml` via
+   `HELM_EXTRA_VALUES="-f /secure/path/values-secrets.yaml"`, or set
+   `existingSecret` to reference an externally managed Kubernetes Secret
+   (`.Values.secrets` is then ignored for workload `envFrom`).
 
 2. **Secrets manager** (Kubernetes):
    ```yaml
@@ -387,16 +401,27 @@ persistence:
 └─────────────────┘
 ```
 
-**Docker network isolation**:
+**Kubernetes network isolation**: use Namespaces plus NetworkPolicies so only
+the reverse proxy can reach the daemon and only the daemon can reach pgvector:
 ```yaml
-networks:
-  soothe-public:  # Reverse proxy → Daemon
-    driver: bridge
-  soothe-app:     # Daemon → PostgreSQL
-    driver: bridge
-  soothe-db:      # PostgreSQL internal
-    driver: bridge
-    internal: true  # No external access
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: soothe-daemon-ingress
+  namespace: soothe-prod
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: soothe-daemon
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 18765
 ```
 
 ### Firewall Rules
@@ -419,8 +444,8 @@ sudo ufw deny 8765/tcp  # WebSocket
 # Block direct PostgreSQL access
 sudo ufw deny 5432/tcp
 
-# Allow internal network (Docker)
-sudo ufw allow from 172.16.0.0/12  # Docker bridge network
+# Allow internal network (Kubernetes pod CIDR)
+sudo ufw allow from 10.244.0.0/16  # Replace with your cluster pod CIDR
 
 # Allow internal network (systemd)
 sudo ufw allow from 10.0.0.0/8
@@ -636,67 +661,75 @@ CREATE DATABASE soothe_memory OWNER soothe_user;
 - Performance isolation (connection pools)
 - Granular disaster recovery
 
-## Container Security (Docker)
+## Container Security (Kubernetes)
 
-### Docker Security Best Practices
+### Pod Security Best Practices
+
+The daemon container is configured through the chart's `daemon.securityContext`
+and `daemon.resources` values. Equivalent hardening:
 
 **User isolation**:
 ```yaml
-services:
-  soothed:
-    user: "1000:1000"  # Non-root user (UID:GID)
+# values-prod.yaml
+daemon:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000  # Non-root user (UID)
 ```
 
 **Capability restrictions**:
 ```yaml
-services:
-  soothed:
-    cap_drop:
-      - ALL  # Drop all capabilities
-    cap_add:
-      - NET_BIND_SERVICE  # Only needed capabilities
+daemon:
+  securityContext:
+    capabilities:
+      drop: ["ALL"]
+      add: ["NET_BIND_SERVICE"]  # Only needed capabilities
+    allowPrivilegeEscalation: false
 ```
 
 **Read-only filesystem**:
 ```yaml
-services:
-  soothed:
-    read_only: true
-    tmpfs:
-      - /tmp
-      - /var/tmp
+daemon:
+  securityContext:
+    readOnlyRootFilesystem: true
+# Mount emptyDir volumes for /tmp and /var/tmp in the pod spec
 ```
 
 **Resource limits**:
 ```yaml
-services:
-  soothed:
-    deploy:
-      resources:
-        limits:
-          cpus: '2.0'
-          memory: 4G
-        reservations:
-          cpus: '1.0'
-          memory: 2G
+daemon:
+  resources:
+    requests:
+      cpu: 1000m
+      memory: 2Gi
+    limits:
+      cpu: "2.0"
+      memory: 4Gi
 ```
 
-**Security options**:
-```yaml
-services:
-  soothed:
-    security_opt:
-      - no-new-privileges:true
-      - seccomp:unconfined  # Adjust based on needs
-```
+### Kubernetes Network Security
 
-### Docker Network Security
-
+Apply a `NetworkPolicy` that denies all egress by default and allows only the
+daemon → pgvector path:
 ```yaml
-networks:
-  soothe-internal:
-    driver: bridge
-    internal: true  # No external access
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: soothe-daemon-egress
+  namespace: soothe-prod
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: soothe-daemon
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: soothe-pgvector
+      ports:
+        - protocol: TCP
+          port: 5432
 ```
 
 ### Image Security
@@ -765,7 +798,7 @@ MemoryMax=4G
 - [ ] PostgreSQL TLS enabled
 - [ ] PostgreSQL user permissions restricted
 - [ ] Security policy configured in nano.yml
-- [ ] Docker security options set (user, capabilities, read-only)
+- [ ] Kubernetes pod securityContext set (runAsNonRoot, capabilities drop, readOnlyRootFilesystem)
 - [ ] Image vulnerabilities scanned
 
 ### Ongoing Security Tasks

@@ -14,6 +14,10 @@ from soothe.runner._runner_strange_loop import (
     _is_tool_stream_chunk,
     _message_has_tool_invocation_metadata,
 )
+from soothe.sloop.engine.execute.graph_interrupt import (
+    STEP_DISPATCH_RETRY_EVENT,
+    STEP_HEARTBEAT_EVENT,
+)
 from soothe.sloop.utils.messages import (
     LoopAIMessageChunk,
     loop_message_assistant_output_phase,
@@ -389,3 +393,14 @@ def test_llm_call_boundary_namespaced_forwarded() -> None:
         {"type": "soothe.cognition.llm.call.boundary", "thread_id": "t-1"},
     )
     assert _forward_messages_chunk(chunk) is True
+
+
+def test_stream_heartbeat_and_dispatch_retry_forwarded() -> None:
+    """Spinner-relevant stream notices must reach the TUI."""
+    for event_type in (STEP_HEARTBEAT_EVENT, STEP_DISPATCH_RETRY_EVENT):
+        chunk = (
+            (),
+            "custom",
+            {"type": event_type, "step_id": "GDK-01"},
+        )
+        assert _forward_messages_chunk(chunk) is True

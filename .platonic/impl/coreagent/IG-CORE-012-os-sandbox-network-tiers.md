@@ -1,7 +1,7 @@
 # IG-CORE-012: os_sandbox Network Access Tiers — Implementation Plan
 
 **IG**: CORE-012
-**Spec**: [RFC-CORE-012](../../specs/coreagent/RFC-CORE-012-os-sandbox-network-tiers.md)
+**Spec**: [RFC-CORE-012 (archived)](../../archive/specs/RFC-CORE-012-os-sandbox-network-tiers.md)
 **Created**: 2026-12-01
 **Status**: Completed (probe-revised — see §2)
 

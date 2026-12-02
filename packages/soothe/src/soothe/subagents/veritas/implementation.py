@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from langchain_core.language_models import BaseChatModel
@@ -41,6 +42,28 @@ _DEFAULT_RETRY_BACKOFF_SECONDS = 2.0
 
 VeritasAnswerer = Callable[..., Awaitable[VeritasAnswerSchema]]
 """Bound veritas answerer: ``await answerer(request, thread_id=..., loop_id=...)``."""
+
+
+@contextmanager
+def _outside_message_stream() -> Iterator[None]:
+    """Keep the veritas model call out of the enclosing LangGraph message stream.
+
+    Veritas runs inside the step graph (the ask_user gate middleware), so its
+    chat-model call inherits the step stream's callbacks. Without the
+    ``nostream`` tag LangGraph's ``messages`` mode would emit the veritas JSON
+    as assistant chunks — the executor would record it as the step's final
+    text and surfaces would render it as the agent's reply.
+    """
+    from langchain_core.runnables.config import ensure_config, var_child_runnable_config
+
+    ambient = ensure_config()
+    tags = [*ambient.get("tags", []), "nostream"]
+    token = var_child_runnable_config.set({**ambient, "tags": tags})
+    try:
+        yield
+    finally:
+        var_child_runnable_config.reset(token)
+
 
 # Argument keys worth sending to the decision model (bounded, low secret risk).
 _CLASSIFY_ARG_KEYS: tuple[str, ...] = ("command", "file_path", "path", "directory")
@@ -188,25 +211,26 @@ async def answer(
     for attempt in range(max_retries + 1):
         attempts_used = attempt + 1
         try:
-            data = await ainvoke_structured_traced(
-                model,
-                messages,
-                json_schema=json_schema,
-                schema_name="VeritasAnswer",
-                strict=True,
-                soothe_config=soothe_config,
-                purpose="clarification_answer",
-                component="subagent.veritas",
-                phase="pre-stream",
-                session_id=thread_id,
-                loop_id=loop_id,
-                run_name=f"{trace_name}:veritas" if trace_name else "veritas",
-                normalize=lambda value: coerce_veritas_response(
-                    value,
-                    n,
-                    coerced_confidence=coerced_confidence,
-                ),
-            )
+            with _outside_message_stream():
+                data = await ainvoke_structured_traced(
+                    model,
+                    messages,
+                    json_schema=json_schema,
+                    schema_name="VeritasAnswer",
+                    strict=True,
+                    soothe_config=soothe_config,
+                    purpose="clarification_answer",
+                    component="subagent.veritas",
+                    phase="pre-stream",
+                    session_id=thread_id,
+                    loop_id=loop_id,
+                    run_name=f"{trace_name}:veritas" if trace_name else "veritas",
+                    normalize=lambda value: coerce_veritas_response(
+                        value,
+                        n,
+                        coerced_confidence=coerced_confidence,
+                    ),
+                )
             break
         except StructuredOutputError as exc:
             logger.warning("[veritas] structured output failed: %s", exc)

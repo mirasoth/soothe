@@ -16,7 +16,7 @@ Soothe provides multiple observability layers:
 
 1. **Langfuse Integration**: LLM traces, token usage, cost tracking
 2. **Structured Logging**: Daemon logs, thread activity, errors
-3. **Health Checks**: Docker/container health monitoring
+3. **Health Checks**: Kubernetes container health monitoring
 4. **Thread Auditing**: Conversation history and goal execution logs
 5. **Metrics**: Performance counters (via logging)
 
@@ -26,12 +26,14 @@ Langfuse provides LLM observability: traces, token counts, latency, cost trackin
 
 ### Setup
 
-**Self-hosted** (Docker):
+**Self-hosted** (Helm dev stack):
 ```bash
-docker compose -f docker-compose.yml up -d
-# UI: http://localhost:3300
+make helm-dev-up
+# UI: http://localhost:3300 (NodePort)
 # Default: dev@soothe.local / SootheLangfuseLocalDev1
 ```
+Langfuse is enabled only in `values-dev.yaml`; its database bootstrap SQL now
+lives in the `langfuse.initSql` chart value.
 
 **Cloud** (langfuse.com): Sign up → Create project → Get API keys.
 
@@ -170,7 +172,7 @@ Soothe emits structured JSON logs for daemon activity, thread execution, and err
 ```bash
 ~/.soothe/logs/               # Daemon logs (SOOTHE_HOME)
 ~/.soothe/data/threads/       # Thread execution logs
-/var/log/soothe/              # Production deployment (Docker/systemd)
+/var/log/soothe/              # Production deployment (Helm/systemd)
 ```
 
 ### Configure Logging
@@ -271,8 +273,8 @@ scrape_configs:
 # Monitor daemon logs
 tail -f ~/.soothe/logs/soothed.log
 
-# Docker logs
-docker compose logs -f soothed
+# Kubernetes logs (production daemon)
+kubectl -n soothe-prod logs -f deploy/soothe-daemon
 
 # systemd logs
 sudo journalctl -u soothed -f
@@ -313,37 +315,38 @@ grep "thread_id" soothed.log | \
 
 ## Health Checks
 
-### Docker Health Checks
+### Kubernetes Health Checks
 
-Built into `config/production/docker-compose.yml`:
+Defined as liveness/readiness probes on the `soothe-pgvector` StatefulSet and
+`soothe-daemon` Deployment in the Helm chart:
 
 ```yaml
-services:
-  soothe-pgvector:
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 5s
-      timeout: 5s
-      retries: 12
-      start_period: 20s
-  
-  soothed:
-    healthcheck:
-      test: ["CMD-SHELL", "python -c 'import socket; ...'"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
+# Probe excerpt (as rendered by the chart)
+livenessProbe:
+  exec:
+    command: ["pg_isready", "-U", "postgres"]   # soothe-pgvector
+  initialDelaySeconds: 20
+  periodSeconds: 5
+  timeoutSeconds: 5
+  failureThreshold: 12
+readinessProbe:
+  tcpSocket:
+    port: 18765                                  # soothe-daemon
+  initialDelaySeconds: 10
+  periodSeconds: 30
+  timeoutSeconds: 5
+  failureThreshold: 3
 ```
 
 **Monitor health status**:
 ```bash
-docker compose ps
+make helm-prod-status
+# or: kubectl -n soothe-prod get pods
 
 # Expected output:
-# NAME              STATUS
-# soothe-pgvector-1 Up (healthy)
-# soothed-1         Up (healthy)
+# NAME                              READY   STATUS
+# soothe-pgvector-0                 1/1     Running
+# soothe-daemon-...                 1/1     Running
 ```
 
 ### Daemon Health Checks
@@ -370,17 +373,17 @@ sudo journalctl -u soothed -n 50
 
 ```bash
 # Check PostgreSQL connection
-docker compose exec soothe-pgvector pg_isready -U postgres
+kubectl -n soothe-prod exec -it statefulset/soothe-pgvector -- pg_isready -U postgres
 
 # Check database sizes
-docker compose exec soothe-pgvector psql -U postgres -c "
+kubectl -n soothe-prod exec -it statefulset/soothe-pgvector -- psql -U postgres -c "
   SELECT datname, pg_size_pretty(pg_database_size(datname))
   FROM pg_database
   WHERE datname LIKE 'soothe_%';
 "
 
 # Check connection count
-docker compose exec soothe-pgvector psql -U postgres -c "
+kubectl -n soothe-prod exec -it statefulset/soothe-pgvector -- psql -U postgres -c "
   SELECT count(*) FROM pg_stat_activity;
 "
 ```
@@ -644,8 +647,8 @@ agent:
 
 2. **Restart daemon**:
    ```bash
-   # Docker
-   docker compose restart soothed
+   # Helm / Kubernetes
+   kubectl -n soothe-prod rollout restart deploy/soothe-daemon
 
    # systemd
    sudo systemctl restart soothed
@@ -712,7 +715,7 @@ Removing the keys from your config causes the Pydantic model defaults to apply, 
 
 - [ ] Langfuse enabled with API keys
 - [ ] Log aggregation configured (ELK/Loki)
-- [ ] Health checks verified (Docker/systemd)
+- [ ] Health checks verified (Helm/systemd)
 - [ ] Grafana dashboards created
 - [ ] Alerting rules configured
 - [ ] Thread auditing enabled
@@ -724,10 +727,10 @@ Removing the keys from your config causes the Pydantic model defaults to apply, 
 
 ```bash
 # Check daemon health
-docker compose ps
+kubectl -n soothe-prod get pods
 
 # Check PostgreSQL health
-docker compose exec soothe-pgvector pg_isready
+kubectl -n soothe-prod exec -it statefulset/soothe-pgvector -- pg_isready
 
 # Review recent errors
 grep "ERROR" ~/.soothe/logs/soothed.log | tail -20
@@ -763,8 +766,8 @@ find ~/.soothe/runs -type d -mtime +30 -exec rm -rf {} +
 **Error**: `Langfuse connection error` or `Failed to send trace`
 
 **Solution**:
-1. Check Langfuse service running: `docker compose ps langfuse-web`
-2. Verify API keys: `docker compose exec soothed env | grep LANGFUSE`
+1. Check Langfuse service running: `kubectl -n soothe-dev get deploy/soothe-langfuse-web`
+2. Verify API keys: `kubectl -n soothe-prod exec deploy/soothe-daemon -- env | grep LANGFUSE`
 3. Test Langfuse API:
    ```bash
    curl -H "Authorization: Bearer ${LANGFUSE_SECRET_KEY}" \
@@ -790,13 +793,13 @@ sudo chmod 644 /var/log/soothe/soothed.log
 **Solution**:
 ```bash
 # Check PostgreSQL running
-docker compose exec soothe-pgvector pg_isready
+kubectl -n soothe-prod exec -it statefulset/soothe-pgvector -- pg_isready
 
-# Check network connectivity
-docker compose exec soothed ping soothe-pgvector
+# Check network connectivity (DNS resolution of the pgvector Service)
+kubectl -n soothe-prod exec deploy/soothe-daemon -- getent hosts soothe-pgvector
 
 # Verify credentials
-docker compose exec soothe-pgvector psql -U postgres -d soothe_metadata -c "SELECT 1"
+kubectl -n soothe-prod exec -it statefulset/soothe-pgvector -- psql -U postgres -d soothe_metadata -c "SELECT 1"
 ```
 
 ## Advanced Observability Patterns

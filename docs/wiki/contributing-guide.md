@@ -29,7 +29,7 @@ Welcome to Soothe! This guide covers development workflow, code standards, and c
 
 - **Python 3.11+** (required)
 - **uv** package manager (recommended)
-- **Docker** (for integration tests)
+- **kubectl + Helm** (for the Helm-based integration-test stack)
 - **Git** (for version control)
 
 ### Initial Setup
@@ -61,7 +61,7 @@ uv sync --all-packages --all-extras
 4. **Start development services** (optional, for integration tests):
 ```bash
 # PostgreSQL + pgvector + Langfuse (dev stack)
-docker compose -f docker-compose.yml up -d
+make helm-dev-up
 ```
 
 ### Workspace Structure

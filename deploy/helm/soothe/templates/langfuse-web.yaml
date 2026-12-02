@@ -1,0 +1,103 @@
+{{- if .Values.langfuse.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "soothe.fullname" . }}-langfuse-web
+  labels:
+    {{- include "soothe.labels" . | nindent 4 }}
+    app.kubernetes.io/component: langfuse-web
+spec:
+  replicas: {{ .Values.langfuse.web.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "soothe.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: langfuse-web
+  template:
+    metadata:
+      labels:
+        {{- include "soothe.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: langfuse-web
+    spec:
+      containers:
+        - name: web
+          image: "{{ .Values.langfuse.web.image.repository }}:{{ .Values.langfuse.web.image.tag }}"
+          imagePullPolicy: {{ include "soothe.imagePullPolicy" . }}
+          envFrom:
+            - secretRef:
+                name: {{ include "soothe.secretName" . }}
+          env:
+            {{- include "soothe.langfuseAppEnv" . | nindent 12 }}
+            - name: HOSTNAME
+              value: "0.0.0.0"
+            - name: NEXTAUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "soothe.secretName" . }}
+                  key: LANGFUSE_NEXTAUTH_SECRET
+            - name: LANGFUSE_INIT_ORG_ID
+              value: {{ .Values.langfuse.initOrgId | quote }}
+            - name: LANGFUSE_INIT_ORG_NAME
+              value: {{ .Values.langfuse.initOrgName | quote }}
+            - name: LANGFUSE_INIT_PROJECT_ID
+              value: {{ .Values.langfuse.initProjectId | quote }}
+            - name: LANGFUSE_INIT_PROJECT_NAME
+              value: {{ .Values.langfuse.initProjectName | quote }}
+            - name: LANGFUSE_INIT_PROJECT_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "soothe.secretName" . }}
+                  key: LANGFUSE_INIT_PROJECT_PUBLIC_KEY
+            - name: LANGFUSE_INIT_PROJECT_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "soothe.secretName" . }}
+                  key: LANGFUSE_INIT_PROJECT_SECRET_KEY
+            - name: LANGFUSE_INIT_USER_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "soothe.secretName" . }}
+                  key: LANGFUSE_INIT_USER_EMAIL
+            - name: LANGFUSE_INIT_USER_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "soothe.secretName" . }}
+                  key: LANGFUSE_INIT_USER_NAME
+            - name: LANGFUSE_INIT_USER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "soothe.secretName" . }}
+                  key: LANGFUSE_INIT_USER_PASSWORD
+          ports:
+            - name: http
+              containerPort: {{ .Values.langfuse.web.service.port }}
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 12
+          resources:
+            {{- toYaml .Values.langfuse.web.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "soothe.fullname" . }}-langfuse-web
+  labels:
+    {{- include "soothe.labels" . | nindent 4 }}
+    app.kubernetes.io/component: langfuse-web
+spec:
+  type: {{ .Values.langfuse.web.service.type }}
+  ports:
+    - name: http
+      port: {{ .Values.langfuse.web.service.port }}
+      targetPort: http
+      {{- if eq .Values.langfuse.web.service.type "NodePort" }}
+      nodePort: {{ .Values.langfuse.web.service.nodePort }}
+      {{- end }}
+  selector:
+    {{- include "soothe.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: langfuse-web
+{{- end }}

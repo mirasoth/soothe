@@ -10,7 +10,8 @@
 **Depends on**: RFC-CORE-011
 **Supersedes**: RFC-CORE-012
 **Input**: design draft of 2026-12-02 (unified sandbox network policy: three review rounds — enforced-column vocabulary, feasibility-before-ranking negotiation, hard cut without compatibility window, `lan` class rename)
-**Related**: [RFC-CORE-011](RFC-CORE-011-os-local-sandbox-backend.md) (§5.5 egress seam, §8 open questions), [RFC-CORE-008](RFC-CORE-008-operation-security-protocol.md), [RFC-CORE-012](RFC-CORE-012-os-sandbox-network-tiers.md) (superseded; its probed Seatbelt grammar facts and jurisdiction statement are carried into this RFC)
+**Related**: [RFC-CORE-011](RFC-CORE-011-os-local-sandbox-backend.md) (§5.5 egress seam, §8 open questions), [RFC-CORE-008](RFC-CORE-008-operation-security-protocol.md), [RFC-CORE-012 (archived)](../../archive/specs/RFC-CORE-012-os-sandbox-network-tiers.md) (superseded; its probed Seatbelt grammar facts and jurisdiction statement are carried into this RFC)
+**Implementation feedback (2026-12-02, IG-CORE-015)**: ranking is gap count → mechanism preference → verification (§5.6), so a healthy relay does not displace the structural netns tier for a loopback-only policy; the cross-platform intent includes `metadata: deny`; the hypervisor reports all classes as `uncontrolled`, its guest-local loopback being inert (`loopback_reach: guest_only`).
 
 ---
 
@@ -208,8 +209,8 @@ feasible    = [m for m in avail if not deficits(m)]
 
 # Step 2 — rank the feasible set only.
 plan   = max(feasible, key=score)        # fewer gaps first,
-                                         # then verification runtime > probed > static,
-                                         # then native > relay > external > uncontrolled
+                                         # then native > hypervisor > netns > relay > external > uncontrolled,
+                                         # then verification runtime > probed > static
 enforced     = project(plan.mechanism, caps)   # reachability FACT per class: allow | deny
 uncontrolled = classes the mechanism has no independent handle on
 gaps         = {c for c, r in policy.classes.items() if r == "deny" and enforced[c] == "allow"}
@@ -260,14 +261,14 @@ Normative rules:
 * The posture carries **no `schema` field**; its shape is versioned by the package release like every other nano config object.
 * The agent builder logs the posture at build time and surfaces `NetworkPolicyUnenforceable` there. Posture access is a protocol attribute, not a `getattr` probe.
 
-Cross-platform outcomes for the same written intent `{loopback: deny, lan: deny, public: allow}` with an explicit `strict: false`:
+Cross-platform outcomes for the same written intent `{loopback: deny, lan: deny, metadata: deny, public: allow}` with an explicit `strict: false`:
 
 | Plane | `mechanism` | `enforced.lan` | `uncontrolled` | `gaps` | `verification` |
 |---|---|---|---|---|---|
 | macOS Seatbelt | `native` / `seatbelt` | `allow` | `lan`, `metadata`, `multicast` | `lan`, `metadata` | `probed` |
 | Linux bwrap + relay | `relay` | `deny` | `[]` | `[]` | `runtime` |
 | Linux Landlock + pod NetworkPolicy | `external` | `deny` | `[]` (attested) | `[]` | `static` (attested) |
-| ArcBox KVM (guest NIC on) | `hypervisor` | `allow` (NAT) | `lan`, `metadata`, `multicast` | `lan`, `metadata` | `probed` |
+| ArcBox KVM (guest NIC on) | `hypervisor` | `allow` (NAT) | all classes (guest NIC is all-or-nothing; loopback is inert and guest-local) | `lan`, `metadata` | `probed` |
 | ArcBox KVM (guest NIC off — omitted key) | `hypervisor` | `deny` | all | `[]` (nothing reachable) | `probed` |
 | Linux bwrap, no relay | — | — | — | `NetworkPolicyUnenforceable` | — |
 

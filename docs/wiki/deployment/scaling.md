@@ -15,7 +15,7 @@ Guide for scaling Soothe deployments from single-node to large-scale production.
 
 ### Tier 1: Single Node (<50 concurrent threads)
 
-- **Architecture**: Docker Compose, single PostgreSQL instance
+- **Architecture**: Helm chart (single-node values), single PostgreSQL instance
 - **Limits**: ~50 concurrent threads, ~10 parallel goals
 - **Reference**: [Production Setup](production-setup.md)
 
@@ -84,24 +84,45 @@ server {
 **Primary-replica setup**:
 
 ```yaml
-# docker-compose.yml (PostgreSQL cluster)
-services:
-  postgres-primary:
-    image: pgvector:pg17
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-    command: ["postgres", "-c", "max_connections=300"]
-    
-  postgres-replica1:
-    image: pgvector:pg17
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-    command: |
-      postgres
-      -c primary_conninfo='host=postgres-primary port=5432 user=postgres password=${POSTGRES_PASSWORD}'
-      -c standby_mode=on
+# Kubernetes: PostgreSQL primary + read replica (excerpt)
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: soothe-pgvector-primary
+spec:
+  serviceName: soothe-pgvector
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: postgres
+          image: pgvector:pg17
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: soothe-secrets
+                  key: POSTGRES_PASSWORD
+          command: ["postgres", "-c", "max_connections=300"]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: soothe-pgvector-replica
+spec:
+  serviceName: soothe-pgvector
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: postgres
+          image: pgvector:pg17
+          command:
+            - postgres
+            - -c
+            - primary_conninfo=host=soothe-pgvector-primary port=5432 user=postgres
+            - -c
+            - standby_mode=on
 ```
 
 **Connection pooling**:

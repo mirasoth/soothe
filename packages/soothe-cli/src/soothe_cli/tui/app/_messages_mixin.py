@@ -338,6 +338,9 @@ class _MessagesMixin:
             if isinstance(widget, AssistantMessage) and isinstance(content, str):
                 self._enqueue_hydrated_assistant_render(widget, content)
             if isinstance(widget, CognitionStepMessage):
+                context_pct = patch.get("step_context_pct")
+                if isinstance(context_pct, (int, float)) and context_pct > 0:
+                    widget.set_context_pct(float(context_pct))
                 phase = patch.get("step_progress_phase")
                 if phase == "running":
                     widget.set_running()

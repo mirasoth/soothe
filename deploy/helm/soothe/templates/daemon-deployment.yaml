@@ -1,0 +1,83 @@
+{{- if .Values.daemon.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "soothe.fullname" . }}-daemon
+  labels:
+    {{- include "soothe.labels" . | nindent 4 }}
+    app.kubernetes.io/component: daemon
+spec:
+  replicas: {{ .Values.daemon.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "soothe.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: daemon
+  template:
+    metadata:
+      labels:
+        {{- include "soothe.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: daemon
+    spec:
+      containers:
+        - name: soothed
+          image: "{{ .Values.daemon.image.repository }}:{{ .Values.daemon.image.tag }}"
+          imagePullPolicy: {{ include "soothe.imagePullPolicy" . }}
+          envFrom:
+            - secretRef:
+                name: {{ include "soothe.secretName" . }}
+          env:
+            - name: SOOTHE_WORKSPACE_HOST_ROOT
+              value: {{ .Values.daemon.workspaceHostRoot | quote }}
+            - name: SOOTHE_DAEMON_SOOTHE_CONFIG_PATH
+              value: /var/lib/soothe/config/nano.yml
+            - name: SOOTHE_POSTGRES_BASE_DSN
+              value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@{{ include `soothe.fullname` . }}-pgvector:{{ .Values.postgres.service.port }}"
+            - name: SOOTHE_POSTGRES_VECTORS_DSN
+              value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@{{ include `soothe.fullname` . }}-pgvector:{{ .Values.postgres.service.port }}/soothe_vectors"
+            - name: SOOTHE_DAEMON_TRANSPORTS__WEBSOCKET__HOST
+              value: {{ .Values.daemon.websocket.host | quote }}
+            - name: SOOTHE_DAEMON_TRANSPORTS__WEBSOCKET__PORT
+              value: {{ .Values.daemon.websocket.port | quote }}
+          ports:
+            - name: websocket
+              containerPort: {{ .Values.daemon.websocket.port }}
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/soothe
+            - name: config
+              mountPath: /var/lib/soothe/config/nano.yml
+              subPath: nano.yml
+              readOnly: true
+            - name: workspaces
+              mountPath: /var/lib/soothe/workspaces
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: websocket
+            initialDelaySeconds: 60
+            periodSeconds: 60
+            timeoutSeconds: 15
+            failureThreshold: 5
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: websocket
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 12
+          resources:
+            {{- toYaml .Values.daemon.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.daemon.securityContext | nindent 12 }}
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: {{ include "soothe.fullname" . }}-daemon-state
+        - name: workspaces
+          persistentVolumeClaim:
+            claimName: {{ include "soothe.fullname" . }}-daemon-workspaces
+        - name: config
+          configMap:
+            name: {{ include "soothe.fullname" . }}-config
+{{- end }}

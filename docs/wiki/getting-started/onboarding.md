@@ -30,7 +30,7 @@ context-switching. Each section links to the deeper page when you need more.
 - **Python 3.11+** — `python --version` must report 3.11.x or higher.
 - **[uv](https://docs.astral.sh/uv/)** — the workspace package manager used by
   every `make` target and by `verify_finally.sh`.
-- **Docker** — required for integration tests and the dev stack
+- **kubectl + Helm** — required for integration tests and the dev stack
   (PostgreSQL + pgvector + Langfuse).
 - **Git** — with submodules enabled (clients are consumed as submodules).
 
@@ -89,9 +89,9 @@ runs inside `./scripts/verify_finally.sh`. Reversing an arrow fails CI.
 ### 1.5 Optional dev services
 
 ```bash
-make docker-dev-up    # pgvector + Langfuse for integration tests
-make docker-dev-ps    # status
-make docker-dev-down  # stop
+make helm-dev-up      # pgvector + Langfuse for integration tests
+make helm-dev-status  # status
+make helm-dev-down    # stop
 ```
 
 ### 1.6 First verification

@@ -18,7 +18,7 @@ Welcome to the Soothe documentation. This wiki provides comprehensive guides for
 
 ## 🚀 Quick Start
 
-**New to Soothe?** Start with **[Quick Start](getting-started/Quick-Start.md)** — install CLI, start the daemon (Docker or local), run your first prompt. Then browse [Getting Started](getting-started/index.md) for installation details and core concepts.
+**New to Soothe?** Start with **[Quick Start](getting-started/Quick-Start.md)** — install CLI, start the daemon (Helm or local), run your first prompt. Then browse [Getting Started](getting-started/index.md) for installation details and core concepts.
 
 ---
 
@@ -56,7 +56,7 @@ Welcome to the Soothe documentation. This wiki provides comprehensive guides for
 ### 🚀 Deployment & Operations
 
 - **[Deployment Guide](deployment/index.md)** ⭐ - Production deployment patterns
-  - **[Production Setup](deployment/production-setup.md)** - Docker Compose, systemd, Kubernetes
+  - **[Production Setup](deployment/production-setup.md)** - Helm, systemd, Kubernetes
   - **[Monitoring & Observability](deployment/monitoring.md)** - Langfuse, logs, health checks
   - **[Security Hardening](deployment/security.md)** - Reverse proxy, TLS, access control
   - **[Scaling Strategies](deployment/scaling.md)** - Horizontal scaling, Kubernetes, performance tuning

@@ -1,0 +1,21 @@
+# Dev overlay: pgvector on localhost:6432 + Langfuse observability.
+# Usage: make helm-dev-up
+
+postgres:
+  service:
+    type: NodePort
+    nodePort: 6432
+  command:
+    - postgres
+    - -c
+    - max_connections=400
+    - -c
+    - shared_buffers=256MB
+    - -c
+    - work_mem=64MB
+
+daemon:
+  enabled: false
+
+langfuse:
+  enabled: true

@@ -395,6 +395,7 @@ async def _record_and_emit_step_completed(
         "subgraph_tool_call_count": result.subgraph_tool_call_count,
         "total_tokens_used": state.total_tokens_used,
         "token_usage_source": state.token_usage_source(),
+        "context_percentage_consumed": float(state.context_percentage_consumed or 0.0),
         "retry_attempt": result.retry_attempt,
         "recovered_by_retry": result.recovered_by_retry,
         "prior_attempts_tool_calls": result.prior_attempts_tool_calls,
@@ -933,7 +934,11 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
             queued_step_ids.discard(step.id)
             await ctx.emit(
                 "step_started",
-                {"step_id": step.id, "description": step.description},
+                {
+                    "step_id": step.id,
+                    "description": step.description,
+                    "context_percentage_consumed": float(state.context_percentage_consumed or 0.0),
+                },
             )
 
     step_results: list[StepExecutionRecord] = []
@@ -1108,6 +1113,7 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
                     "prior_tool_calls": item.prior_tool_calls,
                     "prior_duration_ms": item.prior_duration_ms,
                     "next_backoff_ms": item.next_backoff_ms,
+                    "context_percentage_consumed": float(state.context_percentage_consumed or 0.0),
                 },
             )
         elif isinstance(item, StepExecutionRecord):

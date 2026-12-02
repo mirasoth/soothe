@@ -207,6 +207,22 @@ def attach_auto_answer(
     return out
 
 
+class AskUserResumeMarker:
+    """Arms the ask_user gate to skip veritas on a clarification-resume replay.
+
+    LangGraph re-executes the interrupted node from its start, so the gate's
+    ``aafter_model`` hook runs again before ``interrupt()`` returns the queued
+    human answer. While the marker is armed the gate skips its veritas call;
+    it disarms the marker as soon as the interrupt hands back the answer, so a
+    *new* ask_user issued later in the same invoke gets a fresh veritas pass.
+    """
+
+    __slots__ = ("armed",)
+
+    def __init__(self) -> None:
+        self.armed = True
+
+
 def _confirm_timeout_of(policy: Any) -> float:
     raw = getattr(policy, "confirm_timeout_s", None)
     if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
@@ -276,6 +292,7 @@ __all__ = [
     "MODE_AUTO",
     "MODE_AUTO_CONFIRM",
     "MODE_MANUAL",
+    "AskUserResumeMarker",
     "ClarificationGateMode",
     "GateKind",
     "attach_auto_answer",

@@ -94,3 +94,18 @@ jobs:
 
     - name: Lint (format + ruff check)
       run: make lint
+
+  helm-chart:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v5
+
+    - name: Install Helm
+      uses: azure/setup-helm@v4
+
+    - name: Lint chart (dev + prod overlays)
+      run: make helm-lint
+
+    - name: Render chart (dev + prod overlays)
+      run: make helm-template

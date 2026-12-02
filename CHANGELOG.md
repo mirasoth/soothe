@@ -9,8 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The TUI step-card title shows the **thread context-window usage percentage** while a step runs (`ctx 42%` segment in the running meta line). CoreAgent relays `LoopState.context_percentage_consumed` on `step.started` / `step.retry` / `step.completed` events, the step-event binders carry it as `MessageData.step_context_pct` (0..1 fraction, wire-golden refreshed), and the daemon card-patch path updates the same field live.
 - Veritas auto-answers are now proposed to the human instead of being applied silently (IG-SLP-017). With a human attached, a confident veritas answer to an `ask_user` question is shown on a TUI card preselected with the proposal and a **10 s countdown** (`agent.clarification.auto_confirm_timeout_s`, `0` disables the window). Any edit — moving the cursor, picking another option, changing the free text — stops the countdown and turns the request into a human gate; Enter confirms the proposal early; expiry submits it through the normal answer turn, recorded as `source=veritas` with `auto_answer_confirmed` in the audit. The ACP channel runs the same window on `elicitation/create` and applies the proposal when the client does not answer in time.
 - Tool approvals take the same confirm path: with a human attached, veritas (or its decision fast path) proposes `Approve` / `Reject` / `Approve & remember`, preselected on the approval card with the same countdown. A token outside the decision vocabulary is not proposed (plain human gate), the confirm window disabled means a plain human gate, and without a human attached tool approval is never granted by veritas.
+- A Helm chart at `deploy/helm/soothe/` with `values-dev.yaml` / `values-prod.yaml` overlays (IG-DEP-001): pgvector, the `soothed` daemon with PVC-backed state and workspaces, and the Langfuse v3 dev stack. Provider keys come from host env or a chart Secret/external Secret. New `make helm-lint`, `make helm-template`, `make helm-dev-*`, and `make helm-prod-*` targets.
 
 ### Changed
 
@@ -18,10 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `agent.clarification.auto_min_confidence` defaults to **0.65** (was 0.4).
 - `clarification_answered` events carry `questions`, `answers`, `origin_node`, `step_id` and `gate` so a surface holding an open card can close it; the TUI marks such a card answered instead of leaving it at "Awaiting your answer".
 - The skill-loading message card is simplified: the `User request: …` row is removed (the card now shows only the title row and the skill description), and body expansion toggles only from a click on the title row — clicks on the description or rendered body no longer expand the card, matching the step card's title-row click behavior. The Ctrl+O toggle is unchanged.
+- **Sandbox configuration is relocated under `security:` (RFC-CORE-013 / IG-CORE-015)**: `config/develop/nano.yml`, `config/production/nano.yml` and the daemon setup template now place the sandbox block at `security.sandbox`; the network policy surface is the object-only `security.sandbox.network` with classes `loopback` / `lan` / `public` / `metadata` / `multicast`. Specs: RFC-CORE-013 added (RFC-CORE-012 archived) plus the coreagent index/history/namings and IG-CORE-015 implementation guide. This is a **hard cut** — the top-level `sandbox:` block, backend-level `network` / `egress` keys, boolean shortcuts, and `local_network` (renamed `lan`) are load-time migration errors on the next soothe-nano floor bump; there is no compatibility window or `schema` field.
 
 ### Fixed
 
+- The TUI no longer keeps showing "Offloading" when a context-summarization stream stalls: stream heartbeat and dispatch-retry notices replace the stale spinner with the current phase ("Thinking" or "Retrying with attempt").
 - A clarification answer (ask_user, coverage gate, plan-mode review) now resumes the parked goal record in place instead of minting a new goal record. Previously the new record's id (`…_goal_1`) mismatched the ids the relay inbox entry and scratch projection were tagged with (`…_goal_0`), so the relay's stale-goal filters dropped the parked clarification and scratch on hydration — leaving the loop without a decision and cascading three fatal errors ("Execute without decision" → "Record iteration without plan/decision" → "Goal completion reached without plan result") while the human answer was discarded.
+
+### Removed
+
+- Both Docker Compose stacks (root `docker-compose.yml` and `config/production/docker-compose.yml`), the Compose-only `config/production/example.env` and `config/develop/init-langfuse-db.sql`, and all `make docker-*` / `reset-the-world` targets. Deployment is Helm-only; there is no Compose compatibility path. Existing Compose state must be copied into the new PVCs before cutover.
 - Resume replays of veritas-arbitrated clarifications (e.g. coverage gates) no longer re-run the veritas LLM on the answer turn; the recorded human answer is consumed directly through the interactive relay, saving a wasted LLM round trip.
 - A terminal execute fatal (no decision on scratch) routes straight to FINALIZE instead of cascading through record/reconcile, which fatal on the same empty scratch. Step-level fatals keep the record → reconcile → root_eval recovery flow.
 

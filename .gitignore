@@ -141,6 +141,8 @@ celerybeat.pid
 .env
 .envrc
 .venv
+# Helm deployment secrets (local only)
+deploy/helm/soothe/values-secrets.yaml
 env/
 venv/
 ENV/

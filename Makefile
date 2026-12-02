@@ -12,13 +12,21 @@
 # Uses .venv managed by uv for development.
 
 .PHONY: help setup sync sync-no-cache sync-verify
-.PHONY: docker-dev-pull docker-dev-up docker-dev-down docker-dev-ps
-.PHONY: docker-prod-pull docker-prod-up docker-prod-down docker-prod-ps
+.PHONY: helm-lint helm-template helm-dev-up helm-dev-down helm-dev-status
+.PHONY: helm-prod-up helm-prod-down helm-prod-status
 
-# Production stack. --env-file feeds YAML ${VAR} interpolation (volume mounts);
-# container env vars auto-imported via env_file in docker-compose.yml.
-DOCKER_PROD_COMPOSE := docker compose -f config/production/docker-compose.yml --env-file config/production/example.env
-.PHONY: reset-the-world
+# Helm deployment. One chart with dev/prod overlays; see deploy/helm/soothe/.
+HELM := helm
+KUBECTL := kubectl
+HELM_CHART := deploy/helm/soothe
+HELM_DEV_RELEASE := soothe-dev
+HELM_PROD_RELEASE := soothe-prod
+HELM_DEV_NAMESPACE := soothe-dev
+HELM_PROD_NAMESPACE := soothe-prod
+# Extra values files, e.g. HELM_EXTRA_VALUES="-f /secure/path/secrets.yaml".
+HELM_EXTRA_VALUES ?=
+# Provider keys forwarded from the host environment to prod (env-only).
+HELM_SECRETS_KEYS := OPENAI_BASE_URL OPENAI_API_KEY DASHSCOPE_BASE_URL DASHSCOPE_API_KEY TAVILY_API_KEY TYPESAFE_API_KEY
 .PHONY: format format-check lint lint-src lint-fix autofix vulture vulture-whitelist
 .PHONY: test test-unit test-integration test-coverage build clean
 .PHONY: bench-alert-slo
@@ -57,20 +65,15 @@ help:
 	@echo "  make sync             - Sync all packages + extras + dev deps"
 	@echo "  make sync-no-cache   - Sync with --no-cache --refresh (clean cache)"
 	@echo ""
-	@echo "Docker (Dev):"
-	@echo "  make docker-dev-pull  - Pull dev images (pgvector + MinIO + Langfuse)"
-	@echo "  make docker-dev-up    - Start dev dependencies (pgvector + MinIO + Langfuse)"
-	@echo "  make docker-dev-down  - Stop dev dependencies"
-	@echo "  make docker-dev-ps    - Show dev containers status"
-	@echo ""
-	@echo "Docker (Production):"
-	@echo "  make docker-prod-pull  - Pull production images (pgvector + soothed)"
-	@echo "  make docker-prod-up    - Start production stack (config/production/)"
-	@echo "  make docker-prod-down  - Stop production stack"
-	@echo "  make docker-prod-ps    - Show production stack status"
-	@echo ""
-	@echo "Docker (Reset):"
-	@echo "  make reset-the-world   - Reset all state and restart clean"
+	@echo "Helm (Deploy):"
+	@echo "  make helm-lint         - Lint chart with dev + prod overlays"
+	@echo "  make helm-template     - Render dev + prod manifests locally"
+	@echo "  make helm-dev-up       - Install/upgrade dev stack (pgvector + Langfuse)"
+	@echo "  make helm-dev-down     - Uninstall dev release (PVCs retained)"
+	@echo "  make helm-dev-status   - Show dev release + pod status"
+	@echo "  make helm-prod-up      - Install/upgrade prod stack (pgvector + soothed)"
+	@echo "  make helm-prod-down    - Uninstall prod release (PVCs retained)"
+	@echo "  make helm-prod-status  - Show prod release + pod status"
 	@echo ""
 	@echo "Quality:"
 	@echo "  make format           - Format all packages (src + tests)"
@@ -129,82 +132,73 @@ sync-verify:
 	@echo "Critical dependencies verified"
 
 # ============================================================================
-# Docker Commands
+# Helm Commands
 # ============================================================================
 #
-# Profiles in docker-compose.yml:
-#   - default:    Dev dependencies (soothe-pgvector)
-#   - langfuse:   Langfuse v3 observability stack
+# One chart with two overlays:
+#   dev:  pgvector (NodePort 6432) + Langfuse stack
+#   prod: pgvector (ClusterIP) + soothed daemon with PVC state
 #
-# Quick reference:
-#   Dev stack (deps + Langfuse): make docker-dev-up
-#   Production stack:           make docker-prod-up
+# Provider keys are read from the host environment for prod (never committed).
+# Use HELM_EXTRA_VALUES for another values file, e.g.
+# HELM_EXTRA_VALUES="-f /secure/path/secrets.yaml", or set `existingSecret` to
+# reference an externally managed Secret.
 
-# --- Dev Dependencies (pgvector + Langfuse by default) -----------------------
+helm-lint:
+	@echo "Linting Helm chart (dev + prod)..."
+	$(HELM) lint $(HELM_CHART) -f $(HELM_CHART)/values-dev.yaml
+	$(HELM) lint $(HELM_CHART) -f $(HELM_CHART)/values-prod.yaml --set-file daemon.config.nanoYml=config/production/nano.yml
 
-docker-dev-pull:
-	@echo "Pulling dev images (pgvector + Langfuse)..."
-	docker compose --profile langfuse pull
-	@echo "Pull complete"
+helm-template:
+	$(HELM) template $(HELM_DEV_RELEASE) $(HELM_CHART) -f $(HELM_CHART)/values-dev.yaml
+	$(HELM) template $(HELM_PROD_RELEASE) $(HELM_CHART) -f $(HELM_CHART)/values-prod.yaml --set-file daemon.config.nanoYml=config/production/nano.yml
 
-docker-dev-up:
-	@echo "Starting dev dependencies (pgvector + Langfuse)..."
-	docker compose --profile langfuse up -d
+helm-dev-up:
+	@echo "Installing/upgrading dev stack..."
+	$(HELM) upgrade --install $(HELM_DEV_RELEASE) $(HELM_CHART) \
+		--namespace $(HELM_DEV_NAMESPACE) --create-namespace \
+		-f $(HELM_CHART)/values-dev.yaml $(HELM_EXTRA_VALUES)
 	@echo ""
-	@echo "Dev database: port 6432"
+	@echo "Dev database: NodePort 6432 (or: kubectl -n $(HELM_DEV_NAMESPACE) port-forward svc/soothe-pgvector 6432:5432)"
 	@echo "Langfuse UI: http://localhost:3300"
 	@echo "Sign-in: dev@soothe.local / SootheLangfuseLocalDev1"
 
-docker-dev-down:
-	@echo "Stopping dev dependencies..."
-	docker compose --profile langfuse down
+helm-dev-down:
+	@echo "Uninstalling dev release (PVCs are retained)..."
+	$(HELM) uninstall $(HELM_DEV_RELEASE) --namespace $(HELM_DEV_NAMESPACE) --ignore-not-found
 
-docker-dev-ps:
-	docker compose --profile langfuse ps
+helm-dev-status:
+	$(HELM) status $(HELM_DEV_RELEASE) --namespace $(HELM_DEV_NAMESPACE)
+	$(KUBECTL) -n $(HELM_DEV_NAMESPACE) get pods
 
-# --- Production Stack -------------------------------------------------------
-
-docker-prod-pull:
-	@echo "Pulling production images..."
-	$(DOCKER_PROD_COMPOSE) pull
-	@echo "Pull complete"
-
-docker-prod-up:
-	@echo "Starting production stack..."
-	@# Pre-create bind-mount dirs (Colima/Lima sshfs rejects Docker's create+chown).
-	@mkdir -p "$${HOME}/.soothe-prod/data" "$${HOME}/.soothe-prod/logs" "$${HOME}/.soothe-prod/config"
-	$(DOCKER_PROD_COMPOSE) up -d
+helm-prod-up:
+	@echo "Installing/upgrading production stack..."
+	@set -e; \
+	secrets_file=$$(mktemp); \
+	trap 'rm -f "$$secrets_file"' EXIT; \
+	printf 'secrets:\n' > "$$secrets_file"; \
+	for key in $(HELM_SECRETS_KEYS); do \
+		val=$$(printenv "$$key" || true); \
+		if [ -n "$$val" ]; then printf '  %s: "%s"\n' "$$key" "$$val" >> "$$secrets_file"; fi; \
+	done; \
+	$(HELM) upgrade --install $(HELM_PROD_RELEASE) $(HELM_CHART) \
+		--namespace $(HELM_PROD_NAMESPACE) --create-namespace \
+		-f $(HELM_CHART)/values-prod.yaml $(HELM_EXTRA_VALUES) -f "$$secrets_file" \
+		--set-file daemon.config.nanoYml=config/production/nano.yml
 	@echo ""
-	@echo "Daemon API: http://localhost:18765"
-	@echo "Config: config/production/example.env"
+	@echo "Daemon: kubectl -n $(HELM_PROD_NAMESPACE) port-forward svc/soothe-daemon 18765:18765"
+	@echo "Config: config/production/nano.yml (mounted from ConfigMap)"
 
-docker-prod-down:
-	@echo "Stopping production stack..."
-	$(DOCKER_PROD_COMPOSE) down
+helm-prod-down:
+	@echo "Uninstalling production release (PVCs are retained)..."
+	$(HELM) uninstall $(HELM_PROD_RELEASE) --namespace $(HELM_PROD_NAMESPACE) --ignore-not-found
 
-docker-prod-ps:
-	@$(DOCKER_PROD_COMPOSE) ps
-	@echo ""
-	@if curl -sf -m 2 http://127.0.0.1:18765/healthz >/dev/null 2>&1; then \
-		echo "API healthz: ok"; \
-	else \
-		echo "API healthz: unreachable (is soothed up? local soothed holding :18765?)"; \
-	fi
-	@# Surface Autopilot construction failures that leave the container "healthy"
-	@$(DOCKER_PROD_COMPOSE) logs --tail=300 soothed 2>/dev/null \
+helm-prod-status:
+	$(HELM) status $(HELM_PROD_RELEASE) --namespace $(HELM_PROD_NAMESPACE)
+	$(KUBECTL) -n $(HELM_PROD_NAMESPACE) get pods
+	@$(KUBECTL) -n $(HELM_PROD_NAMESPACE) logs deploy/soothe-daemon --tail=300 2>/dev/null \
 		| grep -Ei '\[Autopilot\].*(failed|constructed)|ImportError: cannot import' \
 		| tail -3 || true
-
-# --- Reset -----------------------------------------------------------------
-
-reset-the-world:
-	@echo "Resetting all Docker state and local data..."
-	docker compose --profile langfuse down -v 2>/dev/null || true
-	@if [ -d ~/.soothe ]; then \
-		find ~/.soothe -mindepth 1 -maxdepth 1 ! -name config -exec rm -rf {} + 2>/dev/null || true; \
-	fi
-	docker compose --profile langfuse up -d 2>/dev/null || true
-	@echo "World reset complete. Dev stack (pgvector + Langfuse) restarted."
 
 # ============================================================================
 # Format & Lint

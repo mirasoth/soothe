@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
+from soothe.sloop.clarification.gate_kinds import AskUserResumeMarker
 from soothe.sloop.clarification.protocol import LoopStateView
 from soothe.sloop.middleware import AskUserGateMiddleware
 from soothe.sloop.middleware import ask_user_gate as gate_mod
@@ -760,3 +761,54 @@ class TestBypassMode:
         assert captured == []
         tool_msg = next(m for m in result["messages"] if isinstance(m, ToolMessage))
         assert "go with plan B" in tool_msg.content
+
+
+# ---------------------------------------------------------------------------
+# Clarification resume replay
+# ---------------------------------------------------------------------------
+
+
+class TestResumeReplay:
+    @pytest.mark.asyncio
+    async def test_armed_marker_skips_veritas_and_uses_human_answer(self, monkeypatch) -> None:
+        """Resume replay: veritas is not re-run; the interrupt's queued human
+        answer becomes the ToolMessage."""
+        captured = _stub_interrupt(monkeypatch, {"answers": ["Full cross-repo replacement"]})
+        veritas = _Veritas(_schema(["veritas says otherwise"], confidence=0.99))
+        marker = AskUserResumeMarker()
+        runtime = _runtime(human=True)
+        runtime.config["configurable"]["soothe_ask_user_resume"] = marker
+        state = _state([_ask_tc(["How far should I implement now?"])])
+        result = await _gate(veritas).aafter_model(state, runtime)
+        assert veritas.requests == []
+        tool_msg = next(m for m in result["messages"] if isinstance(m, ToolMessage))
+        assert "A: Full cross-repo replacement" in tool_msg.content
+        assert "veritas says otherwise" not in tool_msg.content
+        # Disarmed once the answer was consumed.
+        assert marker.armed is False
+        # The replayed interrupt carries no proposal (nothing re-ran veritas).
+        assert "auto_answer" not in captured[0]
+
+    @pytest.mark.asyncio
+    async def test_disarmed_marker_runs_veritas_again(self, monkeypatch) -> None:
+        """A later ask_user in the same invoke gets a fresh veritas pass."""
+        _stub_interrupt(monkeypatch, {"answers": ["x"]})
+        veritas = _Veritas(_schema(["inline"], confidence=0.9))
+        marker = AskUserResumeMarker()
+        marker.armed = False
+        runtime = _runtime()
+        runtime.config["configurable"]["soothe_ask_user_resume"] = marker
+        state = _state([_ask_tc(["Proceed?"])])
+        result = await _gate(veritas).aafter_model(state, runtime)
+        assert len(veritas.requests) == 1
+        tool_msg = next(m for m in result["messages"] if isinstance(m, ToolMessage))
+        assert "inline" in tool_msg.content
+
+    @pytest.mark.asyncio
+    async def test_without_marker_veritas_runs(self, monkeypatch) -> None:
+        """No marker (first pass): veritas evaluates as before."""
+        _stub_interrupt(monkeypatch, {"answers": []})
+        veritas = _Veritas(_schema(defer=True, rationale="no evidence"))
+        state = _state([_ask_tc(["What DB?"])])
+        await _gate(veritas).aafter_model(state, _runtime(human=True))
+        assert len(veritas.requests) == 1

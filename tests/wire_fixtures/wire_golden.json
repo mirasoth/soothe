@@ -70,6 +70,7 @@
       "skill_expanded": false,
       "skill_name": null,
       "skill_source": null,
+      "step_context_pct": null,
       "step_duration_ms": null,
       "step_prior_duration_ms": null,
       "step_prior_tool_calls": null,

@@ -134,7 +134,7 @@ packages/soothe/tests/integration/
 make test-integration
 
 # Integration tests require external services
-docker compose -f docker-compose.yml up -d  # Start PostgreSQL + pgvector
+make helm-dev-up  # Start the dev stack (pgvector + Langfuse)
 make test-integration
 ```
 

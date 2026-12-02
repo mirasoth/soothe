@@ -3,7 +3,7 @@ title: "Production Setup"
 parent: Deployment
 grand_parent: Wiki
 nav_order: 1
-description: Complete guide for deploying Soothe in production, covering Docker Compose, systemd, and Kubernetes.
+description: Complete guide for deploying Soothe in production, covering Helm, systemd, and Kubernetes.
 ---
 
 # Production Setup Guide
@@ -12,7 +12,7 @@ Complete guide for deploying Soothe in production environments.
 
 ## Overview
 
-This guide covers production deployment using Docker Compose (recommended), systemd for bare metal deployments, and Kubernetes for large-scale environments.
+This guide covers production deployment using the Helm chart (recommended), systemd for bare metal deployments, and Kubernetes for large-scale environments.
 
 ## Prerequisites
 
@@ -35,55 +35,56 @@ This guide covers production deployment using Docker Compose (recommended), syst
 
 ### Software Requirements
 
-- Docker 24.0+ and Docker Compose 2.20+
-- PostgreSQL 17+ (or use Docker image)
+- Kubernetes (kubectl) and Helm 3+
+- PostgreSQL 17+ (or use the chart's pgvector StatefulSet)
 - Python 3.11+ (for systemd deployment)
 
 ### Network Requirements
 
 - Database port (5432) accessible from daemon
-- Daemon port (8765) accessible from clients (if WebSocket enabled)
+- Daemon port (18765) accessible from clients (if WebSocket enabled)
 - Outbound HTTPS for LLM provider APIs
 
-## Docker Compose Deployment (Recommended)
+## Helm Deployment (Recommended)
 
 The fastest way to deploy Soothe in production.
 
-### Step 1: Prepare Configuration Files
+### Step 1: Prepare Provider Credentials
 
+`config/production/example.env` has been removed. Export provider keys in the
+host shell so `make helm-prod-up` can forward them into the release. Alternatively,
+pass a gitignored `values-secrets.yaml` with
+`HELM_EXTRA_VALUES="-f /secure/path/values-secrets.yaml"`, or set `existingSecret`
+to reference an externally managed Kubernetes Secret.
+
+**Required host environment variables**:
 ```bash
-# Navigate to deployment directory
-cd soothe/config/production
-
-# Edit environment file
-vim example.env
-```
-
-**Required environment variables**:
-```bash
-# PostgreSQL credentials
-POSTGRES_USER=postgres
-POSTGRES_PASSWORD=<secure_password>  # Generate with: openssl rand -base64 32
-
 # LLM provider credentials
-OPENAI_API_KEY=<your_openai_or_compatible_key>
-OPENAI_BASE_URL=<your_openai_compatible_base_url>  # Optional: for OpenAI-compatible providers
+export OPENAI_API_KEY=<your_openai_or_compatible_key>
+export OPENAI_BASE_URL=<your_openai_compatible_base_url>  # Optional: for OpenAI-compatible providers
 
-# Optional: OpenAI (if using official OpenAI API)
-# OPENAI_API_KEY=<your_openai_key>  # Only if using OpenAI models
-
-# Connection strings (auto-generated)
-SOOTHE_POSTGRES_BASE_DSN=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@soothe-pgvector:5432
-SOOTHE_POSTGRES_VECTORS_DSN=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@soothe-pgvector:5432/soothe_vectors
+# Optional: web search / other tools
+export TAVILY_API_KEY=<your_tavily_key>
+export TYPESAFE_API_KEY=<your_typesafe_key>
 ```
 
-**Security**: Never commit secrets to version control. `example.env` uses `${VAR}` substitution — values come from the host shell environment, not the file itself.
+PostgreSQL credentials are supplied by the chart Secret (`secrets.POSTGRES_USER`
+/ `secrets.POSTGRES_PASSWORD`), defaulting to `postgres`/`postgres`; override
+them in your values file or via `existingSecret`. The daemon's DSNs are provided
+by the chart and its mounted `nano.yml` — no manual connection-string file is
+needed.
 
-### Step 2: Create Agent Configuration
+**Security**: Never commit secrets to version control. Values come from the host
+shell environment or an externally managed Secret, not from a tracked file.
+
+### Step 2: Review Agent Configuration
+
+The daemon's `nano.yml` is `config/production/nano.yml`; the Makefile mounts it
+into the chart as a ConfigMap via `--set-file daemon.config.nanoYml=...`, so no
+copy to `~/.soothe/config/` is needed. Review it before deploying:
 
 ```bash
-cp nano.yml ~/.soothe/config/nano.yml
-vim ~/.soothe/config/nano.yml  # Optional customization
+vim config/production/nano.yml  # Optional customization
 ```
 
 **Default configuration** (uses environment variables):
@@ -129,16 +130,19 @@ vector_store_router:
 ### Step 3: Deploy Stack
 
 ```bash
+# Validate the chart and render manifests locally
+make helm-lint && make helm-template
+
 # Start services
-docker compose up -d
+make helm-prod-up
 
 # Verify deployment
-docker compose ps
+make helm-prod-status
 
-# Expected output:
-# NAME                  STATUS        PORTS
-# soothe-pgvector-1     Up (healthy)  127.0.0.1:5432->5432/tcp
-# soothed-1             Up (healthy)  127.0.0.1:8765->8765/tcp
+# Expected output (pods in namespace soothe-prod):
+# NAME                  READY   STATUS
+# soothe-pgvector-0     1/1     Running
+# soothe-daemon-...     1/1     Running
 ```
 
 ### Step 4: Verify Database Initialization
@@ -147,10 +151,10 @@ Soothe auto-provisions PostgreSQL databases on first daemon startup when `postgr
 
 ```bash
 # Start daemon and wait for provisioning (check logs)
-docker compose logs soothed | grep -i "PostgreSQL database"
+kubectl -n soothe-prod logs deploy/soothe-daemon | grep -i "PostgreSQL database"
 
 # Verify databases created
-docker compose exec soothe-pgvector psql -U postgres -l
+kubectl -n soothe-prod exec -it statefulset/soothe-pgvector -- psql -U postgres -l
 
 # Expected databases (after soothed has started):
 # soothe_checkpoints | postgres | UTF8
@@ -169,10 +173,11 @@ docker compose exec soothe-pgvector psql -U postgres -l
 
 ```bash
 # Check daemon logs
-docker compose logs soothed
+kubectl -n soothe-prod logs deploy/soothe-daemon
 
-# Test daemon connectivity (WebSocket)
-soothe --daemon-host 127.0.0.1 --daemon-port 8765 -p "Hello"  # Test WebSocket connectivity
+# Expose the daemon locally, then test connectivity (run the port-forward in another shell)
+kubectl -n soothe-prod port-forward svc/soothe-daemon 18765:18765
+soothe --daemon-host 127.0.0.1 --daemon-port 18765 -p "Hello"
 ```
 
 ### Step 6: Test Full Stack
@@ -182,46 +187,48 @@ soothe --daemon-host 127.0.0.1 --daemon-port 8765 -p "Hello"  # Test WebSocket c
 soothe -p "List all Python files in the workspace"  # CLI auto-connects to daemon
 
 # Verify thread created in database
-docker compose exec soothe-pgvector psql -U postgres -d soothe_metadata \
+kubectl -n soothe-prod exec -it statefulset/soothe-pgvector -- psql -U postgres -d soothe_metadata \
   -c "SELECT thread_id, status FROM threads LIMIT 5"
 ```
 
-### Production Docker Compose Configuration
+### Production Helm Configuration
 
-Key settings (see `config/production/docker-compose.yml` for full file):
+Key settings (see `deploy/helm/soothe/values.yaml`, `values-dev.yaml`, and
+`values-prod.yaml` for the full defaults):
 
-- `restart: unless-stopped` — Auto-restart on failure
-- Health checks — Container health monitoring
-- Volume mounts — Persistent data storage
-- Config mount — Read-only configuration
-- Workspace mount — Client workspace access (RFC-621)
+- Chart-based install/upgrade via `make helm-prod-up` / `make helm-dev-up`
+- Liveness/readiness probes on the workloads
+- PVC-backed persistent storage (retained on uninstall)
+- Daemon `nano.yml` mounted from a ConfigMap via `--set-file`
+- Provider secrets injected from the host environment (or `existingSecret`)
 
 ### Persistent Volumes
 
-```yaml
-volumes:
-  soothe_postgres_data:
-    name: soothe_postgres_data
-  soothe_daemon_data:
-    name: soothe_daemon_data
+The chart provisions PVCs in `soothe-prod`: `soothe-daemon-state`,
+`soothe-daemon-workspaces`, and the pgvector StatefulSet PVC
+`data-soothe-pgvector-0`. They are **retained** by `make helm-prod-down`; to wipe
+all data, delete them explicitly:
+
+```bash
+kubectl -n soothe-prod delete pvc --all
 ```
 
 **Backup strategy**:
 ```bash
-# Backup PostgreSQL data
-docker run --rm -v soothe_postgres_data:/data -v $(pwd):/backup \
-  alpine tar czf /backup/postgres_backup_$(date +%Y%m%d).tar.gz /data
+# Backup pgvector data
+kubectl -n soothe-prod exec statefulset/soothe-pgvector -- \
+  tar czf - -C /var/lib/postgresql/data . > postgres_backup_$(date +%Y%m%d).tar.gz
 
-# Backup daemon data
-docker run --rm -v soothe_daemon_data:/data -v $(pwd):/backup \
-  alpine tar czf /backup/daemon_backup_$(date +%Y%m%d).tar.gz /data
+# Backup daemon state
+kubectl -n soothe-prod exec deploy/soothe-daemon -- \
+  tar czf - -C /var/lib/soothe . > daemon_backup_$(date +%Y%m%d).tar.gz
 ```
 
 See [Backup Recovery](backup-recovery.md) for comprehensive backup strategies.
 
 ## systemd Deployment (Bare Metal)
 
-For environments without Docker or requiring direct hardware access.
+For environments without Kubernetes or requiring direct hardware access.
 
 ### Quick Setup
 
@@ -389,7 +396,7 @@ agent:
 **Production firewall configuration**:
 
 ```bash
-# Allow PostgreSQL from daemon only (Docker internal network)
+# Allow PostgreSQL from daemon only (Kubernetes cluster network)
 # No external PostgreSQL access needed
 
 # Allow daemon WebSocket from reverse proxy
@@ -406,21 +413,18 @@ sudo ufw allow 443/tcp
 
 For container deployments, workspace paths need mapping between host and container.
 
-### Docker Compose Workspace Mount
+### Helm Workspace Volumes
 
-Compose bind-mounts `$HOME` by default (`SOOTHE_WORKSPACE_HOST_ROOT` optional):
-
-```yaml
-services:
-  soothed:
-    volumes:
-      # Host workspace → container workspace (default source: $HOME)
-      - ${SOOTHE_WORKSPACE_HOST_ROOT:-${HOME}}:/var/lib/soothe/workspaces
-```
+In the Helm chart the daemon's workspaces live on the `soothe-daemon-workspaces`
+PVC; there is no host bind-mount to configure. The daemon config is mounted from
+a ConfigMap via `--set-file` in the Makefile targets. For a locally run Docker
+daemon you can still bind-mount a host directory
+(`-v ${SOOTHE_WORKSPACE_HOST_ROOT:-${HOME}}:/var/lib/soothe/workspaces`).
 
 ### Configuration Mapping
 
-`config/production/nano.yml` resolves `host_root` from the same env var Compose injects (default `$HOME`):
+`config/production/nano.yml` resolves `host_root` from
+`SOOTHE_WORKSPACE_HOST_ROOT` (default `$HOME`) when the daemon runs locally with a bind mount:
 
 ```yaml
 workspace_mount:
@@ -487,10 +491,10 @@ curl http://localhost:8765/health
 
 ```bash
 # Verify environment variables
-docker compose exec soothed env | grep SOOTHE
+kubectl -n soothe-prod exec deploy/soothe-daemon -- env | grep SOOTHE
 
 # Check config loaded
-docker compose logs soothed | grep "config loaded"
+kubectl -n soothe-prod logs deploy/soothe-daemon | grep "config loaded"
 ```
 
 ### Thread Creation
@@ -511,9 +515,9 @@ psql -h postgres-host -U user -d soothe_metadata \
 **Error**: `Connection refused` or `could not connect to server`
 
 **Solution**:
-1. Check PostgreSQL is running: `docker compose ps soothe-pgvector`
-2. Verify network: `docker compose exec soothe-pgvector ping soothe-pgvector`
-3. Check credentials in `.env`
+1. Check PostgreSQL is running: `kubectl -n soothe-prod get statefulset/soothe-pgvector`
+2. Verify readiness: `kubectl -n soothe-prod exec -it statefulset/soothe-pgvector -- pg_isready -U postgres`
+3. Check credentials in the Helm Secret values (or your `existingSecret`)
 4. Verify firewall rules
 
 ### pgvector Extension Missing
@@ -523,11 +527,11 @@ psql -h postgres-host -U user -d soothe_metadata \
 **Solution**:
 ```bash
 # Install extension manually
-docker compose exec soothe-pgvector psql -U postgres -d soothe_vectors \
+kubectl -n soothe-prod exec -it statefulset/soothe-pgvector -- psql -U postgres -d soothe_vectors \
   -c "CREATE EXTENSION vector;"
 
 # Verify extension
-docker compose exec soothe-pgvector psql -U postgres -d soothe_vectors \
+kubectl -n soothe-prod exec -it statefulset/soothe-pgvector -- psql -U postgres -d soothe_vectors \
   -c "SELECT * FROM pg_extension WHERE extname='vector'"
 ```
 
@@ -536,10 +540,10 @@ docker compose exec soothe-pgvector psql -U postgres -d soothe_vectors \
 **Error**: `Daemon startup failed`
 
 **Solution**:
-1. Check logs: `docker compose logs soothed`
-2. Verify nano.yml syntax: `python -c "import yaml; yaml.safe_load(open('nano.yml'))"`
-3. Check environment variables: `docker compose config`
-4. Verify workspace mount exists
+1. Check logs: `kubectl -n soothe-prod logs deploy/soothe-daemon`
+2. Verify nano.yml syntax: `python -c "import yaml; yaml.safe_load(open('config/production/nano.yml'))"`
+3. Check rendered manifests: `make helm-template`
+4. Verify workspace PVC exists: `kubectl -n soothe-prod get pvc soothe-daemon-workspaces`
 
 ### Workspace Access Denied
 
@@ -548,13 +552,14 @@ docker compose exec soothe-pgvector psql -U postgres -d soothe_vectors \
 **Solution**:
 ```bash
 # Check mount permissions
-docker compose exec soothed ls -la /var/lib/soothe/workspaces
+kubectl -n soothe-prod exec deploy/soothe-daemon -- ls -la /var/lib/soothe/workspaces
 
-# Fix permissions on host
+# Fix permissions on the shared workspace source
 chmod -R a+rx /path/to/workspace
 
-# Or use proper user mapping in Docker Compose
-user: "1000:1000"  # Match host user UID:GID
+# Or set a matching securityContext.runAsUser in the chart values
+securityContext:
+  runAsUser: 1000  # Match host user UID:GID
 ```
 
 ## Production Configuration Examples
@@ -690,7 +695,7 @@ After successful production deployment:
 ## Related Documentation
 
 - [Deployment Guide Overview](index.md) - Deployment architecture overview
-- [Docker Compose Reference](../../../config/production/docker-compose.yml) - Production stack definition
+- [Helm Chart](../../../deploy/helm/soothe/) - Production stack definition (`values-dev.yaml` / `values-prod.yaml`)
 - [Configuration Guide](../configuration-guide/index.md) - Complete YAML reference
 - [Daemon Management](../daemon-management.md) - Daemon lifecycle commands
 - [Multi-Transport](../multi-transport.md) - Transport configuration
@@ -698,4 +703,4 @@ After successful production deployment:
 
 ---
 
-**Questions?** Check [Troubleshooting](../troubleshooting.md) or the [Production Deployment README](../../../config/production/README.md).
+**Questions?** Check [Troubleshooting](../troubleshooting.md) or the [Helm chart](../../../deploy/helm/soothe/).

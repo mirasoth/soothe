@@ -2,14 +2,16 @@
 
 **RFC**: 908
 **Title**: os_sandbox Network Access Tiers — Loopback, Local Network, Public
-**Status**: Deprecated
-**Superseded By**: [RFC-CORE-013](RFC-CORE-013-unified-sandbox-network-policy.md) (2026-12-02 — backend-neutral `sandbox.network` intent, capability negotiation, two-column posture; hard cut, legacy `network` keys are migration errors)
+**Status**: Archived
+**Archived Date**: 2026-12-02
+**Superseded By**: [RFC-CORE-013](../../specs/coreagent/RFC-CORE-013-unified-sandbox-network-policy.md) (2026-12-02 — backend-neutral `sandbox.network` intent, capability negotiation, two-column posture; hard cut, legacy `network` keys are migration errors)
 **Kind**: Architecture Design
 **Created**: 2026-12-01
+**Updated**: 2026-12-02 (archived; superseded by RFC-CORE-013)
 **Authors**: Xiaming Chen
 **Depends on**: RFC-CORE-011
 **Input**: operator decision session of 2026-12-01 (tiered network control for os_sandbox: local machine / local network / public internet)
-**Related**: [RFC-CORE-011](RFC-CORE-011-os-local-sandbox-backend.md) (§5.5 egress seam, §8 open questions), [RFC-CORE-008](RFC-CORE-008-operation-security-protocol.md)
+**Related**: [RFC-CORE-011](../../specs/coreagent/RFC-CORE-011-os-local-sandbox-backend.md) (§5.5 egress seam, §8 open questions), [RFC-CORE-008](../../specs/coreagent/RFC-CORE-008-operation-security-protocol.md)
 
 ---
 

@@ -1,0 +1,33 @@
+{{- if .Values.daemon.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "soothe.fullname" . }}-daemon-state
+  labels:
+    {{- include "soothe.labels" . | nindent 4 }}
+    app.kubernetes.io/component: daemon
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.daemon.persistence.state.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.daemon.persistence.state.size }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "soothe.fullname" . }}-daemon-workspaces
+  labels:
+    {{- include "soothe.labels" . | nindent 4 }}
+    app.kubernetes.io/component: daemon
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.daemon.persistence.workspaces.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.daemon.persistence.workspaces.size }}
+{{- end }}

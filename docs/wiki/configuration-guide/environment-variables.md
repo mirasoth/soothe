@@ -94,7 +94,7 @@ export SOOTHE_VECTOR_STORES='[{"name":"pgvector","provider_type":"pgvector"}]'
 export SOOTHE_VECTOR_STORE_ROUTER='{"default":"pgvector:soothe_default"}'
 ```
 
-Quote carefully in shell and Compose — single quotes around the JSON are safest.
+Quote carefully in shell and Helm values — single quotes around the JSON are safest.
 
 ### Router overrides (env-only)
 
@@ -161,7 +161,7 @@ Behaviors (`config/env.py`):
 - **Unresolved vars stay literal** — usually fails validation or skips the provider.
 - **Pattern:** `\$\{(\w+)\}` only (word characters; no `$VAR` POSIX form).
 
-Production Compose often uses `${SOOTHE_POSTGRES_BASE_DSN}` inside mounted YAML — that is interpolation into the file, not a `SOOTHE_*` field override.
+Production Helm deployments often use `${SOOTHE_POSTGRES_BASE_DSN}` inside the mounted agent config — that is interpolation into the file, not a `SOOTHE_*` field override.
 
 ## Provider & Tool Keys (No Prefix)
 
@@ -200,7 +200,7 @@ Agent config (JSON or YAML) for Docker path mapping:
 | Variable / YAML | Purpose |
 |-----------------|---------|
 | `SOOTHE_WORKSPACE_MOUNT` | JSON: `{"host_root":"/Users/you/Workspace","container_root":"/var/lib/soothe/workspaces"}` |
-| `SOOTHE_WORKSPACE_HOST_ROOT` | Host workspace bind-mount source for Compose (default: `$HOME`; optional override) |
+| `SOOTHE_WORKSPACE_HOST_ROOT` | Host workspace bind-mount source for a locally run Docker daemon (default: `$HOME`; optional override) |
 | `workspace_mount.host_root` | Host prefix of CLI project paths (RFC-621) |
 | `workspace_mount.container_root` | In-container mount point (must match Docker `-v` target) |
 
@@ -282,7 +282,13 @@ cd ~/soothe && soothe
 
 Path translation: CLI sends `/Users/chenxm/Workspace/soothe` → daemon uses `/var/lib/soothe/workspaces/soothe`.
 
-**With YAML** (Compose / `config/production/`): same mapping under `workspace_mount:` in agent config; docker-compose mounts `$HOME` by default (`${SOOTHE_WORKSPACE_HOST_ROOT:-${HOME}}:/var/lib/soothe/workspaces`) — see `config/production/nano.yml` and `config/production/docker-compose.yml`. Override `SOOTHE_WORKSPACE_HOST_ROOT` when projects live outside `$HOME`.
+**With YAML** (Helm / `config/production/nano.yml`): same mapping under
+`workspace_mount:` in the agent config, which the chart mounts from a ConfigMap
+via `--set-file`. In the Helm deployment the daemon's workspaces live on the
+`soothe-daemon-workspaces` PVC rather than a host bind mount; only a locally run
+Docker daemon binds `$HOME` by default
+(`${SOOTHE_WORKSPACE_HOST_ROOT:-${HOME}}:/var/lib/soothe/workspaces`). Override
+`SOOTHE_WORKSPACE_HOST_ROOT` when projects live outside `$HOME`.
 
 **Rules:**
 

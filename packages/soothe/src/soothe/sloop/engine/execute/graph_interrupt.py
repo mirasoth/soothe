@@ -21,6 +21,9 @@ _MAX_INTERRUPT_ITERATIONS = 50
 # the stream alive and prevent client disconnects.
 _STREAM_HEARTBEAT_INTERVAL_S = 10.0
 
+STEP_HEARTBEAT_EVENT = "step_heartbeat"
+STEP_DISPATCH_RETRY_EVENT = "step_dispatch_retry"
+
 ChunkKind = Literal["sentinel", "tool_dispatch", "tool_result", "chunk"]
 
 
@@ -305,6 +308,8 @@ class GraphStreamChunkReader:
 
 
 __all__ = [
+    "STEP_DISPATCH_RETRY_EVENT",
+    "STEP_HEARTBEAT_EVENT",
     "StreamChunkClass",
     "_MAX_INTERRUPT_ITERATIONS",
     "_STREAM_HEARTBEAT_INTERVAL_S",
