@@ -104,6 +104,19 @@ class AutoClarificationPolicy:
         if request.origin_node in _HUMAN_GATE_ORIGINS:
             return await self._answer_human_relay(request)
 
+        # --- resume replay: the human answer is already in flight ---
+        # The park happened because veritas deferred this exact request;
+        # re-running the LLM on the resume turn would answer the same
+        # question again (a wasted ~50s round trip) before degrading to the
+        # relay that consumes the recorded human answer anyway.
+        if request.metadata.get("resume_turn") and self._interactive_fallback is not None:
+            logger.info(
+                "[clarification] resume replay (origin=%s); consuming human answer "
+                "(skipping veritas)",
+                request.origin_node,
+            )
+            return await self._delegate_to_fallback(request, announce=False)
+
         # --- veritas LLM auto-answer (execute, coverage_gate, …) ---
         return await self._answer_veritas(request)
 

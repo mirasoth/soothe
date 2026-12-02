@@ -21,6 +21,7 @@ from soothe.sloop.state.working_memory import LoopWorkingMemory
 from soothe.sloop.utils.continue_keyword import is_continue_keyword
 from soothe.sloop.utils.reflection import _default_agent_decision
 from soothe.sloop.utils.structural_continuation import (
+    has_parked_goal_record,
     has_resumable_interrupted_goal,
     is_loop_control_signal,
 )
@@ -573,6 +574,28 @@ class StrangeLoop:
                     recovery_valid_resume = True
                     logger.info(
                         "Resuming interrupted goal after idle touch: loop=%s goal=%s iter=%d",
+                        state_manager.loop_id,
+                        goal_record.goal_id,
+                        iteration,
+                    )
+                elif clarification_answer and has_parked_goal_record(checkpoint):
+                    # A clarification answer resumes the parked goal in place —
+                    # never mint a new goal record. The relay inbox entry and
+                    # the scratch projection are tagged with the parked goal's
+                    # id; a new record (…_goal_1) changes the id and the relay's
+                    # stale-goal filters drop the parked clarification + scratch
+                    # on hydration, leaving execute without a decision
+                    # (goal_id discontinuity across clarification resume).
+                    goal_record = checkpoint.goal_history[checkpoint.current_goal_index]
+                    goal_record.status = "running"
+                    goal_record.completed_at = None
+                    exec_cp = checkpoint.execution_checkpoint or {}
+                    iteration = int(exec_cp.get("iteration") or 0)
+                    checkpoint.status = "running"
+                    await state_manager.save(checkpoint, include_goal_history=True)
+                    recovery_valid_resume = True
+                    logger.info(
+                        "Clarification resume reuses parked goal in place: loop=%s goal=%s iter=%d",
                         state_manager.loop_id,
                         goal_record.goal_id,
                         iteration,

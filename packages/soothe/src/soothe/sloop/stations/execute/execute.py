@@ -902,7 +902,13 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
                 "fatal_error",
                 {"error": "Execute without decision", "step_id": ""},
             )
-            return {"last_outcome": "fatal"}
+            # Terminal fatal: scratch is unusable, so record_iteration would
+            # fatal on the same condition and the graph would cascade
+            # (record → reconcile → root_eval → finalize, each emitting its
+            # own fatal_error). Mark the route so `route_after_execute`
+            # terminalizes into FINALIZE directly. Step-level fatals (the
+            # other exit below) keep the record → reconcile recovery flow.
+            return {"last_outcome": "fatal", "execute_route": "finalize"}
 
     started_step_ids: set[str] = set()
     queued_step_ids: set[str] = set()

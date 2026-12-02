@@ -61,6 +61,22 @@ def has_resumable_interrupted_goal(checkpoint: Any | None) -> bool:
     return status in ("running", "cancelled", "interrupted")
 
 
+def has_parked_goal_record(checkpoint: Any | None) -> bool:
+    """True when the checkpoint's active goal is parked awaiting user input.
+
+    Set by ``mark_goal_awaiting_clarification`` when the loop pauses on a
+    clarification (ask_user, coverage gate, plan-mode review, rail pause).
+    A clarification answer must resume this goal record in place: the relay
+    inbox entry and the scratch projection are tagged with this goal's id,
+    and minting a new goal record changes the id, which makes the relay's
+    stale-goal filters drop the parked clarification on hydration.
+    """
+    if checkpoint is None:
+        return False
+    goal = _active_goal_record(checkpoint)
+    return goal is not None and getattr(goal, "status", None) == "awaiting_clarification"
+
+
 __all__ = [
     "has_active_running_goal",
     "has_resumable_interrupted_goal",

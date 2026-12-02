@@ -173,6 +173,7 @@ def build_strange_loop_graph(ctx: LoopRuntimeContext):
         {
             RECORD_PROGRESS: RECORD_PROGRESS,
             AWAIT_USER: AWAIT_USER,
+            FINALIZE: FINALIZE,
         },
     )
     graph.add_conditional_edges(

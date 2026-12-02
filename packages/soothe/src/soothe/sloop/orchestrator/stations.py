@@ -58,6 +58,7 @@ _IntentRoute = Literal["continue_loop", "wired_subagent"]
 _DispatchRoute = Literal["execute", "root_eval", "fatal"]
 _ReconcileRoute = Literal["dispatch", "root_eval"]
 _RootEvalRoute = Literal["finalize", "dispatch"]
+_ExecuteRoute = Literal["finalize"]
 
 
 class LoopGraphState(TypedDict, total=False):
@@ -68,6 +69,10 @@ class LoopGraphState(TypedDict, total=False):
     dispatch_route: _DispatchRoute | None
     reconcile_route: _ReconcileRoute | None
     root_eval_route: _RootEvalRoute | None
+    # Terminal fatal from EXECUTE (scratch unusable — no decision/plan_result).
+    # route_after_execute terminalizes into FINALIZE instead of flowing through
+    # record/reconcile, which would fatal on the same empty scratch.
+    execute_route: _ExecuteRoute | None
     # IG-775: single typed projection target for the LoopRelay bridge.
     # Holds the serialized inbox (FIFO of captured clarifications + resume
     # tickets), the active origin, the pending answer slot, the serializable

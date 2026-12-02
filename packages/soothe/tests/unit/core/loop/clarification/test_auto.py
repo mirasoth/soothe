@@ -512,6 +512,64 @@ async def test_coverage_gate_routes_to_veritas() -> None:
 
 
 @pytest.mark.asyncio
+async def test_resume_replay_skips_veritas_and_consumes_human_answer() -> None:
+    """A resume replay must NOT re-run veritas on an already-deferred gate.
+
+    Regression for the coverage-gate resume: the park happened because
+    veritas deferred the request; re-running the LLM on the resume turn
+    answered the same question again (a wasted round trip) before degrading
+    to the relay that consumes the recorded human answer anyway. With the
+    fix, the resume replay delegates straight to the interactive fallback
+    with ``announce=False`` (the TUI card already exists) and veritas never
+    runs.
+    """
+    veritas_calls: list[ClarificationRequest] = []
+
+    async def _veritas(req: ClarificationRequest) -> VeritasAnswerSchema:
+        veritas_calls.append(req)
+        return VeritasAnswerSchema(
+            answers=[], confidence=0.0, defer=True, rationale="needs a human"
+        )
+
+    fallback = _AnnounceFallback()
+    policy = AutoClarificationPolicy(_veritas, interactive_fallback=fallback)
+    request = _request(origin_node=ORIGIN_COVERAGE_GATE)
+    request = replace(request, metadata={**request.metadata, "resume_turn": True})
+
+    ans = await policy.answer(request)
+
+    assert ans.source == "human"
+    assert ans.answers == ("operator says X",)
+    assert veritas_calls == []
+    assert fallback.upgrade_calls == 1
+    assert fallback.upgrade_announces == [False]  # no re-announce on resume replay
+
+
+@pytest.mark.asyncio
+async def test_resume_replay_without_fallback_still_runs_veritas() -> None:
+    """No interactive fallback attached (autopilot) → veritas still determines.
+
+    The resume short-circuit requires a human relay to consume the in-flight
+    answer; without one there is nothing to consume, so the legacy veritas
+    path applies.
+    """
+    calls: list[ClarificationRequest] = []
+
+    async def _veritas(req: ClarificationRequest) -> VeritasAnswerSchema:
+        calls.append(req)
+        return VeritasAnswerSchema(answers=["go"], confidence=0.9, defer=False)
+
+    policy = AutoClarificationPolicy(_veritas)
+    request = _request(origin_node=ORIGIN_COVERAGE_GATE)
+    request = replace(request, metadata={**request.metadata, "resume_turn": True})
+
+    ans = await policy.answer(request)
+
+    assert ans.source == "veritas"
+    assert calls == [request]
+
+
+@pytest.mark.asyncio
 async def test_human_gate_defers_without_fallback() -> None:
     """Human-gate origin without fallback now retries (autopilot default).
     Use autopilot_retry_on_fail=False to get the legacy hard defer."""

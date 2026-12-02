@@ -64,9 +64,23 @@ def test_route_after_execute_short_circuits_on_pending_clarification() -> None:
 
 def test_route_after_execute_preserved_when_no_pending() -> None:
     assert route_after_execute({}) == "record_progress"
-    # Fatal no longer short-circuits to END — route through RECORD_PROGRESS →
-    # RECONCILE → ROOT_EVAL for auto-recovery and completion report.
+    # Step-level fatals still flow through RECORD_PROGRESS → RECONCILE →
+    # ROOT_EVAL for auto-recovery and completion report (the station already
+    # recorded the failure and the scratch stays usable for record_iteration).
     assert route_after_execute({"last_outcome": "fatal"}) == "record_progress"
+
+
+def test_route_after_execute_terminal_fatal_goes_to_finalize() -> None:
+    """Terminal fatal (no decision on scratch) terminalizes into FINALIZE.
+
+    Regression for the coverage-gate answer resume: when execute could not run
+    at all, record_iteration fatals on the same empty scratch and the graph
+    cascades the identical error three times (execute → record → goal
+    completion). The station marks ``execute_route="finalize"`` and routing
+    terminalizes directly.
+    """
+    assert route_after_execute({"execute_route": "finalize"}) == "finalize"
+    assert route_after_execute({"execute_route": "finalize", "last_outcome": "fatal"}) == "finalize"
 
 
 def test_route_after_clarification_returns_to_origin_node() -> None:

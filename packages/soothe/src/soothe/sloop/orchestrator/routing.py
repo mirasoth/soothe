@@ -115,13 +115,21 @@ def route_after_wired_subagent(state: dict[str, Any]) -> str:
 
 
 def route_after_execute(state: dict[str, Any]) -> str:
-    """EXECUTE → RECORD_PROGRESS | AWAIT_USER.
+    """EXECUTE → RECORD_PROGRESS | AWAIT_USER | FINALIZE.
 
-    Fatal errors flow through to ROOT_EVAL for recovery / completion report.
+    Step-level fatals keep the record → reconcile → root_eval recovery flow
+    (the station already recorded the failure). A terminal fatal — execute
+    could not run at all (no decision on scratch) — sets
+    ``execute_route="finalize"`` and terminalizes into FINALIZE directly:
+    record_iteration would fatal on the same empty scratch, so flowing
+    through record/reconcile only cascades the same error three times.
     """
     if _pending_clarification(state):
         logger.debug("[routing] route_after_execute → await_user")
         return AWAIT_USER
+    if state.get("execute_route") == "finalize":
+        logger.debug("[routing] route_after_execute → finalize (terminal fatal)")
+        return FINALIZE
     logger.debug("[routing] route_after_execute → record_progress")
     return RECORD_PROGRESS
 

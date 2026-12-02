@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A clarification answer (ask_user, coverage gate, plan-mode review) now resumes the parked goal record in place instead of minting a new goal record. Previously the new record's id (`…_goal_1`) mismatched the ids the relay inbox entry and scratch projection were tagged with (`…_goal_0`), so the relay's stale-goal filters dropped the parked clarification and scratch on hydration — leaving the loop without a decision and cascading three fatal errors ("Execute without decision" → "Record iteration without plan/decision" → "Goal completion reached without plan result") while the human answer was discarded.
+- Resume replays of veritas-arbitrated clarifications (e.g. coverage gates) no longer re-run the veritas LLM on the answer turn; the recorded human answer is consumed directly through the interactive relay, saving a wasted LLM round trip.
+- A terminal execute fatal (no decision on scratch) routes straight to FINALIZE instead of cascading through record/reconcile, which fatal on the same empty scratch. Step-level fatals keep the record → reconcile → root_eval recovery flow.
+
+### Changed
+
+- The skill-loading message card is simplified: the `User request: …` row is removed (the card now shows only the title row and the skill description), and body expansion toggles only from a click on the title row — clicks on the description or rendered body no longer expand the card, matching the step card's title-row click behavior. The Ctrl+O toggle is unchanged.
+
 ## [1.4.3] - 2026-12-01
 
 ### Changed
