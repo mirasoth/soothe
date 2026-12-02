@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.5] - 2026-12-02
+
+### Fixed
+
+- soothe-cli now requires `soothe-client-python>=1.2.5`. The 1.4.4 CLI imports `soothe_client.ux.execute_namespace.STEP_ID_METADATA_KEY` (parallel-wave step attribution in the TUI), but the declared floor (`>=1.2.2`) did not guarantee a client release containing the constant — every environment installing soothe-cli 1.4.4 from PyPI hit an `ImportError` at TUI startup. Client 1.2.5 (also carried as the `client/python` submodule pointer) provides the constant plus `step_context_pct` and `request_plan_mode` twins.
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.4.4...v1.4.5
+
 ## [1.4.4] - 2026-12-02
 
 ### Added
