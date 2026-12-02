@@ -11,7 +11,7 @@ from soothe.sloop.clarification.gate_kinds import (
     classify_gate,
     human_attached_to,
 )
-from soothe.sloop.clarification.origins import ORIGIN_PLAN_MODE_REVIEW
+from soothe.sloop.clarification.origins import ORIGIN_EXECUTE, ORIGIN_PLAN_MODE_REVIEW
 from soothe.sloop.clarification.protocol import (
     ClarificationDeferredError,
     request_from_state,
@@ -225,6 +225,23 @@ async def node_await_clarification(
             )
 
     if resume_turn:
+        # Unified follow-on contract (ask-verdict producer): a parked
+        # execute-origin ask consumed on this resume turn may carry an
+        # operator directive that the goal's original scope never covered.
+        # Stash the literal answer so ``node_goal_completion`` can mint the
+        # user-confirmed follow-on handoff when the goal finalizes on this
+        # same turn — otherwise the resumed step replays the original task
+        # and, when that task is already satisfied, the answer silently ends
+        # the loop without ever becoming work (loop d03a incident: the
+        # "Approve & implement" reply was consumed as a bare step response
+        # and the loop terminated). Human answers only: a veritas fallback
+        # is a guess, not an operator directive. Plan-review answers own
+        # their follow-on path (approve) or terminate without one (reject).
+        if request.origin_node == ORIGIN_EXECUTE and answer.source == "human":
+            ctx.clarification_handoff_answer = {
+                "questions": [_question_text(q) for q in request.questions],
+                "answers": [str(a) for a in answer.answers],
+            }
         ctx.clarification_resume_answers = None
         ctx.clarification_resume_text = None
 

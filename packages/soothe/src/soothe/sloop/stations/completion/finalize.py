@@ -609,6 +609,36 @@ def _simple_verified_leaf(
     return True
 
 
+def _answered_follow_on(ctx: LoopRuntimeContext) -> FollowOn | None:
+    """Mint the user-confirmed follow-on from a consumed clarification answer.
+
+    Unified goal follow-on (ask-verdict producer): a goal that finalizes on
+    the same turn that consumed a parked execute-origin clarification may have
+    dropped the operator's directive — the resumed step replays the original
+    task, and when that task is already satisfied the answer never becomes
+    work (loop d03a: "Approve & implement" was consumed as a bare step reply
+    and the loop terminated). Mint the handoff from the literal answer so the
+    client follow-up bar decides. No prose sniffing — the operator is the
+    decision authority; ``confirmation="user"`` parks it in the daemon and the
+    next goal runs only on explicit confirm.
+    """
+    handoff = getattr(ctx, "clarification_handoff_answer", None)
+    if not handoff:
+        return None
+    answers = [str(a).strip() for a in (handoff.get("answers") or [])]
+    answers = [a for a in answers if a]
+    if not answers:
+        return None
+    return FollowOn(
+        follow_on_id=f"fol_{uuid.uuid4().hex[:12]}",
+        kind="exec",
+        goal_prompt="\n".join(answers),
+        plan_path=None,
+        interaction_mode="agent",
+        confirmation="user",
+    )
+
+
 async def node_goal_completion(
     ctx: LoopRuntimeContext, graph_state: dict[str, Any]
 ) -> dict[str, Any]:
@@ -923,9 +953,12 @@ async def node_goal_completion(
             "evidence_summary": seeded_evidence or plan_result.evidence_summary,
             # Bug #3: carry the follow-on handoff so the daemon runs its single
             # follow-on branch after this goal ends. ``ctx.scratch.follow_on``
-            # is set by handle_plan_mode_review_answer on approve (auto); ask
-            # completions get the user-confirmed handoff above.
-            "follow_on": getattr(ctx.scratch, "follow_on", None) or ask_follow_on,
+            # is set by handle_plan_mode_review_answer on approve (auto);
+            # answered-clarification and ask completions get the
+            # user-confirmed handoffs below.
+            "follow_on": (
+                getattr(ctx.scratch, "follow_on", None) or _answered_follow_on(ctx) or ask_follow_on
+            ),
         }
     )
 

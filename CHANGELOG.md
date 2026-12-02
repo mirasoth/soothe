@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Answering a parked mid-goal clarification no longer silently drops the operator's directive when the goal finalizes on the same turn (loop d03a incident). The resumed step replays the original task, so once that task was already satisfied the literal answer ("Approve & implement") was consumed as a bare step reply and the loop terminated without executing it. The consumed execute-origin human answer is now stashed on the runtime context (`node_await_clarification`) and minted into a user-confirmed `FollowOn` handoff (`confirmation="user"`) on the `completed` event (`node_goal_completion`), reusing the daemon's single follow-on branch: the handoff parks and the client follow-up bar surfaces the next goal for explicit confirmation. No prose sniffing — the operator is the decision authority. Veritas fallbacks, plan-review answers and coverage-gate/tool-approval/rail-pause origins are excluded.
+
 ## [1.4.5] - 2026-12-02
 
 ### Fixed

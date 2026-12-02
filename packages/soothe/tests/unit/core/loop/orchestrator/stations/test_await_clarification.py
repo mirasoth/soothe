@@ -47,6 +47,7 @@ class _StubCtx:
     scratch: Any = None
     clarification_resume_text: str | None = None
     clarification_resume_answers: list[str] | None = None
+    clarification_handoff_answer: dict[str, Any] | None = None
     ce: Any = None
     ce_goal_id: str | None = None
     goal_record: Any = None
@@ -509,6 +510,48 @@ async def test_resume_turn_skips_clarification_requested_reemit() -> None:
     # Sticky resume inputs must be consumed so a later park can re-announce.
     assert ctx.clarification_resume_answers is None
     assert ctx.clarification_resume_text is None
+
+
+async def test_resume_execute_answer_stashed_for_follow_on() -> None:
+    """A consumed execute-origin human answer is stashed for the follow-on mint.
+
+    Loop d03a regression: the operator's "Approve & implement" reply resolved a
+    parked mid-step ask, the goal finalized on the same turn, and the directive
+    was silently dropped. The stash is what ``node_goal_completion`` reads to
+    mint the user-confirmed follow-on handoff.
+    """
+    policy = _InteractivePolicyStub(
+        ClarificationAnswer(answers=("Approve & implement (Recommended)", ""), source="human")
+    )
+    ctx = _StubCtx(
+        policy=policy,
+        clarification_resume_answers=["Approve & implement (Recommended)", ""],
+    )
+    await node_await_clarification(ctx, _pending_state(origin="execute"))
+    assert ctx.clarification_handoff_answer == {
+        "questions": ["What aspect to refine?"],
+        "answers": ["Approve & implement (Recommended)", ""],
+    }
+    assert ctx.clarification_resume_answers is None
+    assert ctx.clarification_resume_text is None
+
+
+async def test_resume_stash_skips_veritas_source() -> None:
+    """A veritas fallback is a guess, not an operator directive — no handoff."""
+    policy = _InteractivePolicyStub(
+        ClarificationAnswer(answers=("auto answer",), source="veritas", confidence=0.9)
+    )
+    ctx = _StubCtx(policy=policy, clarification_resume_answers=["auto answer"])
+    await node_await_clarification(ctx, _pending_state(origin="execute"))
+    assert ctx.clarification_handoff_answer is None
+
+
+async def test_resume_stash_skips_plan_review_origin() -> None:
+    """Plan-review answers own their follow-on path; no ask-verdict stash."""
+    policy = _InteractivePolicyStub(ClarificationAnswer(answers=("Approve", ""), source="human"))
+    ctx = _StubCtx(policy=policy, clarification_resume_answers=["Approve", ""])
+    await node_await_clarification(ctx, _plan_review_pending())
+    assert ctx.clarification_handoff_answer is None
 
 
 async def test_second_park_after_resume_reemits_clarification_requested() -> None:

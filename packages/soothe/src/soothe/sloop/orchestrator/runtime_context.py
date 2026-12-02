@@ -81,6 +81,12 @@ class LoopRuntimeContext:
     # Next invoke resumes await_user via Command(resume=...); cleared after consume.
     clarification_resume_text: str | None = None
     clarification_resume_answers: list[str] | None = None
+    # Unified follow-on (ask-verdict producer): the parked execute-origin
+    # clarification answer consumed on this resume turn, stashed by
+    # ``node_await_clarification`` so ``node_goal_completion`` can mint the
+    # user-confirmed follow-on handoff when the goal finalizes on the same
+    # turn. ``{"questions": [...], "answers": [...]}`` or None.
+    clarification_handoff_answer: dict[str, Any] | None = None
     ce: Any | None = None
     ce_goal_id: str | None = None
     goal_trace: GoalLoopTrace | None = None

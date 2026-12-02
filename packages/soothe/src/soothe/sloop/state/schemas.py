@@ -293,8 +293,8 @@ class FollowOn(BaseModel):
     """Goal handoff signal carried on the ``completed`` event.
 
     Unified contract for every interaction mode that ends a goal with work
-    still pending (plan-mode approve today; ask verdict in the follow-on
-    design). The daemon consumes ``follow_on`` through one enqueue branch
+    still pending (plan-mode approve and execute-origin ask verdicts today).
+    The daemon consumes ``follow_on`` through one enqueue branch
     regardless of the producing mode.
 
     - ``confirmation="auto"``: the daemon enqueues immediately after the
