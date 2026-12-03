@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The nano floor rises to `soothe-nano>=2.1.11`, which runs path-coupled vision tools (`analyze_image`, `extract_text_from_image`) inside the sandbox instead of falling back to the host filesystem, so guest paths no longer fail in an isolated sandbox.
+
 ## [1.4.7] - 2026-12-03
 
 ### Fixed
