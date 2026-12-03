@@ -5,16 +5,28 @@ follow-on contract): confirming sends the ``loop_follow_on`` wire signal via
 the app hooks and aligns the composer badge; Esc dismisses the handoff on
 the daemon side too. Styled like the plan-review card: numbered option rows
 with a ``❯`` keyboard highlight instead of buttons.
+
+The turn-end mount decision lives in
+``textual_adapter._follow_up_bar_due``: any interaction mode's completed
+turn carrying a user-confirmed handoff mounts the bar (ask verdicts and
+execute-origin clarification answers alike), so the adapter-level tests
+exercise the decision across modes.
 """
 
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from textual.app import App, ComposeResult
 from textual.widgets import Static
 
+from soothe_cli.tui.textual_adapter import (
+    TextualUIAdapter,
+    _follow_up_bar_due,
+    _is_auto_follow_on,
+)
 from soothe_cli.tui.widgets.messages.mode_followup_bar import ModeFollowUpBar
 
 _PLAN_APPLY = ("plan", "Handoff confirmed — drafting a plan for review.")
@@ -171,3 +183,78 @@ async def test_highlight_moves_with_arrow_keys() -> None:
         await pilot.press("up")
         await pilot.pause()
         assert "❯" in str(plan_row.render())
+
+
+# ---------------------------------------------------------------------------
+# Turn-end mount decision (loop fc4b regression)
+# ---------------------------------------------------------------------------
+
+
+def _adapter(
+    *,
+    interaction_mode: str | None = "agent",
+    pending_follow_on: dict[str, Any] | None = None,
+    goal_completion_mounted: bool = True,
+    clarification_pending: bool = False,
+) -> TextualUIAdapter:
+    adapter = TextualUIAdapter(MagicMock(), MagicMock())
+    adapter.interaction_mode = interaction_mode
+    adapter._pending_follow_on = pending_follow_on
+    adapter._goal_completion_mounted_this_turn = goal_completion_mounted
+    adapter._clarification_pending = clarification_pending
+    return adapter
+
+
+@pytest.mark.parametrize("interaction_mode", ["agent", "ask", "plan"])
+def test_bar_due_for_parked_handoff_in_any_mode(interaction_mode: str) -> None:
+    """A completed turn carrying a user-confirmed handoff mounts the bar.
+
+    Loop fc4b regression: an agent-mode clarification answer ("Approve
+    revised draft") parked a user-confirmed handoff, but the bar only
+    mounted on ask-mode turns — the loop then went idle with no surface
+    to confirm the follow-on.
+    """
+    adapter = _adapter(
+        interaction_mode=interaction_mode,
+        pending_follow_on=dict(_HANDOFF),
+    )
+    assert _follow_up_bar_due(adapter, skip_safety_net=False) is True
+
+
+def test_bar_not_due_without_pending_handoff() -> None:
+    adapter = _adapter(pending_follow_on=None)
+    assert _follow_up_bar_due(adapter, skip_safety_net=False) is False
+
+
+def test_bar_not_due_when_goal_completion_did_not_mount() -> None:
+    adapter = _adapter(pending_follow_on=dict(_HANDOFF), goal_completion_mounted=False)
+    assert _follow_up_bar_due(adapter, skip_safety_net=False) is False
+
+
+def test_bar_not_due_while_clarification_holds_the_loop() -> None:
+    adapter = _adapter(pending_follow_on=dict(_HANDOFF), clarification_pending=True)
+    assert _follow_up_bar_due(adapter, skip_safety_net=False) is False
+
+
+def test_bar_not_due_when_safety_net_skipped() -> None:
+    adapter = _adapter(pending_follow_on=dict(_HANDOFF))
+    assert _follow_up_bar_due(adapter, skip_safety_net=True) is False
+
+
+# ---------------------------------------------------------------------------
+# Auto vs user handoff classification
+# ---------------------------------------------------------------------------
+
+
+def test_auto_follow_on_enqueues_without_user_confirm() -> None:
+    assert _is_auto_follow_on({"confirmation": "auto"}) is True
+    assert _is_auto_follow_on({}) is True  # confirmation defaults to auto
+
+
+def test_user_confirmed_follow_on_is_not_auto() -> None:
+    assert _is_auto_follow_on({"confirmation": "user"}) is False
+
+
+def test_missing_follow_on_is_not_auto() -> None:
+    assert _is_auto_follow_on(None) is False
+    assert _is_auto_follow_on("fol_123") is False

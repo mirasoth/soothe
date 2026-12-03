@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from soothe.sloop.clarification import typesafe_client as ts_mod
-from soothe.sloop.clarification.typesafe_client import build_classifier
+from soothe.sloop.clarification.typesafe_client import build_classifier, reset_circuit_breaker
 
 langchain_typesafe = pytest.importorskip("langchain_typesafe")
 
@@ -66,11 +66,15 @@ def _break_typesafe(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestBuildClassifierResolution:
+    def setup_method(self) -> None:
+        reset_circuit_breaker()
+
     def test_typesafe_ok_returns_typesafe_classifier(self) -> None:
         cfg = _CfgStub(enabled=True, api_key="local-nanojev")
         clf = build_classifier(cfg)
         assert clf is not None
-        assert clf.__class__.__name__ == "TypeSafeClassifier"
+        assert clf.__class__.__name__ == "_CircuitBreakerClassifier"
+        assert clf._classifier.__class__.__name__ == "TypeSafeClassifier"
 
     def test_typesafe_fails_falls_back_to_llm(self, monkeypatch) -> None:
         _break_typesafe(monkeypatch)
@@ -106,3 +110,55 @@ class TestBuildClassifierResolution:
             build_classifier(cfg)
         warnings = [r for r in caplog.records if "LLM fast-model fallback" in r.getMessage()]
         assert len(warnings) == 1
+
+
+class TestCircuitBreaker:
+    """The module-level circuit breaker stops redundant HTTP round-trips."""
+
+    def setup_method(self) -> None:
+        reset_circuit_breaker()
+
+    def test_circuit_trips_on_permanent_http_failure(self) -> None:
+        """A 451 from the classifier trips the circuit; subsequent calls return None."""
+        from langchain_typesafe.types import ClassifierRequest
+
+        from soothe.sloop.clarification.typesafe_client import _CircuitBreakerClassifier
+
+        class _FakeClassifier:
+            async def ainvoke(self, request, **_):
+                raise Exception(
+                    "POST https://api.typesafe.ai/v1/systemone: 451 Unavailable For Legal Reasons"
+                )
+
+        clf = _CircuitBreakerClassifier(_FakeClassifier())
+
+        import asyncio
+
+        with pytest.raises(Exception):
+            asyncio.run(clf.ainvoke(ClassifierRequest(state={}, questions={})))
+
+        # Circuit is now tripped — build_classifier returns None.
+        cfg = _CfgStub(enabled=True, api_key="local-nanojev")
+        assert build_classifier(cfg) is None
+
+    def test_circuit_does_not_trip_on_transient_failure(self) -> None:
+        """A 500 or timeout does not trip the circuit."""
+        from langchain_typesafe.types import ClassifierRequest
+
+        from soothe.sloop.clarification.typesafe_client import _CircuitBreakerClassifier
+
+        class _FakeClassifier:
+            async def ainvoke(self, request, **_):
+                raise Exception("500 Internal Server Error")
+
+        clf = _CircuitBreakerClassifier(_FakeClassifier())
+
+        import asyncio
+
+        with pytest.raises(Exception):
+            asyncio.run(clf.ainvoke(ClassifierRequest(state={}, questions={})))
+
+        # Circuit is NOT tripped — build_classifier still returns a classifier.
+        cfg = _CfgStub(enabled=True, api_key="local-nanojev")
+        clf2 = build_classifier(cfg)
+        assert clf2 is not None

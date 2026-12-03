@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_typesafe import ChoiceAnswer, ClassifierResponse
-from langchain_typesafe.types import ClassifierRequest, Usage
+from langchain_typesafe.types import ClassifierRequest
 from soothe_nano.llm.invoke_policy import (
     await_with_llm_call_policy,
     llm_rate_limit_config_from,
@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _FALLBACK_MODEL_TAG = "llm-fallback"
+
 
 _SYSTEM_PROMPT = (
     "You are a classification engine. For each question, pick exactly one "
@@ -99,7 +100,7 @@ class LLMChoiceClassifier:
         """
         questions = input.get("questions", {}) if isinstance(input, dict) else {}
         if not questions:
-            return ClassifierResponse(model=_FALLBACK_MODEL_TAG, answers={}, usage=Usage())
+            return ClassifierResponse(model=_FALLBACK_MODEL_TAG, answers={}, usage=None)
 
         labels_by_qid: dict[str, list[str]] = {
             qid: list((getattr(q, "criteria", {}) or {}).keys()) for qid, q in questions.items()
@@ -124,10 +125,10 @@ class LLMChoiceClassifier:
             result = await await_with_llm_call_policy(_invoke, config=rate_cfg)
         except Exception as exc:  # noqa: BLE001 — never block on the classifier
             logger.warning("[classifier:llm] structured invoke failed: %s", exc)
-            return ClassifierResponse(model=_FALLBACK_MODEL_TAG, answers={}, usage=Usage())
+            return ClassifierResponse(model=_FALLBACK_MODEL_TAG, answers={}, usage=None)
 
         if not isinstance(result, dict) or not result:
-            return ClassifierResponse(model=_FALLBACK_MODEL_TAG, answers={}, usage=Usage())
+            return ClassifierResponse(model=_FALLBACK_MODEL_TAG, answers={}, usage=None)
 
         answers: dict[str, ChoiceAnswer] = {}
         raw_questions = result.get("questions") or {}
@@ -146,7 +147,7 @@ class LLMChoiceClassifier:
                 probabilities=probabilities,
             )
 
-        return ClassifierResponse(model=_FALLBACK_MODEL_TAG, answers=answers, usage=Usage())
+        return ClassifierResponse(model=_FALLBACK_MODEL_TAG, answers=answers, usage=None)
 
 
 def _build_schema(labels_by_qid: dict[str, list[str]]) -> dict[str, Any]:

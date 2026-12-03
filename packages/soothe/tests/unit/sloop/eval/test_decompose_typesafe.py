@@ -10,7 +10,7 @@ from soothe.sloop.decompose import decompose_typesafe as ts_mod
 from soothe.sloop.decompose.decompose_typesafe import decide_finish_vs_split_typesafe
 
 langchain_typesafe = pytest.importorskip("langchain_typesafe")
-from langchain_typesafe.types import ChoiceAnswer, ClassifierResponse, Usage  # noqa: E402
+from langchain_typesafe.types import ChoiceAnswer, ClassifierResponse  # noqa: E402
 
 
 def _answer(choice: str, probabilities: dict[str, float], confidence: float) -> Any:
@@ -26,7 +26,7 @@ def _response(choice: str, confidence: float) -> ClassifierResponse:
         model="nanojev:Qwen/Qwen3-0.6B",
         request_id=None,
         answers={"finish_split": _answer(choice, probabilities, confidence)},
-        usage=Usage(),
+        usage=None,
     )
 
 

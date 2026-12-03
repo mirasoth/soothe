@@ -478,7 +478,7 @@ class TestClarificationParkResume:
         mgr = _real_state_manager(cp)
         goal = cp.goal_history[0]
 
-        await mgr.mark_goal_awaiting_clarification(goal, reason="tool_approval")
+        await mgr.mark_goal_awaiting_clarification(goal, iteration=2, reason="tool_approval")
 
         assert goal.status == "awaiting_clarification"
         assert goal.completed_at is None
@@ -494,7 +494,9 @@ class TestClarificationParkResume:
 
         cp = _make_checkpoint(goal_status="running", iteration=2)
         mgr = _real_state_manager(cp)
-        await mgr.mark_goal_awaiting_clarification(cp.goal_history[0], reason="tool_approval")
+        await mgr.mark_goal_awaiting_clarification(
+            cp.goal_history[0], iteration=2, reason="tool_approval"
+        )
 
         # Serialize as the backend would (model_dump -> dict) then reload.
         normalized = normalize_checkpoint_data(
@@ -515,7 +517,9 @@ class TestClarificationParkResume:
         """
         cp = _make_checkpoint(goal_status="running", iteration=4)
         mgr = _real_state_manager(cp)
-        await mgr.mark_goal_awaiting_clarification(cp.goal_history[0], reason="tool_approval")
+        await mgr.mark_goal_awaiting_clarification(
+            cp.goal_history[0], iteration=4, reason="tool_approval"
+        )
 
         assert cp.status == "running"
         assert 0 <= cp.current_goal_index < len(cp.goal_history)

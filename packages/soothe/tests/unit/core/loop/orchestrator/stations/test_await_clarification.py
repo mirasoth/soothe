@@ -32,7 +32,7 @@ class _StubStateManager:
     resolve_calls: list[Any] = field(default_factory=list)
 
     async def mark_goal_awaiting_clarification(
-        self, goal_record: Any, *, reason: str = "clarification"
+        self, goal_record: Any, *, iteration: int = 0, reason: str = "clarification"
     ) -> None:
         self.mark_calls.append((goal_record, reason))
 
@@ -683,7 +683,7 @@ async def test_first_turn_mark_failure_does_not_break_park() -> None:
 
     class _BoomStateManager(_StubStateManager):
         async def mark_goal_awaiting_clarification(
-            self, goal_record: Any, *, reason: str = "clarification"
+            self, goal_record: Any, *, iteration: int = 0, reason: str = "clarification"
         ) -> None:
             raise RuntimeError("db unavailable")
 

@@ -131,10 +131,12 @@ class LoopRuntimeContext:
             reason,
         )
         goal_record = self.goal_record
+        iteration = int(getattr(self.loop_state, "iteration", 0))
         if goal_record is not None:
             try:
                 await self.state_manager.mark_goal_awaiting_clarification(
                     goal_record,
+                    iteration=iteration,
                     reason=reason or "clarification",
                 )
             except Exception:

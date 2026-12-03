@@ -30,11 +30,21 @@ Two invariants hold for every consumer:
   the `fast` model role (see). If the fallback is disabled or the
   fast model cannot be resolved, it returns `None` so the caller degrades to
   its fail-safe default instead of blocking.
+
+A module-level **circuit breaker** stops redundant HTTP round-trips when the
+TypeSafe hosted endpoint returns a permanent failure (401, 403, 404, 410,
+451). Once tripped, `build_classifier` returns `None` immediately for the
+remainder of the process — every consumer falls back to its fail-safe default
+without hitting the endpoint. This mirrors the per-instance circuit breaker
+in `veritas/decision_model.py` (loop a47a: 75 redundant 451 round-trips) and
+extends it to all seven non-veritas consumers (loop fc4b: root_eval re-audit
+hit 451 twice in one goal).
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -42,6 +52,101 @@ logger = logging.getLogger(__name__)
 # One-shot WARNING when the LLM fast-model fallback engages, so a TypeSafe
 # outage is discoverable rather than silently degrading every decision.
 _llm_fallback_warned: bool = False
+
+# Circuit breaker: once a permanent HTTP failure is observed, short-circuit
+# all subsequent build_classifier() calls so the endpoint is not retried per
+# decision (loop a47a/fc4b: redundant 451 round-trips across consumers).
+_circuit_tripped: bool = False
+_circuit_reason: str | None = None
+
+# HTTP statuses that indicate a permanently unavailable backend (legal block,
+# auth failure, gone resource). On any of these the circuit trips.
+_PERMANENT_HTTP_STATUSES = frozenset({401, 403, 404, 410, 451})
+
+_STATUS_RE = re.compile(r"\b([1-5]\d{2})\b")
+
+
+def _extract_http_status(exc: Exception) -> int | None:
+    """Best-effort HTTP status code from a transport/HTTP exception.
+
+    Checks structured attributes (``response.status_code``, ``status_code``)
+    before falling back to a regex on the message. Returns ``None`` when no
+    status can be determined.
+    """
+    response = getattr(exc, "response", None)
+    if response is not None:
+        status = getattr(response, "status_code", None)
+        if isinstance(status, int):
+            return status
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status
+    match = _STATUS_RE.search(str(exc))
+    if match is not None:
+        return int(match.group(1))
+    return None
+
+
+class _CircuitBreakerClassifier:
+    """Transparent wrapper that trips the module-level circuit on permanent HTTP failures.
+
+    Delegates ``invoke``/``ainvoke``/``batch``/``abatch`` to the wrapped
+    classifier. When a permanent HTTP failure (401, 403, 404, 410, 451) is
+    observed, the module-level circuit is tripped so subsequent
+    ``build_classifier()`` calls return ``None`` immediately — the endpoint
+    is not retried per decision.
+    """
+
+    def __init__(self, classifier: Any) -> None:
+        self._classifier = classifier
+
+    def _check_circuit(self) -> None:
+        if _circuit_tripped:
+            raise RuntimeError(f"classifier circuit-open: {_circuit_reason}")
+
+    def _maybe_trip(self, exc: Exception) -> None:
+        global _circuit_tripped, _circuit_reason
+        status = _extract_http_status(exc)
+        if status in _PERMANENT_HTTP_STATUSES:
+            _circuit_tripped = True
+            _circuit_reason = f"HTTP {status}"
+            logger.warning(
+                "[classifier] backend permanently unavailable "
+                "(HTTP %s); circuit tripped — subsequent calls return None",
+                status,
+            )
+
+    def invoke(self, request: Any, **kwargs: Any) -> Any:
+        self._check_circuit()
+        try:
+            return self._classifier.invoke(request, **kwargs)
+        except Exception as exc:
+            self._maybe_trip(exc)
+            raise
+
+    async def ainvoke(self, request: Any, **kwargs: Any) -> Any:
+        self._check_circuit()
+        try:
+            return await self._classifier.ainvoke(request, **kwargs)
+        except Exception as exc:
+            self._maybe_trip(exc)
+            raise
+
+    def batch(self, requests: list[Any], **kwargs: Any) -> list[Any]:
+        self._check_circuit()
+        try:
+            return self._classifier.batch(requests, **kwargs)
+        except Exception as exc:
+            self._maybe_trip(exc)
+            raise
+
+    async def abatch(self, requests: list[Any], **kwargs: Any) -> list[Any]:
+        self._check_circuit()
+        try:
+            return await self._classifier.abatch(requests, **kwargs)
+        except Exception as exc:
+            self._maybe_trip(exc)
+            raise
 
 
 def resolve_classifier_provider(soothe_config: Any) -> tuple[str, dict[str, Any]] | None:
@@ -102,9 +207,13 @@ def build_classifier(
             the ``fast`` model role via ``create_chat_model``.
 
     Returns:
-        A `TypeSafeClassifier` or an `LLMChoiceClassifier`, or `None` when
-        the classifier is disabled or both backends are unavailable.
+        A `TypeSafeClassifier` (wrapped in a circuit-breaker proxy) or an
+        `LLMChoiceClassifier`, or `None` when the classifier is disabled, the
+        circuit is tripped, or both backends are unavailable.
     """
+    if _circuit_tripped:
+        logger.debug("[classifier] circuit-open (%s); returning None", _circuit_reason)
+        return None
     if resolve_classifier_provider(soothe_config) is None:
         return None
     _, kwargs = resolve_classifier_provider(soothe_config) or ("", {})
@@ -123,7 +232,8 @@ def build_classifier(
     if kwargs.get("api_key"):
         client_kwargs["api_key"] = kwargs["api_key"]
     try:
-        return TypeSafeClassifier(**client_kwargs)
+        classifier = TypeSafeClassifier(**client_kwargs)
+        return _CircuitBreakerClassifier(classifier)
     except Exception as exc:  # noqa: BLE001 — missing dep / bad endpoint / missing key
         logger.warning("[classifier] typesafe backend unavailable: %s", exc)
         return _build_llm_fallback(soothe_config, reason=str(exc))
@@ -193,9 +303,17 @@ def verdict_trusted(cfg: Any, answer: Any) -> tuple[bool, str]:
     return True, ""
 
 
+def reset_circuit_breaker() -> None:
+    """Reset the module-level circuit breaker (for tests and daemon restart)."""
+    global _circuit_tripped, _circuit_reason
+    _circuit_tripped = False
+    _circuit_reason = None
+
+
 __all__ = [
     "build_classifier",
     "classifier_config",
+    "reset_circuit_breaker",
     "resolve_classifier_provider",
     "verdict_trusted",
 ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -17,6 +18,8 @@ from soothe.prompts import EVAL_POLICY_SYSTEM_ADDENDUM
 from soothe.sloop.decompose import runtime as _decompose_runtime
 from soothe.sloop.eval.verdict_tool import build_coverage_verdict_tool
 from soothe.sloop.utils.config_keys import SOOTHE_EVAL_STEP_ID_KEY
+
+logger = logging.getLogger(__name__)
 
 _COVERAGE_VERDICT_TOOL = build_coverage_verdict_tool()
 
@@ -66,9 +69,65 @@ class EvalStepMiddleware(AgentMiddleware):
     run at most one decisive verification, then emit a binding structured
     verdict via the `coverage_verdict` tool rather than performing work inline
     or writing a prose verdict.
+
+    Eval steps are pinned to the **generation** model role (the stronger
+    model) instead of the **orchestration** (fast) model. The fast model at
+    hop 0 is unreliable for the `coverage_verdict` tool call — it tends to
+    produce prose verdicts instead of structured tool calls, which forces an
+    unnecessary re-audit cycle (loop fc4b: RGW-EVAL produced prose, triggering
+    a second eval step). Pinning to the generation model ensures the LLM
+    reliably calls `coverage_verdict` on the first hop.
     """
 
     tools = [_COVERAGE_VERDICT_TOOL]
+
+    def __init__(self, config: Any | None = None) -> None:
+        """Bind the soothe config for generation-model resolution.
+
+        Args:
+            config: `SootheConfig` carrying ``agent.runtime.role_routing``.
+                When ``None`` (tests, standalone runs), no model override is
+                applied and the request model is passed through unchanged.
+        """
+        super().__init__()
+        self._config = config
+        self._eval_model: Any | None = None
+
+    def _resolve_eval_model(self) -> Any | None:
+        """Resolve the generation model for eval steps.
+
+        Returns the generation-role chat model when role routing is enabled,
+        so eval steps bypass the fast orchestration model. Returns ``None``
+        when role routing is disabled (model is already the default), the
+        config is missing, or the model cannot be constructed — in which case
+        the request model is left unchanged.
+
+        The stream-router overlay is respected: when active, the model is
+        created fresh per call (same pattern as ``RoleRoutingMiddleware``).
+        """
+        if self._config is None:
+            return None
+        try:
+            routing = self._config.agent.runtime.role_routing
+            if not getattr(routing, "enabled", False):
+                return None
+            role = routing.generation_model_role
+        except AttributeError:
+            return None
+        try:
+            from soothe_nano.utils.runtime import get_stream_router_profile
+
+            if get_stream_router_profile():
+                return self._config.create_chat_model(role)
+        except Exception:
+            pass
+        if self._eval_model is None:
+            try:
+                self._eval_model = self._config.create_chat_model(role)
+            except Exception:
+                logger.debug("[eval_middleware] generation model creation failed", exc_info=True)
+                return None
+        return self._eval_model
 
     def modify_request(self, request: ModelRequest[ContextT]) -> ModelRequest[ContextT]:
         """Inject `coverage_verdict` on Eval threads; strip it elsewhere."""
@@ -92,7 +151,11 @@ class EvalStepMiddleware(AgentMiddleware):
         request = (
             request.override(tools=tools) if len(tools) != len(request.tools or []) else request
         )
-        return _append_system_addendum(request)
+        request = _append_system_addendum(request)
+        eval_model = self._resolve_eval_model()
+        if eval_model is not None:
+            request = request.override(model=eval_model)
+        return request
 
     def wrap_model_call(
         self,

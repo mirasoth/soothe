@@ -137,7 +137,7 @@ class AgentBuilder(nano_builder.AgentBuilder):
             WestWorldMiddleware(),
             DecomposeTaskMiddleware(),
             GeneralPurposeVariantGuardMiddleware(),
-            EvalStepMiddleware(),
+            EvalStepMiddleware(self._config),
             AskUserPromptMiddleware(),
         )
 

@@ -1092,6 +1092,7 @@ class StrangeLoopStateManager:
         self,
         goal_record: GoalIndexEntry | None,
         *,
+        iteration: int = 0,
         reason: str = "awaiting_clarification",
     ) -> None:
         """Mark the active goal as parked for a clarification.
@@ -1106,8 +1107,15 @@ class StrangeLoopStateManager:
         Unlike `mark_goal_interrupted` (cancel -> loop `idle`), the loop
         stays `running` so the running-resume branch handles recovery.
 
+        The current iteration cursor is persisted to
+        `execution_checkpoint["iteration"]` so the clarification resume
+        restores the correct iteration counter instead of resetting to 0
+        (loop fc4b: iteration reset from 1 to 0 after coverage-gate
+        clarification, causing misleading "Iteration 0 completed" log).
+
         Args:
             goal_record: Goal index entry to mark. `None` -> no-op.
+            iteration: Current iteration counter at the park point.
             reason: Short discriminator for logs.
         """
         if self._checkpoint is None:
@@ -1132,6 +1140,11 @@ class StrangeLoopStateManager:
                 )
 
         checkpoint.updated_at = datetime.now(UTC)
+        exec_cp = dict(checkpoint.execution_checkpoint or {})
+        exec_cp["iteration"] = iteration
+        exec_cp.setdefault("loop_id", checkpoint.loop_id)
+        exec_cp.setdefault("thread_id", checkpoint.current_thread_id)
+        checkpoint.execution_checkpoint = exec_cp
         await self.save(checkpoint, include_goal_history=True)
 
     async def mark_goal_clarification_resolved(

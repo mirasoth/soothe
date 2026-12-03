@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A user-confirmed follow-on handoff produced on an **agent-mode** turn (an execute-origin clarification answer that finalizes its goal) no longer strands the loop: the TUI follow-up bar now mounts for a parked handoff in any interaction mode instead of ask-mode turns only, the goal-tree footer renders a muted "answered — execution pending" line instead of leaving the goal running until the stream-end safety net marks it "Stream ended unexpectedly (interrupted)", and the "Submitting" spinner bridge is reserved for auto handoffs that actually enqueue a successor goal (loop fc4b: after answering "Approve revised draft", the loop went idle with no surface to confirm the parked follow-on).
+- A permanent HTTP failure (401/403/404/410/451) from the TypeSafe classifier endpoint trips a module-level circuit breaker: every subsequent classifier build returns the fail-safe fallback immediately instead of re-hitting the endpoint per decision (loop fc4b: root_eval re-audit hit 451 twice in one goal; loop a47a: 75 redundant round-trips).
+- Eval steps run on the **generation** model role instead of the fast orchestration model: the fast model at hop 0 tends to produce prose verdicts instead of a `coverage_verdict` tool call, forcing an unnecessary re-audit cycle (loop fc4b).
+- Parking a goal for a clarification persists the current iteration cursor to the execution checkpoint, so the clarification resume restores the correct iteration counter instead of resetting to 0 (loop fc4b: iteration reset from 1 to 0 after a coverage-gate clarification, producing a misleading "Iteration 0 completed" log).
+
+### Changed
+
+- The nano floor rises to `soothe-nano>=2.1.10`, which pins host-injected runtime coordination tools (`ask_user`, `request_plan_mode`) into the core tool set so they survive per-hop progressive binding, and makes `search_tools` / `search_skills` / `search_mcp_tools` enumerate all deferred items on an empty query instead of returning nothing.
+- `langchain-typesafe` floor rises to `>=0.1.0`, where `Usage` is replaced by LangChain's `UsageMetadata` and the `usage` field on `ClassifierResponse` is optional — the LLM fallback classifier now passes `usage=None` directly instead of constructing the removed `Usage()` instance.
+
 ## [1.4.6] - 2026-12-02
 
 ### Fixed

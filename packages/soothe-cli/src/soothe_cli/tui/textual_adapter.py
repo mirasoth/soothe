@@ -3119,6 +3119,36 @@ def _log_turn_event_stats(
     )
 
 
+def _is_auto_follow_on(follow_on: Any) -> bool:  # noqa: ANN401
+    """Report whether a completed event's follow-on executes without user confirm.
+
+    Mirrors the daemon's park branch (``confirmation`` defaults to ``auto``
+    when absent): an auto handoff (plan approve) enqueues its goal as soon as
+    the producing stream ends, while a user-confirmed handoff parks in the
+    daemon until the client follow-up bar confirms it.
+    """
+    return isinstance(follow_on, dict) and str(follow_on.get("confirmation") or "auto") != "user"
+
+
+def _follow_up_bar_due(adapter: TextualUIAdapter, *, skip_safety_net: bool) -> bool:
+    """Report whether the ended turn must mount the follow-up bar.
+
+    The bar is the terminal surface of a parked user-confirmed handoff
+    (``adapter._pending_follow_on``, set from the ``completed`` event
+    regardless of interaction mode — ask verdicts and execute-origin
+    clarification answers produce them alike). It mounts when the goal
+    completion surfaced this turn and no clarification still holds the
+    loop: a suspended loop keeps its question card as the surface, and a
+    skipped safety net means the turn never reached a clean terminal.
+    """
+    return bool(
+        not skip_safety_net
+        and not getattr(adapter, "_clarification_pending", False)
+        and adapter._goal_completion_mounted_this_turn
+        and adapter._pending_follow_on
+    )
+
+
 async def _release_stale_clarification_state(adapter: TextualUIAdapter) -> bool:
     """Release clarification/HITL state orphaned by a goal that just terminated.
 
@@ -4545,10 +4575,25 @@ async def execute_task_textual(
                                         and follow_on.get("confirmation") == "user"
                                         else None
                                     )
-                                    # Skip the terminal footer when a follow-on exec
-                                    # goal is pending: the daemon immediately enqueues
-                                    # it, so showing "Done" here is misleading.
-                                    if adapter._goal_tree_message is not None and not follow_on:
+                                    auto_handoff = _is_auto_follow_on(follow_on)
+                                    # Terminal footer: an auto handoff enqueues
+                                    # its exec goal immediately, so the
+                                    # successor turn re-anchors the goal tree
+                                    # and a "Done" footer here would flash
+                                    # misleadingly. A user-confirmed handoff
+                                    # parks instead — the goal itself finished,
+                                    # so the footer renders with a muted
+                                    # "answered — execution pending" label
+                                    # (the follow-up bar is the pending
+                                    # action) and the stream-end safety net
+                                    # sees a terminal tree instead of marking
+                                    # the goal interrupted.
+                                    if adapter._goal_tree_message is not None and not auto_handoff:
+                                        footer_status = (
+                                            "answered — execution pending"
+                                            if adapter._pending_follow_on
+                                            else str(data.get("status", "done"))
+                                        )
                                         goal_elapsed_start = _goal_loop_elapsed_start(
                                             goal_loop_start_monotonic=goal_loop_start_monotonic,
                                             turn_start_monotonic=start_time,
@@ -4562,7 +4607,7 @@ async def execute_task_textual(
                                             else None
                                         )
                                         adapter._goal_tree_message.set_loop_finished(
-                                            status=str(data.get("status", "done")),
+                                            status=footer_status,
                                             goal_progress=str(data.get("goal_progress", "")),
                                             completion_summary=str(
                                                 data.get("completion_summary", "")
@@ -4585,14 +4630,17 @@ async def execute_task_textual(
                                         goal_completed_logged = True
                                     # Loop is done even if the WS turn stream is slow to
                                     # close — do not leave the thinking row spinning.
-                                    # Exception: plan-approve carries ``follow_on``
-                                    # so the daemon is about to enqueue the exec goal.
+                                    # Exception: an auto handoff (plan approve) means
+                                    # the daemon is about to enqueue the exec goal.
                                     # Keep the "Submitting" spinner alive so the thinking
                                     # row stays active through the plan→exec transition;
                                     # the exec goal's ``STRANGE_LOOP_STARTED`` will
-                                    # re-anchor and replace it.
+                                    # re-anchor and replace it. A user-confirmed handoff
+                                    # parks instead — nothing is enqueued, so the
+                                    # spinner must drop and the follow-up bar carries
+                                    # the turn's terminal state.
                                     if adapter._set_spinner and not clarification_pending:
-                                        if follow_on:
+                                        if auto_handoff:
                                             adapter._plan_approve_follow_on_pending = True
                                             await adapter._set_spinner(SPINNER_LABEL_SUBMITTING)
                                         else:
@@ -5205,21 +5253,18 @@ async def execute_task_textual(
             if adapter._set_spinner and not clarification_pending:
                 await adapter._set_spinner(None)
 
-        # Ask-mode follow-up: after a completed ask turn carrying a parked
-        # user-confirmed handoff (answer card mounted, loop not suspended),
-        # mount the follow-up bar so the operator confirms execution (agent
-        # or plan mode) or dismisses the handoff.
-        if (
-            adapter.interaction_mode == "ask"
-            and not skip_safety_net
-            and not getattr(adapter, "_clarification_pending", False)
-            and adapter._goal_completion_mounted_this_turn
-            and adapter._pending_follow_on
-        ):
+        # Completed-turn follow-up: a turn that ended with a parked
+        # user-confirmed handoff (goal completion mounted, loop not
+        # suspended) mounts the follow-up bar so the operator confirms
+        # execution (agent or plan mode) or dismisses the handoff. Any
+        # interaction mode can produce one — ask verdicts and
+        # execute-origin clarification answers alike — so the pending
+        # handoff, not the turn's mode, is the mount condition.
+        if _follow_up_bar_due(adapter, skip_safety_net=skip_safety_net):
             try:
                 await adapter._mount_message(ModeFollowUpBar(follow_on=adapter._pending_follow_on))
             except Exception:  # noqa: BLE001 — resilient adapter error handling
-                logger.debug("Failed to mount ask-mode follow-up bar", exc_info=True)
+                logger.debug("Failed to mount follow-up bar", exc_info=True)
 
     except (asyncio.CancelledError, KeyboardInterrupt):
         app_exiting = bool(is_shutting_down()) if is_shutting_down is not None else False

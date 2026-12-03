@@ -12,7 +12,7 @@ from soothe.sloop.engine.completion.report_validation_typesafe import (
 )
 
 langchain_typesafe = pytest.importorskip("langchain_typesafe")
-from langchain_typesafe.types import ChoiceAnswer, ClassifierResponse, Usage  # noqa: E402
+from langchain_typesafe.types import ChoiceAnswer, ClassifierResponse  # noqa: E402
 
 
 def _answer(choice: str, probabilities: dict[str, float], confidence: float) -> Any:
@@ -28,7 +28,7 @@ def _response(choice: str, confidence: float) -> ClassifierResponse:
         model="nanojev:Qwen/Qwen3-0.6B",
         request_id=None,
         answers={"report_valid": _answer(choice, probabilities, confidence)},
-        usage=Usage(),
+        usage=None,
     )
 
 
