@@ -617,7 +617,7 @@ class LoopCardManager:
         """Append the goal boundary marker that terminates the live segment.
 
         The marker carries the full goal completion text streamed to the
-        client (RFC-631 successor), so the report survives daemon restarts
+        client, so the report survives daemon restarts
         regardless of card-ingest lag. The write is a single synchronous
         ledger append (persist-before-apply).
 

@@ -573,7 +573,7 @@ class LoopCheckpointConfig(BaseModel):
     """
 
     progressive: bool = True
-    # IG-DAEM-004: on by default so a restarted daemon re-enters incomplete
+    # IG-807: on by default so a restarted daemon re-enters incomplete
     # loops from checkpoint instead of parking them for a manual continue.
     auto_resume_on_start: bool = True
     auto_resume_max_loops: int = Field(default=16, ge=1, le=64)
@@ -1482,7 +1482,7 @@ class ClarificationConfig(BaseModel):
 
     auto_confirm_timeout_s: float = Field(default=10.0, ge=0.0)
     """Seconds a confident veritas answer is *proposed* to an attached human
-    before it applies (IG-SLP-017). The surface preselects the proposal and
+    before it applies. The surface preselects the proposal and
     counts down; any edit stops the timer and turns the request into a human
     gate. `0` disables the window: the veritas answer applies immediately.
     Ignored without an attached human (autopilot)."""
@@ -1499,7 +1499,7 @@ class ClarificationConfig(BaseModel):
     synthetic retry answer instead of parking the goal. The honest
     "(no answer available — veritas deferred)" sentinel is fed back to the
     CoreAgent as the tool result, prompting the LLM to try a different
-    action. When False (default, IG-LOOP-018), veritas failures hard-defer
+    action. When False (default), veritas failures hard-defer
     (the goal parks in `awaiting_clarification` status) so a later-attached
     human (reconnect / channel reply) decides — closing the silent
     question-swallowing hole. Enable only for progress-over-pause unattended

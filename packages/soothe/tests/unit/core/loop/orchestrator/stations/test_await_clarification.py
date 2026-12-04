@@ -788,7 +788,7 @@ async def test_first_turn_without_goal_record_skips_mark_safely() -> None:
 
 
 async def test_answered_event_carries_the_answers_for_surface_cleanup() -> None:
-    """IG-SLP-017: a surface holding an un-submitted card can close it from the
+    """IG-816: a surface holding an un-submitted card can close it from the
     answered event alone (the original 'awaiting your answer' stale-card bug)."""
     policy = _InteractivePolicyStub(
         ClarificationAnswer(answers=("auth flows",), source="veritas", confidence=0.8)

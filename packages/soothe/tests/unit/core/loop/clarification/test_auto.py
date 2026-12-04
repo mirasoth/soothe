@@ -465,7 +465,7 @@ def test_autopilot_retry_on_fail_property() -> None:
     assert policy2.autopilot_retry_on_fail is False
 
 
-# ---- human-gate origins (IG-LOOP-015: veritas routes plan_mode_review /
+# ---- human-gate origins (IG-784: veritas routes plan_mode_review /
 # ---- rail_pause straight to the relay; force_manual_origins whitelist removed)
 
 
@@ -508,7 +508,7 @@ async def test_rail_pause_uses_fallback_and_skips_veritas() -> None:
 
 @pytest.mark.asyncio
 async def test_coverage_gate_is_a_human_gate() -> None:
-    """coverage_gate (direction choice) never reaches veritas (IG-SLP-017)."""
+    """coverage_gate (direction choice) never reaches veritas (IG-816)."""
     calls: list[ClarificationRequest] = []
 
     async def _veritas(req: ClarificationRequest) -> VeritasAnswerSchema:
@@ -543,7 +543,7 @@ async def test_confident_veritas_is_proposed_to_an_attached_human() -> None:
 
 @pytest.mark.asyncio
 async def test_confirm_window_disabled_applies_veritas_immediately() -> None:
-    """`auto_confirm_timeout_s=0` keeps the pre-IG-SLP-017 immediate apply."""
+    """`auto_confirm_timeout_s=0` keeps the pre-IG-816 immediate apply."""
     fallback = _AnnounceFallback()
     policy = AutoClarificationPolicy(
         _veritas_returning(
@@ -749,7 +749,7 @@ def _structured_tool_approval_request() -> ClarificationRequest:
     [("approve", "Approve"), ("deny", "Reject"), ("Approve & remember", "Approve & remember")],
 )
 async def test_tool_approval_proposes_the_veritas_decision(token: str, label: str) -> None:
-    """With a human attached veritas decides and the human confirms (IG-SLP-017).
+    """With a human attached veritas decides and the human confirms (IG-816).
 
     The proposal is the card's option label so the surface can preselect it
     and the resumed answer compares verbatim.

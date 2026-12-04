@@ -466,7 +466,7 @@ async def test_fetch_loop_history_segments_goals_and_keeps_live_tail(
 async def test_fetch_loop_history_parked_boundary_status(
     isolated_display_db,
 ) -> None:
-    """IG-LOOP-021: a turn parked on an unanswered ask commits an
+    """IG-812: a turn parked on an unanswered ask commits an
     ``awaiting_clarification`` boundary — the segment folds terminal, the
     status passes through, and the cards stay as-is (the pending question
     card is the segment tail; no completion report repair runs).

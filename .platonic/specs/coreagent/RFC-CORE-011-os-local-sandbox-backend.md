@@ -8,7 +8,7 @@
 **Authors**: Xiaming Chen
 **Depends on**: RFC-CORE-003, RFC-CORE-008
 **Input**: [2026-11-23 agent-sandbox-no-kvm analysis](../../analysis/2026-11-23-agent-sandbox-no-kvm.md) (survey of sandboxing without `/dev/kvm`, incl. OpenAI Codex CLI and Anthropic sandbox-runtime evidence)
-**Related**: [IG-CORE-007](../../impl/coreagent/IG-CORE-007-os-local-sandbox-backend.md) (implementation architecture and coding plan)
+**Related**: [IG-795](../../impl/IG-795-os-local-sandbox-backend.md) (implementation architecture and coding plan)
 
 ---
 

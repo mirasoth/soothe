@@ -1,4 +1,4 @@
-"""Shared tool-approval decision-option vocabulary (IG-LOOP-018).
+"""Shared tool-approval decision-option vocabulary.
 
 One vocabulary for every surface that renders or decodes a tool-approval
 decision — the relay answer token IS the card option label (case/whitespace

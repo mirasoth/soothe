@@ -1476,7 +1476,7 @@ class _MessagesMixin:
             return
         if self._chat_input and not self.screen.is_modal:
             # Coordinator-routed: a docked card's protected region
-            # blocks this weakest request (IG-CLNT-005 contract).
+            # blocks this weakest request (IG-796 contract).
             self._chat_input.request_input_focus(reason="primary input fallback")
 
     def _is_input_focused(self) -> bool:

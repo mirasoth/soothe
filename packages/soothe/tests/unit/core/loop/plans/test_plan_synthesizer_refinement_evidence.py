@@ -1,4 +1,4 @@
-"""Tests for refinement ledger evidence in ``synthesize_plan`` (IG-SLP-016).
+"""Tests for refinement ledger evidence in ``synthesize_plan`` (IG-811).
 
 A refinement pass must project the execute_step ledger as evidence (the
 research narrative that produced the draft), but must drop plan-shaped rows —

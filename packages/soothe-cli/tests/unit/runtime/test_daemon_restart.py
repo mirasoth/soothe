@@ -1,4 +1,4 @@
-"""Tests for daemon restart detection helpers (IG-DAEM-004)."""
+"""Tests for daemon restart detection helpers (IG-807)."""
 
 from __future__ import annotations
 

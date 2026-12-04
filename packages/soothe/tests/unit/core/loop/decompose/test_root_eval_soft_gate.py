@@ -1,4 +1,4 @@
-"""IG-SLP-015: soft coverage-eval gate for the medium single-leaf branch.
+"""IG-810: soft coverage-eval gate for the medium single-leaf branch.
 
 Audit PCE signals no longer hard-force an Eval on the medium/unknown
 single-leaf path — they become evidence for the decision model

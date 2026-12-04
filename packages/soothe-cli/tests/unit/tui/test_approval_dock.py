@@ -1,4 +1,4 @@
-"""Tests for ApprovalDockBar (IG-CLNT-005) and the submit-relocation wiring."""
+"""Tests for ApprovalDockBar (IG-796) and the submit-relocation wiring."""
 
 from __future__ import annotations
 

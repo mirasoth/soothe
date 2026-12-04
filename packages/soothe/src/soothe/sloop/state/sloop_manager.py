@@ -944,7 +944,7 @@ class StrangeLoopStateManager:
             goal_record: Goal execution record to finalize.
             skip_persist: When True, only apply in-memory updates (tail uses durable persist).
         """
-        # IG-LOOP-021 INV-1 backstop: a goal parked for an unanswered,
+        # IG-812 INV-1 backstop: a goal parked for an unanswered,
         # human-deferred clarification must never be completed. With
         # ``mark_goal_clarification_resolved`` clearing the park on every
         # answered request, this status is live — seeing it here means the
@@ -1153,7 +1153,7 @@ class StrangeLoopStateManager:
     ) -> None:
         """Clear a clarification park after the request is answered.
 
-        IG-LOOP-021 park hygiene: ``mark_goal_awaiting_clarification`` parks
+        Park hygiene: ``mark_goal_awaiting_clarification`` parks
         the goal before the policy answers, so an answered request (human or
         veritas) must transition the status back to ``running`` — otherwise
         the status stays stale and later completion gates false-positive on

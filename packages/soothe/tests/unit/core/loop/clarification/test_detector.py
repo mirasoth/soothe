@@ -99,7 +99,7 @@ def test_from_interrupt_rejects_non_mapping() -> None:
 
 
 def test_tool_approval_question_offers_remember_for_command() -> None:
-    """IG-LOOP-018: command actions render the shared decision options with
+    """IG-797: command actions render the shared decision options with
     the remember entry (generalizable to a command-prefix grant)."""
     det = ClarificationDetector()
     req = det.from_tool_approval_interrupt(

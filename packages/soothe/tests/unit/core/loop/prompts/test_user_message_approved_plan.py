@@ -1,4 +1,4 @@
-"""Tests for the approved-plan sections in execute-step envelopes (IG-SLP-016).
+"""Tests for the approved-plan sections in execute-step envelopes (IG-811).
 
 After DISPATCH grounds the approved plan body onto the root step description,
 sub-step envelopes carry a compact path-only APPROVED PLAN reference so

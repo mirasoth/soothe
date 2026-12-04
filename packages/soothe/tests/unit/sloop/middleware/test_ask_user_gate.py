@@ -246,7 +246,7 @@ class TestDeferPaths:
 
     @pytest.mark.asyncio
     async def test_defer_autopilot_parks_by_default(self, monkeypatch) -> None:
-        """IG-LOOP-018: autopilot defer WITHOUT the retry opt-in interrupts
+        """IG-797: autopilot defer WITHOUT the retry opt-in interrupts
         (gate_deferred) so the station hard-defers — the goal parks in
         awaiting_clarification for a later-attached human."""
         captured = _stub_interrupt(monkeypatch, {"answers": []})

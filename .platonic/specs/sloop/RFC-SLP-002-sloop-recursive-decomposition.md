@@ -17,11 +17,11 @@
 
 > **Partial Implementation Note (2026-08-19)**: The **deletion portion** of
 > this RFC has landed via
-> [IG-SLP-002](../../impl/sloop/IG-SLP-002-delete-legacy-plan-spine.md) (plan-spine station
+> [IG-752](../../impl/IG-752-delete-legacy-plan-spine.md) (plan-spine station
 > removal — `generate_plan` / `assess` / `evaluate` / `gather_evidence` /
 > `commit_plan` / `check_limits`; clarification resume remapped to DISPATCH;
 > iteration budget gate re-homed onto DISPATCH) and
-> [IG-SLP-003](../../impl/sloop/IG-SLP-003-delete-llm-planner.md) (`LLMPlanner` / `PlanPhase`
+> [IG-753](../../impl/IG-753-delete-llm-planner.md) (`LLMPlanner` / `PlanPhase`
 > removal; `resolve_planner` → None; pass2 prompt stack, `plan_evaluate_*` /
 > `plan_structural_keep_*` config, and `StatusAssessment` /
 > `PlanGapAnalysis` / `ContinuationAssessment` deletion).
@@ -34,7 +34,7 @@
 > **Proposed** and is not yet implemented.
 >
 > RFC status stays **Proposed** pending topology implementation. The deletion
-> landings are tracked under IG-SLP-002 / IG-SLP-003 rather than advancing this RFC
+> landings are tracked under IG-752 / IG-753 rather than advancing this RFC
 > to Implemented.
 >
 > **Supersession note (RFC-SLP-003, 2026-08-20):** Coverage at tree-green is no
@@ -535,6 +535,6 @@ formalization (historical reference; RFC-SLP-002 is normative).
 | 2026-08-19 | Proposed from approved design draft; draft archived under `docs/archive/drafts/` |
 | 2026-08-19 | Documented deprecation/archive eligibility for related RFCs (partial supersession; no premature archive) |
 | 2026-08-19 | Intake planner Approve → DISPATCH root grounding (approved plan → root THREAD) |
-| 2026-08-19 | Added Partial Implementation Note: deletion portion landed via IG-SLP-002/IG-SLP-003; recursive decomposition topology remains Proposed |
+| 2026-08-19 | Added Partial Implementation Note: deletion portion landed via IG-752/IG-753; recursive decomposition topology remains Proposed |
 | 2026-08-29 | Simplify `decompose_task`: tool body is pure validation+enqueue (no LLM calls, no evidence collection). Branch cap: reject → truncate. `subtasks` required. Grounding guided by prompts, not enforced by gate. Per `.platonic/drafts/2026-08-29-decompose-task-simplification-design.md` |
 | 2026-10-07 | Removed superseded ROOT_EVAL/GapResult historical contract (per RFC-SLP-003). |

@@ -38,14 +38,14 @@ _REASON_TEMPLATES: dict[DeferKind, str] = {
 }
 
 # Sentinel answer for autopilot retry — tells the LLM to try a different action.
-# IG-LOOP-018: honest sentinel — declares itself NOT an answer.
+# IG-797: honest sentinel — declares itself NOT an answer.
 _RETRY_SENTINEL = "(no answer available — veritas deferred; try a different action)"
 
 
 class AutoClarificationPolicy:
     """Delegate clarifications to veritas; fall back on any failure.
 
-    Routing is `gate_kinds.classify_gate` (IG-SLP-017) — the same classifier
+    Routing is `gate_kinds.classify_gate` — the same classifier
     the ask_user middleware and both `clarification_requested` emitters use:
 
     - `human` (plan_mode_review, rail_pause, coverage_gate; tool_approval
@@ -261,7 +261,7 @@ class AutoClarificationPolicy:
         `AskUserGateMiddleware` already ran veritas inline. Either veritas
         deferred (genuine "I don't know") or it answered confidently and the
         answer rides on the metadata as a proposal for the human to confirm
-        (IG-SLP-017). The station goes straight to the human relay when one
+        proposal. The station goes straight to the human relay when one
         is attached, applies a proposal when nobody can confirm it, returns
         the autopilot retry sentinel when enabled, or hard-defers (parks).
 

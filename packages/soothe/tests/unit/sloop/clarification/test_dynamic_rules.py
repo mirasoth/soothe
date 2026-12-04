@@ -77,7 +77,7 @@ class TestDirOf:
 
 
 class TestRememberRecord:
-    """IG-LOOP-018: the generalized grant for "Approve & remember"."""
+    """IG-797: the generalized grant for "Approve & remember"."""
 
     def test_run_command_mints_prefix(self) -> None:
         assert remember_record("run_command", {"command": "pytest -xvs a"}) == {

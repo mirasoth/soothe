@@ -1,4 +1,4 @@
-"""IG-LOOP-021 orphaned clarification answer conversion tests.
+"""IG-812 orphaned clarification answer conversion tests.
 
 An answer arriving when the loop's last goal boundary is not parked
 ``awaiting_clarification`` is orphaned (bf99: the ask was auto-answered or

@@ -3,7 +3,7 @@
 Audit-requiring signals (`coverage_gap` / `runaway_step` / `scope_drift`
 unconditionally; `stalled` above its confidence bar) enter
 `_pce_audit_signals`, and a newer high-confidence `goal_likely_complete`
-supersedes older `stalled` noise (IG-SLP-015). On the medium single-leaf
+supersedes older `stalled` noise (IG-810). On the medium single-leaf
 branch they are evidence for the soft decision model, not a hard trigger
 (see `test_root_eval_soft_gate.py`).
 """
@@ -58,7 +58,7 @@ def test_consumed_signals_are_ignored():
     assert re_mod._pce_audit_signals(goal) == []
 
 
-# ── IG-SLP-015: stalled softening ─────────────────────────────
+# ── IG-810: stalled softening ─────────────────────────────
 
 
 def test_stalled_below_bar_does_not_force_audit():

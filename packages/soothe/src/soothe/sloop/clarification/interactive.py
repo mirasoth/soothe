@@ -73,7 +73,7 @@ class InteractiveClarificationPolicy:
         The TUI only mounts the interactive card for `manual` and
         `auto_confirm` emits; resume replays pass `announce=False` since the
         card already exists. With `auto_answer` the pause is a confirm window
-        over a veritas proposal (IG-SLP-017): the surface preselects the
+        over a veritas proposal: the surface preselects the
         proposal and may apply it when the window expires.
         """
         self._escalated_rule_id = self._metadata_rule_id(request)

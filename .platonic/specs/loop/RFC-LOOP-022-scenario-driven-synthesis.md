@@ -366,7 +366,7 @@ TASK:
 - `synthesis_report_system.xml` — Added scenario list to system prompt
 - `synthesis_projection.py` — Changed `[Task]`→`USER:` and `[Finding]`→`AI:`
 
-### Amendment B: Unified Single-LLM-Call Synthesis + JEV Pre-Classification (IG-SLP-002)
+### Amendment B: Unified Single-LLM-Call Synthesis + JEV Pre-Classification (IG-752)
 
 **Date**: 2026-10-12
 **Issue**: The original spec described a two-phase classify→generate flow (separate

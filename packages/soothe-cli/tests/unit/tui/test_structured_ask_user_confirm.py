@@ -1,4 +1,4 @@
-"""IG-SLP-017: the veritas confirm window on ``StructuredAskUserWidget``."""
+"""IG-816: the veritas confirm window on ``StructuredAskUserWidget``."""
 
 from __future__ import annotations
 

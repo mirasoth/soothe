@@ -404,7 +404,7 @@ class Executor:
         self.decompose_proposals: list[Any] = []
         # IG-780: structured verdicts queued by coverage_verdict on Eval THREADS.
         self.coverage_verdicts: list[dict[str, Any]] = []
-        # IG-LOOP-015: user-decision gates queued by coverage_verdict on Eval
+        # IG-784: user-decision gates queued by coverage_verdict on Eval
         # THREADS, drained by reconcile to route straight to await_clarification.
         self.coverage_clarifications: list[dict[str, Any]] = []
 

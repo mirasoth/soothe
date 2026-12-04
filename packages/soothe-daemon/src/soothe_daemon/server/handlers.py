@@ -213,7 +213,7 @@ class DaemonHandlersMixin:
         answer_text: str,
         answer_list: list[str] | None,
     ) -> dict[str, Any] | None:
-        """IG-LOOP-021: convert an orphaned clarification answer to a continuation.
+        """Convert an orphaned clarification answer to a continuation.
 
         An answer is orphaned when the loop's last goal boundary is not parked
         ``awaiting_clarification`` — the ask was consumed (auto-answered) or
@@ -341,7 +341,7 @@ class DaemonHandlersMixin:
         # stamping the prior generation would poison the client's expected_turn_id.
         # run_query emits the authoritative running frame after admit.
         if self._query_engine is not None:
-            # IG-DAEM-004: restore the persisted outbound seq before the turn's
+            # IG-807: restore the persisted outbound seq before the turn's
             # first frame so the seq namespace does not rewind after a restart.
             with contextlib.suppress(Exception):
                 await self._query_engine.hydrate_loop_seq(loop_id)
@@ -414,7 +414,7 @@ class DaemonHandlersMixin:
                 clarification_answers = qo.get("clarification_answers")
                 follow_on_id = qo.get("follow_on_id")
                 if clarification_answer:
-                    # IG-LOOP-021: an answer for a goal that is not parked
+                    # IG-812: an answer for a goal that is not parked
                     # `awaiting_clarification` is orphaned — convert it to a
                     # seeded continuation goal instead of letting it degrade
                     # to a bare goal text (empty original request in context).

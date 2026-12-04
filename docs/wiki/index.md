@@ -200,7 +200,7 @@ class MyPlugin:
 
 - **[Architecture Overview](architecture/index.md)** - Detailed system design
 - **[RFC Index](../specs/rfc-index.md)** - All specifications (73 RFCs)
-- **[Implementation Guides](../impl/)** - Implementation tracking
+- **[Implementation Guides](../../.platonic/impl/)** - Implementation tracking
 - **[Debugging Guide](howto_debug.md)** - Debug and diagnostics
 - **[User Guides](user-guides/index.md)** - Comprehensive user documentation
 
@@ -235,7 +235,7 @@ class MyPlugin:
 
 - **[User Guides](user-guides/index.md)** - Comprehensive usage guide with detailed examples
 - **[RFCs & Specifications](../specs/)** - Technical architecture and design documents
-- **[Implementation Guides](../impl/)** - Development documentation
+- **[Implementation Guides](../../.platonic/impl/)** - Development documentation
 
 ### 🔗 External Links
 
@@ -266,4 +266,4 @@ Interested in contributing to Soothe? See:
 
 - **[AGENTS.md](../../AGENTS.md)** - Development guide for AI agents
 - **[RFCs](../specs/)** - Architecture design documents
-- **[Implementation Guides](../impl/)** - Development documentation
+- **[Implementation Guides](../../.platonic/impl/)** - Development documentation

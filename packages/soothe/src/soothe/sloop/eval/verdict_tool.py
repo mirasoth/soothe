@@ -63,7 +63,7 @@ def _record_verdict(verdict: CoverageVerdict, *, step_id: str) -> str:
         )
     sink.append(verdict.model_dump(mode="python"))
 
-    # IG-LOOP-015: a user-decision gate routes straight to the clarification
+    # IG-784: a user-decision gate routes straight to the clarification
     # relay — never materialized as an execution step (closes the b047
     # search_tools spiral where the agent was handed "present via ask_user").
     if verdict.pending_clarification is not None:

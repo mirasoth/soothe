@@ -69,7 +69,7 @@ class TestDenyRules:
         assert result.rule_id == "deny_rule:run_command:apt *"
 
     def test_deny_rule_overridden_by_exact_human_record(self) -> None:
-        """IG-LOOP-018 follow-up: the exact `deny_rule:*` rule record from a
+        """IG-797 follow-up: the exact `deny_rule:*` rule record from a
         prior manual-mode human approval clears the deny (approve, not
         fall-through — the override is the grant itself)."""
         result = _deny_pipeline("apt *").evaluate_action(

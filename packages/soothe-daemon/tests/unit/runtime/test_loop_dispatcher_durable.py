@@ -1,4 +1,4 @@
-"""Durable loop-input queue tests for LoopInputDispatcher (IG-DAEM-004)."""
+"""Durable loop-input queue tests for LoopInputDispatcher (IG-807)."""
 
 from __future__ import annotations
 

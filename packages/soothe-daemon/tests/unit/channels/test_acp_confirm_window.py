@@ -1,4 +1,4 @@
-"""IG-SLP-017: the ACP channel applies a veritas proposal when nobody answers."""
+"""IG-816: the ACP channel applies a veritas proposal when nobody answers."""
 
 from __future__ import annotations
 

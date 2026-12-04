@@ -343,7 +343,7 @@ class TextualUIAdapter:
         """Per-turn debug counters for token lifecycle events (DEBUG log)."""
 
         self._clarification_pending: bool = False
-        """RFC-622: True while the loop graph is paused on ``await_clarification``.
+        """True while the loop graph is paused on ``await_clarification``.
 
         Set when ``soothe.loop.clarification.requested`` arrives and survives the
         end of the current turn so the next ``send_turn`` can attach
@@ -381,7 +381,7 @@ class TextualUIAdapter:
         """
 
         self._approval_dock: Any | None = None
-        """``ApprovalDockBar`` reference (IG-CLNT-005), bound by the app.
+        """``ApprovalDockBar`` reference, bound by the app.
 
         Pending clarification/approval cards are pushed here instead of the
         ``#messages`` transcript so they stay pinned above the queued-goals
@@ -389,7 +389,7 @@ class TextualUIAdapter:
         inline mount (unit-test harnesses)."""
 
         self._clarification_answers_pending: list[str] | None = None
-        """RFC-622: per-question answers paired with the next clarification turn.
+        """Per-question answers paired with the next clarification turn.
 
         Set by the app's clarification submit handler so ``execute_task_textual``
         can forward them on the wire as ``clarification_answers``. Cleared once
@@ -3201,7 +3201,7 @@ def _should_show_clarification_prompt(
 ) -> bool:
     """Return True when TUI should show the interactive clarification card.
 
-    `manual` gates and `auto_confirm` proposals (IG-SLP-017: a veritas answer
+    `manual` gates and `auto_confirm` proposals (a veritas answer
     awaiting the human's confirmation) both render the card. In plain `auto`
     mode clarifications are resolved by policy without a human-visible card.
     """
@@ -3347,7 +3347,7 @@ async def _mount_manual_clarification_input(
         adapter._clarification_input_by_step[target_step_id] = input_widget
         dock = getattr(adapter, "_approval_dock", None)
         if dock is not None:
-            # IG-CLNT-005: pin the card in the approval dock instead of the
+            # IG-796: pin the card in the approval dock instead of the
             # transcript so it survives message flushes and queues head-first.
             await dock.push_card(input_widget)
         else:
@@ -4711,7 +4711,7 @@ async def execute_task_textual(
                             if event_type == LOOP_CLARIFICATION_ANSWERED:
                                 clarification_pending = False
                                 adapter._clarification_pending = False
-                                # IG-SLP-017: an answer applied without this
+                                # IG-816: an answer applied without this
                                 # card's own submission (e.g. the confirm
                                 # window disabled) closes any still-open card
                                 # from the answers carried on the event.

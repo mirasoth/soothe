@@ -576,7 +576,7 @@ class StructuredAskUserWidget(Vertical):
         self._body_expanded = False
         self._plan_body_widget: Static | None = None
         self._plan_body_text: str = ""
-        # IG-SLP-017 confirm window over a veritas proposal.
+        # IG-816 confirm window over a veritas proposal.
         self._auto_answer: tuple[str, ...] = tuple(a for a in (auto_answer or []) if a)
         self._auto_confidence = auto_confidence
         self._confirm_timeout_s = max(0.0, float(confirm_timeout_s or 0.0))
@@ -585,7 +585,7 @@ class StructuredAskUserWidget(Vertical):
         self._confirm_taken_over = False
         self._external_source: str | None = None
 
-    # ── Confirm window (IG-SLP-017) ─────────────────────────────────
+    # ── Confirm window (IG-816) ─────────────────────────────────
 
     @property
     def _confirm_proposing(self) -> bool:
@@ -1210,14 +1210,14 @@ class StructuredAskUserWidget(Vertical):
         if self._is_plan_review:
             self._render_plan_body()
         if self._confirm_proposing:
-            # IG-SLP-017: preselect the veritas proposal and start counting.
+            # IG-816: preselect the veritas proposal and start counting.
             self._preselect(self._auto_answer)
         self._update_option_highlight()
         self._update_tab_highlight()
         self._update_submit_state()
         if self._confirm_proposing:
             self._start_confirm_timer()
-        # IG-CLNT-005: the widget never self-focuses on mount; the approval
+        # IG-796: the widget never self-focuses on mount; the approval
         # dock's focus coordinator auto-focuses the interactive head card on
         # push/promote so the operator can answer with ↑/↓/Enter right away.
         # Focus returns to the chat input via Tab or a click after answering.

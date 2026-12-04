@@ -1,4 +1,4 @@
-"""Tests for TUI stream-resume replay after reconnect (IG-DAEM-004 follow-up)."""
+"""Tests for TUI stream-resume replay after reconnect (IG-807 follow-up)."""
 
 from __future__ import annotations
 

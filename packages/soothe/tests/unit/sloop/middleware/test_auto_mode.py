@@ -113,7 +113,7 @@ class TestDenyRuleReject:
         assert ai.tool_calls == []
 
     def test_deny_rule_manual_mode_escalates_to_human(self, monkeypatch) -> None:
-        """IG-LOOP-018 follow-up: manual mode escalates a deny-rule hit to
+        """IG-797 follow-up: manual mode escalates a deny-rule hit to
         the human (the operator may override their own rule). The interrupt
         payload carries the synthesized deny rule id so a human approval
         stamps the loop-scoped override record."""

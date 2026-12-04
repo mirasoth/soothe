@@ -70,7 +70,7 @@ class ToolApprovalPipeline:
     risk hints). User deny rules are absolute in auto/bypass; in manual
     mode the middleware escalates a deny hit to the human, and the human's
     approval stamps a `{"rule": "deny_rule:<tool>:<pattern>"}` allowlist
-    record which this stage honors as an exact-string override (IG-LOOP-018
+    record which this stage honors as an exact-string override (loop
     follow-up: human sovereignty in manual mode).
     """
 

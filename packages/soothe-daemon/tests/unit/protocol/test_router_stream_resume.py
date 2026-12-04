@@ -1,4 +1,4 @@
-"""Tests for the `stream_resume` RPC handler (IG-DAEM-004 follow-up)."""
+"""Tests for the `stream_resume` RPC handler (IG-807 follow-up)."""
 
 from __future__ import annotations
 
@@ -86,7 +86,7 @@ async def test_stream_resume_when_engine_missing() -> None:
 @pytest.mark.asyncio
 async def test_stream_resume_dispatches_through_protocol_envelope() -> None:
     """The RPC is registered in PARAMS_REGISTRY: a protocol-1 request envelope
-    reaches the handler and replays buffered frames (IG-DAEM-004 follow-up)."""
+    reaches the handler and replays buffered frames (IG-807 follow-up)."""
     engine = _FakeEngine()
     for seq in (1, 2):
         engine.buffer.record("loop-a", {"type": "event", "seq": seq})

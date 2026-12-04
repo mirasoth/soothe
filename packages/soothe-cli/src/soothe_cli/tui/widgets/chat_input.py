@@ -512,7 +512,7 @@ class ChatTextArea(TextArea):
 
         Focus moves through the app's focus coordinator (weakest CHAT_INPUT
         authority), so a docked approval card — which holds focus
-        until answered (IG-CLNT-005 autofocus contract) — blocks cursor
+        until answered (autofocus contract) — blocks cursor
         reactivation (turn teardown, shell cleanup) from stealing it back.
         """
         self._backslash_pending_time = None

@@ -204,7 +204,7 @@ async def invoke_strange_loop_graph(ctx: LoopRuntimeContext) -> None:
                         loop_id,
                     )
             else:
-                # IG-LOOP-021 defense in depth: the daemon-side orphan
+                # IG-812 defense in depth: the daemon-side orphan
                 # conversion (input-time follow-on continuation) should make
                 # this unreachable. An orphaned answer that still lands here
                 # degrades to a bare goal text — log loudly so the gap is

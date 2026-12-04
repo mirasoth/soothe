@@ -20,7 +20,7 @@ _proposal_sink: ContextVar[list[DecompositionProposal] | None] = ContextVar(
 _verdict_sink: ContextVar[list[dict[str, Any]] | None] = ContextVar(
     "coverage_verdict_sink", default=None
 )
-# IG-LOOP-015: Eval-step user-decision gates (CoverageClarification) queued by
+# IG-784: Eval-step user-decision gates (CoverageClarification) queued by
 # `coverage_verdict` for reconcile to route straight to `await_clarification`
 # instead of materializing an "ask the user" execution step.
 _clarification_sink: ContextVar[list[dict[str, Any]] | None] = ContextVar(

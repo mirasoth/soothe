@@ -1,4 +1,4 @@
-"""Tests for IG-SLP-016 decompose changes: verdict seeding + strip log dedup.
+"""Tests for IG-811 decompose changes: verdict seeding + strip log dedup.
 
 A retry attempt re-binds the decompose runtime with a fresh ``JevStepState``.
 Without a seed, the t=0 finish-vs-split classifier re-ran on an identical tool

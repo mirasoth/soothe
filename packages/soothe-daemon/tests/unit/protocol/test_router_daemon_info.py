@@ -1,4 +1,4 @@
-"""Tests for the `daemon_info` RPC handler (IG-DAEM-004)."""
+"""Tests for the `daemon_info` RPC handler (IG-807)."""
 
 from __future__ import annotations
 

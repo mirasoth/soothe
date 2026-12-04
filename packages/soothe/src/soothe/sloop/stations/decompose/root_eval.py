@@ -183,7 +183,7 @@ def _pce_audit_signals(goal: Any) -> list[Any]:
     """Unconsumed PCE signals that force a coverage Eval.
 
     A newer unconsumed ``goal_likely_complete`` at or above the audit bar
-    suppresses older ``stalled`` signals (IG-SLP-015): stalled is a silence
+    suppresses older ``stalled`` signals: stalled is a silence
     heuristic and the monitor's later verdict supersedes its earlier noise.
     Suppressed signals stay unconsumed so they remain envelope evidence.
     """
@@ -615,7 +615,7 @@ class RootEvalNode(LoopNode):
                             if not pending_signals:
                                 logger.info("[root_eval] eval skip predicate matched; finalize")
                                 return NodeResult(payload={"root_eval_route": "finalize"})
-                            # IG-SLP-015 soft gate: audit signals are evidence
+                            # IG-810 soft gate: audit signals are evidence
                             # for the decision model, not a hard trigger. The
                             # fail-safe inside decide_eval_required runs the
                             # Eval when the model is unavailable or says run.

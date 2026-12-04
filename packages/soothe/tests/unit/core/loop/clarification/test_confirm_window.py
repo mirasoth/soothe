@@ -1,4 +1,4 @@
-"""IG-SLP-017: the veritas confirm window across policy, middleware and detector."""
+"""IG-816: the veritas confirm window across policy, middleware and detector."""
 
 from __future__ import annotations
 

@@ -63,7 +63,7 @@ class ClarificationDetector:
             raw_kind = value.get("gate_deferred_kind")
             if isinstance(raw_kind, str) and raw_kind.strip():
                 metadata["gate_deferred_kind"] = raw_kind
-            # IG-SLP-017: a confident answer awaiting the human's confirmation
+            # IG-816: a confident answer awaiting the human's confirmation
             # rides on the interrupt; persist it on the request so it survives
             # the relay checkpoint into the resume turn.
             raw_proposal = value.get(METADATA_AUTO_ANSWER)
@@ -223,7 +223,7 @@ class ClarificationDetector:
             # above already carries the tool name and argument preview.
             "question": "Approve this action?",
             "header": title,
-            # IG-LOOP-018: shared decision vocabulary — every human-decision
+            # IG-797: shared decision vocabulary — every human-decision
             # surface renders the same options, "Approve & remember" included
             # when the action has a generalizable grant.
             "options": decision_options(name, args if isinstance(args, Mapping) else {}),

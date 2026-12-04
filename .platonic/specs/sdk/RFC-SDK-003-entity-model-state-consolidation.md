@@ -26,7 +26,7 @@ This RFC consolidates all entity models under ContextEngine, eliminates the `Loo
 
 1. **LoopState persists as execution-only container**: StrangeLoop still maintains `LoopState` (RFC-203) with wave metrics, iteration tracking, and plan history. These fields duplicate ContextEngine properties (`total_tokens_used`, `iteration`, `previous_plan`) and create two sources of truth.
 
-2. **Job abstraction uses intermediate Goal model**: RFC-DAEM-005 defines Job as "root Goal" but the legacy loop-rail engine still has a `Goal` model (`autopilot/models.py`, removed per IG-LOOP-013) that wraps GoalNode. The wrapper adds retry/backoff fields that RFC-LOOP-017 §17 already migrated to GoalNode.
+2. **Job abstraction uses intermediate Goal model**: RFC-DAEM-005 defines Job as "root Goal" but the legacy loop-rail engine still has a `Goal` model (`autopilot/models.py`, removed per IG-779) that wraps GoalNode. The wrapper adds retry/backoff fields that RFC-LOOP-017 §17 already migrated to GoalNode.
 
 3. **Ledger split between LedgerManager and loop_messages**: StrangeLoop writes to both `LoopState.loop_messages` (prompt pipeline) and `LedgerManager` (persistence). The dual-write is fragile and the adapter pattern (RFC-SDK-002 §9) adds complexity.
 
@@ -190,7 +190,7 @@ def goal_subtree(self, root_goal_id: str) -> dict[str, Any]:
     """
 ```
 
-**No Goal wrapper model**: The `Goal` class in `autopilot/models.py` (legacy path, removed per IG-LOOP-013) is deleted. All fields already migrated to GoalNode per RFC-LOOP-017 §17.
+**No Goal wrapper model**: The `Goal` class in `autopilot/models.py` (legacy path, removed per IG-779) is deleted. All fields already migrated to GoalNode per RFC-LOOP-017 §17.
 
 **Job-to-Worker mapping**: While a goal is active, `GoalNode.assigned_loop_id`
 points at its current assignment loop
@@ -311,7 +311,7 @@ class ExecutionCheckpoint(BaseModel):
 
 | Path | Reason |
 |------|--------|
-| `autopilot/models.py:Goal` (legacy, removed per IG-LOOP-013) | Fields migrated to GoalNode (RFC-LOOP-017 §17) |
+| `autopilot/models.py:Goal` (legacy, removed per IG-779) | Fields migrated to GoalNode (RFC-LOOP-017 §17) |
 | `loop/state/schemas.py:LoopState` | Replaced by ExecutionState facade |
 | `loop/state/adapters/*` | Adapter pattern eliminated (RFC-SDK-002 §9) |
 
@@ -329,7 +329,7 @@ class ExecutionCheckpoint(BaseModel):
 | `foundation/context/models.py:GoalNode` | Add `max_iterations` field (from LoopState) |
 | `foundation/sloop/orchestrator/state.py` | Replace LoopState → ExecutionState |
 | `foundation/sloop/orchestrator/strange_loop.py` | Remove loop_messages list, use LedgerManager |
-| `foundation/autopilot/monitor.py` (legacy path, removed per IG-LOOP-013) | Job operations → CE goal APIs |
+| `foundation/autopilot/monitor.py` (legacy path, removed per IG-779) | Job operations → CE goal APIs |
 
 ---
 
@@ -439,7 +439,7 @@ class ExecutionCheckpoint(BaseModel):
 **Scope**: Delete Goal wrapper, direct CE operations
 
 **Changes**:
-- Delete `autopilot/models.py:Goal` (legacy; already migrated fields, package removed per IG-LOOP-013)
+- Delete `autopilot/models.py:Goal` (legacy; already migrated fields, package removed per IG-779)
 - LoopRailService.submit_task → ce.create_goal()
 - IPC handlers → ce.get_goal(), ce.goal_subtree()
 - CLI/Desktop → ce.list_goals(parent_id=None)

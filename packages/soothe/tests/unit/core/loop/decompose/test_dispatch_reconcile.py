@@ -131,7 +131,7 @@ async def test_dispatch_grounds_root_with_approved_plan() -> None:
     assert "migrate auth" in full
     assert "decompose_task" in full
     assert ctx.loop_state.approved_plan_markdown is None
-    # IG-SLP-016: the path is retained after grounding so sub-step envelopes
+    # IG-811: the path is retained after grounding so sub-step envelopes
     # render a compact path-only APPROVED PLAN reference.
     assert ctx.loop_state.approved_plan_path == "/ws/.soothe/plans/demo.md"
 

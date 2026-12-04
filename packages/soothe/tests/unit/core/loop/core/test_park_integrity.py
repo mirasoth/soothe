@@ -1,4 +1,4 @@
-"""IG-LOOP-021 park-integrity regression tests.
+"""IG-812 park-integrity regression tests.
 
 Covers the bf99 incident chain: a goal parked for an unanswered clarification
 must not be completed (INV-1), an answered request must clear the sloop park

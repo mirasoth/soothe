@@ -4,7 +4,7 @@
 **Title**: Reasoning Quality & Progressive Actions
 **Status**: Archived
 **Archived Date**: 2026-10-21
-**Superseded By**: RFC-SLP-002 (decompose_task) and RFC-LOOP-021; LLMPlanner removed by IG-SLP-003
+**Superseded By**: RFC-SLP-002 (decompose_task) and RFC-LOOP-021; LLMPlanner removed by IG-753
 **Kind**: Feature Enhancement
 **Created**: 2026-04-09
 **Updated**: 2026-05-04 (archived 2026-10-21)

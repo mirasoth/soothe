@@ -21,7 +21,7 @@ from soothe.sloop.relay.outbox import (
 )
 
 # ---------------------------------------------------------------------------
-# tool_approval routing is hardcoded (IG-LOOP-015: force_manual_origins removed)
+# tool_approval routing is hardcoded (IG-784: force_manual_origins removed)
 # ---------------------------------------------------------------------------
 
 
@@ -39,7 +39,7 @@ from soothe.sloop.relay.outbox import (
         ("ok", "approve"),
         ("Allow", "approve"),
         ("proceed", "approve"),
-        # IG-LOOP-018: remember tokens map to the plain approve decision —
+        # IG-797: remember tokens map to the plain approve decision —
         # the grant generalization is minted by the executor.
         ("Approve & remember", "approve"),
         ("approve_remember", "approve"),
@@ -144,7 +144,7 @@ def test_build_clarification_resume_payload_tool_approval() -> None:
 
 
 def test_build_clarification_resume_payload_tool_approval_remember() -> None:
-    """IG-LOOP-018: a remember token decodes to the approve decision and
+    """IG-797: a remember token decodes to the approve decision and
     carries the `remember` audit marker (the HITL middleware reads `type`
     only — grant generalization happens executor-side)."""
     req = _bridge_request(ORIGIN_TOOL_APPROVAL)

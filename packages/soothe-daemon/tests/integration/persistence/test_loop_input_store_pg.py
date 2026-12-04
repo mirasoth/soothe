@@ -1,4 +1,4 @@
-"""Integration: PostgresLoopInputStore against a real PostgreSQL (IG-DAEM-004).
+"""Integration: PostgresLoopInputStore against a real PostgreSQL (IG-807).
 
 Runs only with `--run-integration` and a reachable PostgreSQL. The DSN comes
 from `SOOTHE_TEST_POSTGRES_BASE_DSN` (same convention as the shared

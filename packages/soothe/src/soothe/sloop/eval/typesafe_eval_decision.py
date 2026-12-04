@@ -87,7 +87,7 @@ async def decide_eval_coverage_typesafe(
             so it can make a fast categorical decision without an LLM round
             trip.
         pce_evidence: Unconsumed PCE monitor signal lines rendered as
-            untrusted evidence (IG-SLP-015); added to the classifier state
+            untrusted evidence; added to the classifier state
             as ``pce_signals``.
         soothe_config: `SootheConfig` providing the classifier provider and
             decision parameters (nano `classifier` block).

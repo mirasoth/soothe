@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 # matches resolve a decision — anything else, including empty answers, maps to
 # "reject" so a malformed or missing answer can never approve a gated tool
 # call. Content judgment must not be re-derived from prose via keyword search.
-# IG-LOOP-018: the token tables live in `approval_options` (shared module);
+# IG-797: the token tables live in `approval_options` (shared module);
 # remember tokens map to the plain "approve" HITL decision — the remember
 # generalization is a grant-mint concern of the executor, not the resume
 # payload.

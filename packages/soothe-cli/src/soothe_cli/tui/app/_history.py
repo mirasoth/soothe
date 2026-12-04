@@ -265,7 +265,7 @@ class _HistoryMixin:
                     with suppress(Exception):
                         await self._refresh_daemon_epoch()
                     with suppress(Exception):
-                        # IG-DAEM-004 follow-up: apply buffered frames missed
+                        # IG-807 follow-up: apply buffered frames missed
                         # while the connection was down (card-bearing only).
                         await self._replay_missed_stream_frames()
                     logger.info("Daemon session reconnected after background consumer disconnect")

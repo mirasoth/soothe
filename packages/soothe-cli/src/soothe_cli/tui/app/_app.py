@@ -331,7 +331,7 @@ class SootheApp(
         """Stable per-process daemon identity (`daemon_info.daemon_id`).
 
         Compared across (re)connections to detect a daemon restart
-        (IG-DAEM-004). None = unknown (never observed or RPC unavailable).
+        None = unknown (never observed or RPC unavailable).
         """
 
         self._processing_pending = False
@@ -524,7 +524,7 @@ class SootheApp(
         # default is False (hidden, Ctrl+t to open).
         plan_visible = getattr(self._daemon_config, "plan_panel_default_visible", False)
         with Container(id="bottom-app-container"):
-            # Approval dock (IG-CLNT-005) — inside the docked bottom container,
+            # Approval dock (IG-796) — inside the docked bottom container,
             # directly above the queued-goals bar. Hidden while empty; holds
             # pending clarification/approval cards head-first so they are
             # never flushed by transcript updates. Same non-stacking rationale

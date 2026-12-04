@@ -155,7 +155,7 @@ async def decide_eval_required(
 
     Args:
         pce_evidence: Unconsumed PCE monitor signal lines rendered as
-            untrusted evidence (IG-SLP-015). Passed to the typesafe
+            untrusted evidence. Passed to the typesafe
             classifier state and the LLM prompt; never a hard trigger.
     """
     complexity_value = (

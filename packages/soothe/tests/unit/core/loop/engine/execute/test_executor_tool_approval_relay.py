@@ -170,7 +170,7 @@ def test_detector_captures_tool_approval_interrupt() -> None:
     assert len(q["options"]) == 3
     labels = [opt["label"] for opt in q["options"]]
     assert "Approve" in labels
-    # IG-LOOP-018: path actions offer the remember variant (dir grant).
+    # IG-797: path actions offer the remember variant (dir grant).
     assert "Approve & remember" in labels
     assert "Reject" in labels
 

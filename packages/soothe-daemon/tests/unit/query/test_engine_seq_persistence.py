@@ -1,4 +1,4 @@
-"""Per-loop outbound event-seq persistence tests (IG-DAEM-004)."""
+"""Per-loop outbound event-seq persistence tests (IG-807)."""
 
 from __future__ import annotations
 
@@ -102,7 +102,7 @@ async def test_persist_task_completes_without_leaking(store: LoopInputStore) -> 
 
 @pytest.mark.asyncio
 async def test_broadcast_records_frame_into_stream_replay() -> None:
-    """IG-DAEM-004 follow-up: `_broadcast_loop_message` feeds the replay buffer."""
+    """IG-807 follow-up: `_broadcast_loop_message` feeds the replay buffer."""
     broadcasts: list[dict] = []
 
     async def _broadcast(frame: dict) -> None:

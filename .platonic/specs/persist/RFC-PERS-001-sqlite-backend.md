@@ -248,7 +248,7 @@ No automatic import.
 
 ## Implementation phases
 
-See [IG-647](../../../docs/archive/impl/IG-647-sqlite-store-runtime.md) for concrete module layout, types, phased rollout, and verify commands.
+See [IG-647](../../archive/impl/IG-647-sqlite-store-runtime.md) for concrete module layout, types, phased rollout, and verify commands.
 
 1. Paths + Runtime + Registry; migrate checkpoints; remove StrangeLoop private pools / per-manager SQLite flush
 2. `context` + `display`

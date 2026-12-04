@@ -365,11 +365,11 @@ LoopSessionStore {
 - [RFC-DAEM-005](./../daemon/RFC-DAEM-005-daemon-communication-protocol.md) - Daemon Communication Protocol (protocol-1)
 - [RFC-CLNT-008](./RFC-CLNT-008-unified-streaming-messaging.md) - Unified Daemon → Client Streaming Messaging
 - [RFC-SDK-001](../archive/RFC-SDK-001-sdk-module-structure-refactoring.md) - SDK Module Structure Refactoring
-- [IG-612](../../../docs/archive/impl/IG-612-python-client-layer0-extract.md) - Python client extract (reference)
-- [IG-617](../../../docs/archive/impl/IG-617-typescript-client-production-parity.md) - TypeScript production parity
-- [IG-619](../../../docs/archive/impl/IG-619-cross-client-api-parity.md) - Cross-client API parity (active)
-- [IG-527](../../../docs/archive/impl/IG-527-go-client-appkit.md) - Go Client Core Upgrade and Appkit (archived)
-- [IG-531](../../../docs/archive/impl/IG-531-typescript-client-appkit.md) - TypeScript Client Appkit (archived)
+- [IG-612](../../archive/impl/IG-612-python-client-layer0-extract.md) - Python client extract (reference)
+- [IG-617](../../archive/impl/IG-617-typescript-client-production-parity.md) - TypeScript production parity
+- [IG-619](../../archive/impl/IG-619-cross-client-api-parity.md) - Cross-client API parity (active)
+- [IG-527](../../archive/impl/IG-527-go-client-appkit.md) - Go Client Core Upgrade and Appkit (archived)
+- [IG-531](../../archive/impl/IG-531-typescript-client-appkit.md) - TypeScript Client Appkit (archived)
 
 ---
 

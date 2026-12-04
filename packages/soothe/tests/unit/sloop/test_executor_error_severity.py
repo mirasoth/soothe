@@ -1,4 +1,4 @@
-"""Executor error-severity classification for deterministic SDK crashes (IG-SLP-016).
+"""Executor error-severity classification for deterministic SDK crashes (IG-811).
 
 A ``TypeError`` anywhere in the exception chain is a Python-side crash inside
 the SDK stack (measured: openai ``_httpx2.normalize_httpx_timeout`` raising

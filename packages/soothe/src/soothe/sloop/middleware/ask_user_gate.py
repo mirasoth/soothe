@@ -5,13 +5,13 @@ is attached (or the step runs in bypass mode), answers confident questions
 with a synthetic `ToolMessage` (zero interrupts). With a human attached a
 confident answer is *proposed*: it rides on the ``gate_deferred`` interrupt
 as ``auto_answer`` so the station parks on the interactive relay and the
-human can confirm or override it (IG-SLP-017). Defer / failure outcomes are
+human can confirm or override it. Defer / failure outcomes are
 re-emitted as a ``gate_deferred`` interrupt too, so the station skips its
 own veritas call; without an attached human they hard-defer (goal parks in
 awaiting_clarification) unless the operator opted into
 `autopilot_retry_on_fail`.
 
-Channel closure invariants (IG-LOOP-018): every ask_user question ends in
+Channel closure invariants: every ask_user question ends in
 exactly one of — a veritas answer, a human answer, an explicit unanswered
 sentinel, or a park. Malformed ask_user args are stripped with an
 instructive error in ALL modes (their native interrupt is uncapturable
@@ -61,7 +61,7 @@ _LOOP_VIEW_KEY = "soothe_veritas_loop_view"
 _LOOP_ID_KEY = "soothe_loop_id"
 
 # Honest sentinels — they declare themselves NOT answers, so the agent never
-# mistakes them for one (IG-LOOP-018 closure invariant).
+# mistakes them for one (IG-797 closure invariant).
 _BYPASS_SENTINEL = (
     "(bypass mode: unanswered — no human surface is attached; "
     "decide autonomously or switch composer mode)"
@@ -100,7 +100,7 @@ class _GateOutcome:
         self.failed = failed
         self.inline_retry = inline_retry
         self.malformed = malformed
-        # IG-SLP-017: veritas answered confidently and a human is attached —
+        # IG-816: veritas answered confidently and a human is attached —
         # the answer rides on the deferred interrupt as a proposal instead of
         # being applied inline.
         self.needs_confirm = needs_confirm
@@ -441,7 +441,7 @@ class AskUserGateMiddleware(AgentMiddleware):
             else:
                 slice_ = flat[pos : pos + n]
                 # Missing slots render an explicit no-answer marker — never
-                # a fabricated duplicate of the last answer (IG-LOOP-018).
+                # a fabricated duplicate of the last answer (IG-797).
                 while len(slice_) < n:
                     slice_.append(_NO_ANSWER_SENTINEL)
             pos += n

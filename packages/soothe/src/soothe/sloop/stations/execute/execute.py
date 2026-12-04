@@ -622,7 +622,7 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
                     ans = answer_from_state(ans_state)
                     resume_answer_payload.update(build_clarification_resume_payload(req, ans))
                     origin_node = str(req_state.get("origin_node", ""))
-                    # IG-774 / IG-LOOP-018: record a human tool_approval
+                    # IG-774 / IG-797: record a human tool_approval
                     # approval so the agent's retry of the same action
                     # auto-approves instead of re-escalating. One record per
                     # (action_request, answer) pair — only tools whose own
@@ -1232,7 +1232,7 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
                 exc_info=True,
             )
 
-    # IG-LOOP-015: drain coverage-emitted user-decision gates (Eval steps that
+    # IG-784: drain coverage-emitted user-decision gates (Eval steps that
     # reported the goal blocked on a user decision via `coverage_verdict`).
     # Enqueue each as a ClarificationRequest into the relay so the captured-
     # clarification block below routes to `await_clarification`. No execution

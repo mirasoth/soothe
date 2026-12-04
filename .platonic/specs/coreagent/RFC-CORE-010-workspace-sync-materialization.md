@@ -226,13 +226,13 @@ soothe/workspace/
 ## References
 
 - Design draft: `.platonic/drafts/2026-09-01-workspace-sync-final-design.md` (v2.1, 53 sections)
-- Implementation guide: `.platonic/impl/../../impl/coreagent/IG-CORE-004-workspace-sync-implementation.md`
-- Remediation guide: `.platonic/impl/coreagent/IG-CORE-008-workspace-sync-review-remediation.md`
+- Implementation guide: `IG-771-workspace-sync-implementation.md`
+- Remediation guide: `IG-801-workspace-sync-review-remediation.md`
 - Protocol source: `packages/soothe-sdk/src/soothe_sdk/protocols/workspace_sync.py`
 
 ## Amendments (2026-11-26)
 
-Post-implementation review (IG-CORE-008) found the delivered code diverging from this RFC in ways the text itself had wrong or stale. The RFC now matches the remediated implementation:
+Post-implementation review (IG-801) found the delivered code diverging from this RFC in ways the text itself had wrong or stale. The RFC now matches the remediated implementation:
 
 1. **Flow 1** drops hardlink materialization (Core Invariant 1 wins; the "hardlink" wording contradicted both invariant 1 and architectural constraint 3) and states the sha-skip rule for unchanged content-tree files.
 2. **Flow 2** specifies the option-A staging semantics: `pending_upload` rows written before any remote call, tombstones in payloads, snapshot-ack dirty clearing, remote manifest as recovery authority, staged bytes cleared on upload.

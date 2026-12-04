@@ -1,4 +1,4 @@
-"""Unit tests for the shared tool-approval decision vocabulary (IG-LOOP-018)."""
+"""Unit tests for the shared tool-approval decision vocabulary (IG-797)."""
 
 from __future__ import annotations
 

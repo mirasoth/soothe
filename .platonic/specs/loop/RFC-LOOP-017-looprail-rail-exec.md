@@ -9,7 +9,7 @@
 **Authors**: Soothe Team
 **Depends on**: RFC-SDK-002, RFC-SDK-003, RFC-LOOP-025
 **Related**: RFC-LOOP-018, RFC-LOOP-023, RFC-LOOP-028, RFC-LOOP-029, RFC-DAEM-005
-**Supersedes**: RFC-204 (report-commit judgment §1.3 absorbed into §4), RFC-222 (`LoopRailService` runtime defined here), RFC-228 (`job_*` commands live under RFC-DAEM-005), RFC-229 (§18 external submit path), RFC-230 (§4 + §8), RFC-625 (§17 CE `GoalNode.report` commit). All six archived 2026-10-07; see [IG-LOOP-013](../../impl/loop/IG-LOOP-013-rfc-autopilot-cleansing-and-mode-alignment.md) for the cleansing rationale and migration mapping.
+**Supersedes**: RFC-204 (report-commit judgment §1.3 absorbed into §4), RFC-222 (`LoopRailService` runtime defined here), RFC-228 (`job_*` commands live under RFC-DAEM-005), RFC-229 (§18 external submit path), RFC-230 (§4 + §8), RFC-625 (§17 CE `GoalNode.report` commit). All six archived 2026-10-07; see [IG-779](../../impl/IG-779-rfc-autopilot-cleansing-and-mode-alignment.md) for the cleansing rationale and migration mapping.
 **Amended by**: RFC-LOOP-018 (§9 — flat wire / nesting reject + optional slice `depends_on`); IG-728 implements §10 LLM auto-pick
 
 ## Abstract
@@ -38,7 +38,7 @@ execution boundary** in CE.
 > uses `LoopRailService` throughout and absorbs the still-normative
 > report-commit judgment (RFC-204 §1.3) and CE `GoalNode.report` commit
 > (RFC-625) into §4 and §17 so it is self-contained. See
-> [IG-LOOP-013](../../impl/loop/IG-LOOP-013-rfc-autopilot-cleansing-and-mode-alignment.md) for
+> [IG-779](../../impl/IG-779-rfc-autopilot-cleansing-and-mode-alignment.md) for
 > the full migration mapping.
 
 ## 1. Problem
@@ -625,7 +625,7 @@ When step 2 runs:
 
 Auto-pick MUST NOT choose next flow verbs. It only sets root `rail_id` once.
 
-Implementation: [IG-728](../impl/IG-728-llm-rail-auto-pick.md). Design detail:
+Implementation: [IG-728](../../archive/impl/IG-728-llm-rail-auto-pick.md). Design detail:
 [2026-08-08-llm-rail-auto-pick-design.md](../../drafts/2026-08-08-llm-rail-auto-pick-design.md).
 
 ### 10.3 Validity
@@ -649,9 +649,9 @@ Until M1 lands, the **normative user-facing contract** of this RFC (flow,
 events, catalog verbs, fanout, rail exclusivity, maturity hooks) already
 matches shipped code; M2–M4 are the Exec optimization.
 
-**Progress:** [IG-716](../impl/IG-716-rail-exec-verb-briefs.md) landed M2 brief/
+**Progress:** [IG-716](../../archive/impl/IG-716-rail-exec-verb-briefs.md) landed M2 brief/
 tags/role overrides + host default briefs (M1 skeleton).
-[IG-717](../impl/IG-717-rail-exec-do-recipes.md) landed M3 `do:` L0 recipes
+[IG-717](../../archive/impl/IG-717-rail-exec-do-recipes.md) landed M3 `do:` L0 recipes
 (subset: spawn_goal / wire_deps / gate / bump / pause_job / complete_job);
 `plan_milestones` on greenfield/migration uses `do:`. Remaining: foreach /
 worktree / feedback macro extract; **M4** intent expand.
@@ -838,7 +838,7 @@ unified daemon protocol. The `autopilot_*` IPC prefix is retired.
    refresh / land; greenfield + migration YAML rewrite; per-maker review/QA;
    tests from §13. Design draft:
    `.platonic/drafts/2026-08-08-streaming-slice-dag-worktree-lifecycle-design.md`.
-10. **IG-LOOP-013** (this RFC's cleansing): archive RFC-204/222/228/229/230/625;
+10. **IG-779** (this RFC's cleansing): archive RFC-204/222/228/229/230/625;
     rewrite RFC-LOOP-017 to absorb normative content; align RFC-LOOP-028/635 with
     bypass-mode design; cleanse "autopilot" terminology from RFC-LOOP-023/623.
 
@@ -859,4 +859,4 @@ unified daemon protocol. The `autopilot_*` IPC prefix is retired.
 | IG-720 | Historical findings-only file ban; amended by IG-722 (SoT still rail_state) |
 | IG-722 | Multi-form WavePlan transfer; recommended dumps + structured wave_plan_path |
 | IG-728 | LLM rail auto-pick on submit when `rail_id` omitted |
-| IG-LOOP-013 | RFC autopilot cleansing + agent-mode alignment (this RFC's rewrite) |
+| IG-779 | RFC autopilot cleansing + agent-mode alignment (this RFC's rewrite) |

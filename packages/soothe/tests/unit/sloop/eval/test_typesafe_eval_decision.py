@@ -109,7 +109,7 @@ class TestTrusted:
 
     @pytest.mark.asyncio
     async def test_pce_evidence_lands_in_classifier_state(self, monkeypatch) -> None:
-        """IG-SLP-015: PCE signal lines reach the classifier as pce_signals."""
+        """IG-810: PCE signal lines reach the classifier as pce_signals."""
         fake = _FakeClassifier(_response("no_eval", 0.97))
         _patch(monkeypatch, fake)
         result = await decide_eval_coverage_typesafe(

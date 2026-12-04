@@ -1,4 +1,4 @@
-"""Durable loop-input queue and daemon runtime metadata store (IG-DAEM-004).
+"""Durable loop-input queue and daemon runtime metadata store.
 
 Persists queued `loop_input` payloads before they enter the in-memory
 `LoopInputDispatcher` queues so queued-but-unstarted user turns survive a

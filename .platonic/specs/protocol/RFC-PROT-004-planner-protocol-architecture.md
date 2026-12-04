@@ -10,13 +10,13 @@
 **Depends on**: RFC-000, RFC-PROT-002
 **Related**: RFC-LOOP-001, RFC-LOOP-005
 **Note**: Reclassified from 4xx to 3xx segment (protocol specs consolidation).
-**Implementation**: The host `LLMPlanner` implementation was removed by IG-SLP-002 / IG-SLP-003; this RFC is now interface-only. The `PlannerProtocol` interface survives in `soothe_sdk.protocols.planner` and remains the SDK contract for plan creation/revision.
+**Implementation**: The host `LLMPlanner` implementation was removed by IG-752 / IG-753; this RFC is now interface-only. The `PlannerProtocol` interface survives in `soothe_sdk.protocols.planner` and remains the SDK contract for plan creation/revision.
 
 ---
 
 ## Abstract
 
-Defines PlannerProtocol, Soothe's plan creation and revision interface for complex goal decomposition. Provides plan creation, revision, and reflection methods. The host `LLMPlanner` default implementation was removed by IG-SLP-002 / IG-SLP-003; the protocol interface survives in `soothe_sdk.protocols.planner` as the live SDK contract.
+Defines PlannerProtocol, Soothe's plan creation and revision interface for complex goal decomposition. Provides plan creation, revision, and reflection methods. The host `LLMPlanner` default implementation was removed by IG-752 / IG-753; the protocol interface survives in `soothe_sdk.protocols.planner` as the live SDK contract.
 
 ---
 

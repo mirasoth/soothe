@@ -157,7 +157,7 @@ async def peek_strange_loop_checkpoint(daemon: Any, loop_id: str) -> Any | None:
         sm = StrangeLoopStateManager(loop_id, config=daemon._config, shared_pool=shared_pool)
         return await sm.load()
     except Exception:
-        # IG-DAEM-004: fail loud — a broken persistence layer must not silently
+        # IG-807: fail loud — a broken persistence layer must not silently
         # degrade recovery to "not resumable".
         logger.warning("auto_resume checkpoint peek failed loop=%s", loop_id, exc_info=True)
         return None
@@ -201,7 +201,7 @@ async def peek_clarification_pending(daemon: Any, loop_id: str) -> bool | None:
         else:
             tup = await get_tuple(config)
     except Exception:
-        # IG-DAEM-004: fail loud — see peek_strange_loop_checkpoint.
+        # IG-807: fail loud — see peek_strange_loop_checkpoint.
         logger.warning(
             "peek_clarification_pending: checkpoint load failed loop=%s",
             loop_id,

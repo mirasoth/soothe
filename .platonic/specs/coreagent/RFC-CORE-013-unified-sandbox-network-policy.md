@@ -11,7 +11,7 @@
 **Supersedes**: RFC-CORE-012
 **Input**: design draft of 2026-12-02 (unified sandbox network policy: three review rounds — enforced-column vocabulary, feasibility-before-ranking negotiation, hard cut without compatibility window, `lan` class rename)
 **Related**: [RFC-CORE-011](RFC-CORE-011-os-local-sandbox-backend.md) (§5.5 egress seam, §8 open questions), [RFC-CORE-008](RFC-CORE-008-operation-security-protocol.md), [RFC-CORE-012 (archived)](../../archive/specs/RFC-CORE-012-os-sandbox-network-tiers.md) (superseded; its probed Seatbelt grammar facts and jurisdiction statement are carried into this RFC)
-**Implementation feedback (2026-12-02, IG-CORE-015)**: ranking is gap count → mechanism preference → verification (§5.6), so a healthy relay does not displace the structural netns tier for a loopback-only policy; the cross-platform intent includes `metadata: deny`; the hypervisor reports all classes as `uncontrolled`, its guest-local loopback being inert (`loopback_reach: guest_only`).
+**Implementation feedback (2026-12-02, IG-815)**: ranking is gap count → mechanism preference → verification (§5.6), so a healthy relay does not displace the structural netns tier for a loopback-only policy; the cross-platform intent includes `metadata: deny`; the hypervisor reports all classes as `uncontrolled`, its guest-local loopback being inert (`loopback_reach: guest_only`).
 
 ---
 

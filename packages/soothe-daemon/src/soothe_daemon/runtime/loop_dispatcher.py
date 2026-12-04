@@ -92,7 +92,7 @@ class LoopInputDispatcher:
     """Isolated input/command processing: one queue and worker task per `loop_id`.
 
     Queued payloads are written to the durable loop-input store before they
-    enter the in-memory queue (IG-DAEM-004): a worker deletes the durable row
+    enter the in-memory queue: a worker deletes the durable row
     when it picks a message up (complete-before-process), so pending rows
     survive both graceful restarts and crashes and are re-enqueued on startup
     by :meth:`recover_pending_inputs`.
@@ -105,7 +105,7 @@ class LoopInputDispatcher:
         self._workers: dict[str, asyncio.Task[None]] = {}
         self._lock = asyncio.Lock()
         self._shutting_down: bool = False
-        # Durable write-ahead store (IG-DAEM-004). None → memory-only fallback.
+        # Durable write-ahead store (IG-807). None → memory-only fallback.
         self._store: Any | None = None
         # Approximate count of durable rows not yet picked up by a worker
         # (visible to queue monitoring via `total_queued`).
@@ -131,7 +131,7 @@ class LoopInputDispatcher:
     def total_queued(self) -> int:
         """Approximate sum of pending items across loop queues (for metrics).
 
-        Includes durable rows not yet picked up by a worker (IG-DAEM-004), so
+        Includes durable rows not yet picked up by a worker, so
         queue monitoring also sees restart-survivable backlog.
         """
         return sum(q.qsize() for q in self._queues.values()) + self._durable_pending
@@ -139,7 +139,7 @@ class LoopInputDispatcher:
     async def enqueue(self, loop_id: str, message: dict[str, Any]) -> None:
         """Enqueue a message for the given loop; starts a worker on first use.
 
-        The payload is persisted to the durable store first (IG-DAEM-004) so a
+        The payload is persisted to the durable store first so a
         restart re-enqueues the original payload. Silently drops the message if
         shutdown has already been initiated so that concurrent callers cannot
         create new orphan workers after the snapshot in `shutdown()` has been
@@ -157,7 +157,7 @@ class LoopInputDispatcher:
                 )
                 return
 
-        # IG-DAEM-004: persist before the memory queue so a restart (graceful
+        # IG-807: persist before the memory queue so a restart (graceful
         # or crash) can re-enqueue the original payload. Failures degrade to
         # memory-only — the enqueue path must never break.
         durable_id: str | None = None
@@ -328,7 +328,7 @@ class LoopInputDispatcher:
                 msg = await queue.get()
             except asyncio.CancelledError:
                 break
-            # IG-DAEM-004: the durable row is deleted once a worker owns the
+            # IG-807: the durable row is deleted once a worker owns the
             # message (complete-before-process). A crash after this point
             # loses that single in-flight message; the loop itself is resumed
             # by auto-resume. Re-processing a half-ingested turn would risk a

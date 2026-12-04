@@ -70,7 +70,7 @@ class TuiDaemonSession(DaemonSession):
             return await self._rpc_client.request("loop_list", params, timeout=15.0)
 
     async def fetch_daemon_info(self) -> dict[str, Any] | None:
-        """Fetch daemon identity for restart detection (IG-DAEM-004).
+        """Fetch daemon identity for restart detection.
 
         Returns None when the RPC fails (older daemon without the method,
         transport issues) so callers treat the epoch as unknown rather than as

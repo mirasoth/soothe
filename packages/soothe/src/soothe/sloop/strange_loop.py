@@ -115,7 +115,7 @@ def _reconcile_goal_index_from_ce(
 async def _latest_prior_goal_description(ce_instance: Any, *, loop_id: str) -> str:
     """Seed text for a fallback CE goal creation: the loop's prior goal text.
 
-    IG-LOOP-021: used only when the planning/execution goal is empty and no
+    Used only when the planning/execution goal is empty and no
     CE goal is resumable (orphaned clarification answer). Picks the most
     recently updated goal assigned to this loop with a non-empty description.
     Best-effort: any failure returns "".
@@ -913,7 +913,7 @@ class StrangeLoop:
                         )
 
             if ce_goal is None:
-                # IG-LOOP-021 seed invariant: never create a CE goal with an
+                # IG-812 seed invariant: never create a CE goal with an
                 # empty description. A clarification-answer turn deliberately
                 # carries no goal text (`execution_goal = ""` above) and the
                 # CE restore may find no resumable goal (bf99: the origin

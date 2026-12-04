@@ -299,7 +299,7 @@ GoalStatus = Enum(
 3. **Veritas never asks back.** Its system prompt forbids emitting clarifications; any clarification-shaped output is coerced to `defer=True`. No recursive clarification.
 4. **Confidence floor is a safety net.** Even if veritas omits `defer`, `AutoClarificationPolicy` enforces `auto_min_confidence` and defers on low-confidence answers.
 5. **Auto-approve preserved.** Action-approval interrupts (`type=="review"`) keep their current auto-approve path; this RFC does not touch them.
-6. **Reentrant state (IG-LOOP-003).** The `pending_clarification` channel is the re-entry contract: everything needed to resume (plan draft, path, refinement comments, origin) MUST be serialized into this graph channel before parking, so a fresh worker can reconstruct context via `aget_state`. The CE goal status `awaiting_clarification` is the source of truth for parking — `resolve_clarification_resume_ce_goal` matches both `"active"` and `"awaiting_clarification"` goals so a worker crash during plan-mode review doesn't lose the parked state. Cancel ≠ terminal: a cancel during a long-running operation (synthesis, refinement) cancels the in-flight LLM call, not the goal's clarification status. See IG-LOOP-003 for the full design.
+6. **Reentrant state (IG-760).** The `pending_clarification` channel is the re-entry contract: everything needed to resume (plan draft, path, refinement comments, origin) MUST be serialized into this graph channel before parking, so a fresh worker can reconstruct context via `aget_state`. The CE goal status `awaiting_clarification` is the source of truth for parking — `resolve_clarification_resume_ce_goal` matches both `"active"` and `"awaiting_clarification"` goals so a worker crash during plan-mode review doesn't lose the parked state. Cancel ≠ terminal: a cancel during a long-running operation (synthesis, refinement) cancels the in-flight LLM call, not the goal's clarification status. See IG-760 for the full design.
 6. **Detection is structured-only.** Only `ask_user` LangGraph interrupts are detected. Plain-text questions in assistant messages are not treated as clarifications, eliminating heuristic false positives.
 7. **Mode toggle is hot-swappable.** Changing Manual ↔ Auto in the TUI replaces the policy for *future* requests; in-flight requests complete under the previous policy.
 8. **Park integrity (§13a).** A human-deferred clarification is a hard park: goal completion and boundary commit are gated while it is unanswered, and an answer for an already-terminal goal continues via a seeded follow-on goal — never an empty-context fallback. The sloop goal record and relay inbox head (not the graph snapshot's pending flag) are the durable source of truth for the park.
@@ -897,7 +897,7 @@ Per project rule, `config/templates/soothe.yml` (symlink to the packaged
 ## 13a. Park Integrity and Orphaned-Answer Continuation
 
 **Status**: Implemented — see
-[IG-LOOP-021](../../impl/loop/IG-LOOP-021-clarification-park-integrity.md)
+[IG-812](../../impl/IG-812-clarification-park-integrity.md)
 (landed 2026-11-30).
 
 Incident class (loop bf99, 2026-11-30): a human-deferred clarification parked
@@ -1030,7 +1030,7 @@ Integration:
 - 2026-11-30: §13a Park integrity and orphaned-answer continuation —
   invariants INV-1/INV-2/INV-3, `awaiting_clarification` boundary status,
   daemon-side orphaned-answer → follow-on continuation, CE goal creation
-  fallback must seed a non-empty description. Implemented (IG-LOOP-021):
+  fallback must seed a non-empty description. Implemented (IG-812):
   goal-finalize/CE-completion/boundary gates hold while parked; an answered
   request clears the sloop park; the daemon converts orphaned answers to
   seeded continuation goals (`fol_clar_*`, duplicate-dropped).

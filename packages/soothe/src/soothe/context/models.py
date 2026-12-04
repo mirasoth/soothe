@@ -116,7 +116,7 @@ class StepCloseReport(BaseModel):
 AUDIT_REQUIRING_SIGNAL_KINDS = frozenset({"coverage_gap", "runaway_step", "scope_drift"})
 # Confidence floor below which goal_likely_complete also forces an audit.
 GOAL_LIKELY_COMPLETE_AUDIT_BAR = 0.8
-# `stalled` forces an audit only at or above this confidence (IG-SLP-015).
+# `stalled` forces an audit only at or above this confidence (IG-810).
 STALLED_AUDIT_MIN_CONF = 0.75
 
 

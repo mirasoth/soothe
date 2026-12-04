@@ -165,7 +165,7 @@ New configuration keys are introduced for evidence caps, allowlists, repair boun
 
 ## Implementation
 
-Follows [IG-394](../../../docs/archive/impl/IG-394-langgraph-agent-loop-orchestrator.md) and [IG-396](../../../docs/archive/impl/IG-396-rfc-220-loop-graph-topology-langfuse.md): implement Loop Graph + delete imperative loop, reconcile dependent RFCs and docs in the same merge series, run `./scripts/verify_finally.sh`, and update RFC status to **Implemented**.
+Follows [IG-394](../../archive/impl/IG-394-langgraph-agent-loop-orchestrator.md) and [IG-396](../../archive/impl/IG-396-rfc-220-loop-graph-topology-langfuse.md): implement Loop Graph + delete imperative loop, reconcile dependent RFCs and docs in the same merge series, run `./scripts/verify_finally.sh`, and update RFC status to **Implemented**.
 
 ---
 

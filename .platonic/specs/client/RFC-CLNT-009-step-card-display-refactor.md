@@ -449,7 +449,7 @@ Run `./scripts/verify_finally.sh` before merge.
 
 Covers SubAgent cards mounted for **intake-only** StrangeLoop wired invoke (RFC-LOOP-025 §6.3.3). These specialists never emit a main-graph `task` tool and have **no parent Cognition step card**.
 
-**Status of this part**: Implemented by [IG-602](../../../docs/archive/impl/IG-602-orphan-wired-subagent-card.md).
+**Status of this part**: Implemented by [IG-602](../../archive/impl/IG-602-orphan-wired-subagent-card.md).
 
 ---
 

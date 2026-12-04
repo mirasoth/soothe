@@ -47,7 +47,7 @@ async def test_simple_with_no_fast_model_fails_safe() -> None:
 
 @pytest.mark.asyncio
 async def test_pce_evidence_reaches_llm_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
-    """IG-SLP-015: PCE signal lines are appended to the LLM human message."""
+    """IG-810: PCE signal lines are appended to the LLM human message."""
     captured: dict[str, object] = {}
 
     async def fake_structured(_model: object, messages: list, **_kwargs: object) -> dict:

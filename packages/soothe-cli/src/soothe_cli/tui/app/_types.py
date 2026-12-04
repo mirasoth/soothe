@@ -56,7 +56,7 @@ class _LoopHistoryPayload:
     """Persisted accumulated loop token usage from checkpoint (0 if absent)."""
 
     goals: tuple[dict[str, Any], ...] = ()
-    """Goal display snapshots from ``loop_history_fetch`` (RFC-631)."""
+    """Goal display snapshots from ``loop_history_fetch``."""
 
     pending_follow_on: dict[str, Any] | None = None
     """Parked user-confirmed goal handoff surfaced by the daemon (unified

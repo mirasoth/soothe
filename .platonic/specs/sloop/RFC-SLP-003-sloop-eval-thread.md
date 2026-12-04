@@ -38,7 +38,7 @@ RFC-SLP-002 replaced per-iteration assess/generate with do-or-decompose.
 `ROOT_EVAL` was specified as **assess-only** at **tree-green**, and
 **MUST NOT** call `decompose_task`. The landed station
 (`RootEvalNode`) is a **structural stub**: `tree_green()` → FINALIZE.
-IG-SLP-001 P4 GapResult re-dispatch is unimplemented.
+IG-751 P4 GapResult re-dispatch is unimplemented.
 
 That model fails a common long-horizon pattern: a worker LLM
 **early-terminates** — it writes a report plus “next steps”,

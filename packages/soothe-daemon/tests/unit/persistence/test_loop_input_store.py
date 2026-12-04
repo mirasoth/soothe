@@ -1,4 +1,4 @@
-"""Unit tests for the durable loop-input store (IG-DAEM-004)."""
+"""Unit tests for the durable loop-input store (IG-807)."""
 
 from __future__ import annotations
 

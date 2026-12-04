@@ -1,4 +1,4 @@
-"""Tests for the per-loop stream replay buffer (IG-DAEM-004 follow-up)."""
+"""Tests for the per-loop stream replay buffer (IG-807 follow-up)."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Daemon restart detection helpers (IG-DAEM-004).
+"""Daemon restart detection helpers.
 
 Pure functions for comparing daemon identities across (re)connections. The
 daemon's `daemon_info` RPC returns a `daemon_id` that is stable for one daemon

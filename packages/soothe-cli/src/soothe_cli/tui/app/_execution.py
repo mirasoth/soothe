@@ -293,7 +293,7 @@ class _ExecutionMixin:
             submitted_widget._submitted = True  # noqa: SLF001
             submitted_widget.add_class("is-submitted")
 
-        # IG-CLNT-005: relocate the decided card from the approval dock into
+        # IG-796: relocate the decided card from the approval dock into
         # the transcript — the answered card becomes the permanent record
         # (per-tool decision rows, identical to reconnect hydration). The
         # dock itself is transient and never flushed by messages. This runs
@@ -1087,7 +1087,7 @@ class _ExecutionMixin:
         """Re-read the daemon identity; mount a banner on restart detection.
 
         Returns True when a daemon restart was detected. Unknown epochs (RPC
-        failure, older daemon) never count as a restart (IG-DAEM-004).
+        failure, older daemon) never count as a restart.
         """
         from soothe_cli.runtime.state.daemon_restart import daemon_epoch, restart_detected
 
@@ -1136,7 +1136,7 @@ class _ExecutionMixin:
     async def _replay_missed_stream_frames(self) -> int:
         """Replay daemon-buffered stream frames missed while disconnected.
 
-        Uses the `stream_resume` RPC (IG-DAEM-004 follow-up): the daemon keeps
+        Uses the `stream_resume` RPC: the daemon keeps
         a bounded per-loop ring of recent seq-stamped frames; we apply the
         card-bearing ones through the same wire pipeline as live frames. When
         the daemon reports a gap (older frames evicted) we only log — the
@@ -1367,7 +1367,7 @@ class _ExecutionMixin:
                     await self._mount_message(ErrorMessage(f"{error_title}. {display_err}"))
                 except Exception:
                     logger.debug("Could not mount error message (app closing?)", exc_info=True)
-                # IG-DAEM-004: keep a real user turn that died with the daemon
+                # IG-807: keep a real user turn that died with the daemon
                 # connection parked in the local queue instead of dropping it.
                 # Attach-only turns are skipped — their prompt is already
                 # queued server-side and re-sending would duplicate it.
@@ -1488,7 +1488,7 @@ class _ExecutionMixin:
         self._agent_running = False
         self._agent_worker = None
 
-        # IG-CLNT-005: the resume turn for a queued answer has completed —
+        # IG-796: the resume turn for a queued answer has completed —
         # promote the next waiting approval card to interactive head. This
         # keeps at most one answer in flight (matching the relay inbox's
         # FIFO answer pairing). No-op when the dock has no waiting cards.

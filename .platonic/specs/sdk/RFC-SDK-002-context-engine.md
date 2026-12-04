@@ -31,7 +31,7 @@ Phase 1 delivers ContextEngine as a standalone module in `soothe.context` with n
 
 Soothe's context handling is scattered across multiple modules with overlapping responsibilities:
 
-1. **GoalEngine** (legacy `autopilot/engine.py`, removed per IG-LOOP-013) owned a flat `dict[str, Goal]` for goal DAG management — scheduling, status transitions, dependencies. Goals carry no lineage and no execution records.
+1. **GoalEngine** (legacy `autopilot/engine.py`, removed per IG-779) owned a flat `dict[str, Goal]` for goal DAG management — scheduling, status transitions, dependencies. Goals carry no lineage and no execution records.
 
 2. **StrangeLoop** maintains `PlanDAG` (step-level DAG), `LoopWorkingMemory` (step outcome summaries), and `loop_messages` (full message ledger). These are separate data structures with no unified model.
 
@@ -259,7 +259,7 @@ clarification-resume path (`resolve_clarification_resume_ce_goal`) matches
 both `"active"` and `"awaiting_clarification"` so a worker crash during a
 parked state doesn't lose the goal. When resuming an
 `awaiting_clarification` goal, `answer_clarification()` transitions it to
-`pending` before `activate_goal()` re-activates it. See IG-LOOP-003.
+`pending` before `activate_goal()` re-activates it. See IG-760.
 
 ### §8 Module Structure
 
@@ -674,7 +674,7 @@ children via `create_subgoals` / `apply_llm_subgoals`, each child `GoalNode`
 MUST inherit `parent.workspace` unless the decomposition payload explicitly
 sets another workspace. Without this, loop-rail dispatch falls back to
 per-loop anonymous workspaces and consensus cannot ground on the job path.
-Tracked in [IG-680](../../../docs/archive/impl/IG-680-autopilot-dag-health-evidence-deps.md) AH-2 /
+Tracked in [IG-680](../../archive/impl/IG-680-autopilot-dag-health-evidence-deps.md) AH-2 /
 RFC-LOOP-017 §17 errata.
 
 **GoalScheduler**: Extracts scheduling logic from `GoalEngine._filter_ready_candidates` — `ready_goals()`, `claim_goal()`, `is_complete()`.

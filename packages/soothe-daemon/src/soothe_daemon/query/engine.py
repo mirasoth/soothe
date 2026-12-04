@@ -315,11 +315,11 @@ class QueryEngine:
         self._loop_turn_generation: dict[str, int] = {}
         # monotonic outbound seq per loop for client stale-drop.
         self._loop_event_seq: dict[str, int] = {}
-        # IG-DAEM-004: loops whose seq counter has been hydrated from the
+        # IG-807: loops whose seq counter has been hydrated from the
         # durable runtime store (one-shot per process) + in-flight persist tasks.
         self._loop_seq_hydrated: set[str] = set()
         self._seq_persist_tasks: set[asyncio.Task[None]] = set()
-        # IG-DAEM-004 follow-up: bounded per-loop replay of recent client
+        # IG-807 follow-up: bounded per-loop replay of recent client
         # frames for the `stream_resume` reconnect path.
         from soothe_daemon.query.stream_replay import StreamReplayBuffer
 
@@ -500,7 +500,7 @@ class QueryEngine:
         """Restore the persisted outbound seq for `loop_id` (one-shot per process).
 
         Called from the loop-input worker path before the turn's first frame so
-        the seq namespace does not rewind after a daemon restart (IG-DAEM-004).
+        the seq namespace does not rewind after a daemon restart.
         """
         lid = str(loop_id or "").strip()
         if not lid or lid in self._loop_seq_hydrated:
@@ -562,7 +562,7 @@ class QueryEngine:
                 logger.debug("loop seq flush failed loop=%s", lid[:16], exc_info=True)
 
     def stream_resume(self, loop_id: str, last_seq: int) -> dict[str, Any]:
-        """Replay buffered stream frames after `last_seq` (IG-DAEM-004 follow-up).
+        """Replay buffered stream frames after `last_seq`.
 
         Frames come from the process-local `StreamReplayBuffer`; `gap=True`
         means older frames were evicted and the consumer must fall back to the
@@ -678,7 +678,7 @@ class QueryEngine:
             },
             turn_generation=turn_generation,
         )
-        # IG-DAEM-004: persist the outbound seq at every turn terminal so it
+        # IG-807: persist the outbound seq at every turn terminal so it
         # does not rewind across daemon restarts.
         self._schedule_seq_persist(loop_id)
 
@@ -1288,7 +1288,7 @@ class QueryEngine:
         # enqueued automatically — the operator confirms via the client
         # follow-up bar. Read by the boundary commit below.
         follow_on_park: dict[str, Any] | None = None
-        # IG-LOOP-021 park flags (read by the boundary commit): a
+        # IG-812 park flags (read by the boundary commit): a
         # clarification requested but never answered within the turn, or a
         # hard defer to the human, means the turn ended parked — the goal
         # boundary must say ``awaiting_clarification`` instead of
@@ -1580,7 +1580,7 @@ class QueryEngine:
                                 extracted = _extract_follow_on(data)
                                 if extracted:
                                     follow_on = extracted
-                            # IG-LOOP-021: track the clarification park state
+                            # IG-812: track the clarification park state
                             # for the boundary commit. `clarification_deferred`
                             # is sticky (a hard defer ends the turn); an
                             # in-flight request counts only when it was never
@@ -1873,7 +1873,7 @@ class QueryEngine:
                                 # Parked user-confirmed handoff: cancelled turns
                                 # drop the park (no completion was produced).
                                 parked_handoff = None if turn_cancelled else follow_on_park
-                                # IG-LOOP-021: a turn that ended with an
+                                # IG-812: a turn that ended with an
                                 # unanswered clarification parks the goal —
                                 # the boundary says so instead of "completed"
                                 # so the pending ask stays durable (segment

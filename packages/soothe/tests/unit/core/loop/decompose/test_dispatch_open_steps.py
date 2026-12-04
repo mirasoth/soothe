@@ -1,4 +1,4 @@
-"""Tests for `plan_decision.total_steps` DAG accounting (IG-SLP-016).
+"""Tests for `plan_decision.total_steps` DAG accounting (IG-811).
 
 `total_steps` must count every actionable node (pending / active / failed) so
 dependency-blocked steps are visible in the reported plan size instead of

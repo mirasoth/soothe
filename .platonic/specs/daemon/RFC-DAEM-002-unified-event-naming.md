@@ -360,9 +360,9 @@ The following table recorded an abandoned rename toward `soothe.capability.*`. *
 
 | Old Type | New Type | Notes |
 |----------|----------|-------|
-| legacy `autopilot.*` events | `soothe.system.loop_rail.*` | Domain migration + legacy naming retired (IG-LOOP-013) |
+| legacy `autopilot.*` events | `soothe.system.loop_rail.*` | Domain migration + legacy naming retired (IG-779) |
 | legacy `autopilot.goal_created` | `soothe.system.loop_rail.goal.creating` | Domain + hierarchical + present progressive |
-| legacy `autopilot.dreaming_entered` | *(retired — dreaming was removed, IG-LOOP-013)* | Dreaming subsystem retired |
+| legacy `autopilot.dreaming_entered` | *(retired — dreaming was removed, IG-779)* | Dreaming subsystem retired |
 | legacy `autopilot.relationship_detected` | `soothe.system.loop_rail.relationship.detecting` | Domain + present progressive |
 
 ### 8.6 Output domain (ancillary naming only)

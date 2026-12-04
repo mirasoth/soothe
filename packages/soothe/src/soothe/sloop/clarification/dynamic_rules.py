@@ -9,7 +9,7 @@ One record vocabulary covers every approval provenance in the loop:
   with zero model calls.
 - `{"tool", "dir"}` — parent-directory grant (path tools only): an
   "Approve & remember" of `write_file /src/a.py` clears every subsequent
-  write under `/src` in this loop (IG-LOOP-018).
+  write under `/src` in this loop.
 - `{"rule", ...}` — rule-family override (nano `rule_family()`), honored by
   the safety stage exactly as before.
 

@@ -837,8 +837,8 @@ agent:
 
 ### Related implementation guides
 
-- [IG-550](../../../docs/archive/impl/IG-550-high-performance-persistence.md) — writer introduction, coalescing, goal-boundary transaction
-- [IG-571](../../../docs/archive/impl/IG-571-main-loop-persistence-writer-bridge.md) — main-loop submit bridge (thread_pool fix)
+- [IG-550](../../archive/impl/IG-550-high-performance-persistence.md) — writer introduction, coalescing, goal-boundary transaction
+- [IG-571](../../archive/impl/IG-571-main-loop-persistence-writer-bridge.md) — main-loop submit bridge (thread_pool fix)
 - [RFC-PERS-001](./RFC-PERS-001-sqlite-backend.md) — `SqliteStoreRuntime` / `databases/` layout
 - Design draft: [2026-07-24-sqlite-runtime-isolation-performance-design.md](../../drafts/2026-07-24-sqlite-runtime-isolation-performance-design.md)
 

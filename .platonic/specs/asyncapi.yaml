@@ -584,7 +584,7 @@ components:
 
     daemonInfoParams:
       type: object
-      description: No required fields (IG-DAEM-004)
+      description: No required fields (IG-807)
 
     daemonInfoResult:
       type: object
@@ -592,7 +592,7 @@ components:
       properties:
         daemon_id:
           type: string
-          description: Stable per-process identity `"<pid>:<started_at>"` — clients compare it across (re)connections to detect a daemon restart (IG-DAEM-004)
+          description: Stable per-process identity `"<pid>:<started_at>"` — clients compare it across (re)connections to detect a daemon restart (IG-807)
         pid:
           type: integer
         started_at:

@@ -2,7 +2,7 @@
 
 This document tracks the chronological evolution of RFCs in the Soothe project.
 
-**Last Updated**: 2026-12-02
+**Last Updated**: 2026-12-04
 **Total RFCs**: 100 (81 active + 19 archived)
 
 > Summary statistics (by status and kind) live in [rfc-index.md](rfc-index.md).
@@ -11,6 +11,125 @@ This document tracks the chronological evolution of RFCs in the Soothe project.
 > `rfc-index.md`.
 
 ## Recent Changes
+
+### 2026-12-04 (impl flattening reorg)
+
+- **Impl Directory Flattening**: `.platonic/impl/` namespace subdirectories
+  (`coreagent/`, `loop/`, `sloop/`, `client/`, `daemon/`, `deploy/`) were
+  removed; all 67 implementation guides now live as flat
+  `IG-NNN-slug.md` files. Files were moved with `git mv` (history preserved);
+  the archive (`.platonic/archive/impl/`, max IG-750) was not touched.
+  - **Pre-partition guides (IG-751–IG-781)**: restored to their original flat
+    numbers by inverting the 2026-10-21 Namespace Partition table below.
+    Exception: `IG-SLP-004` (sloop eval thread) was a pre-partition
+    *duplicate* of IG-754 (two `IG-754-*.md` files existed at partition time;
+    the partition mapped the prompts-reexport file to IG-CORE-001 and the
+    sloop-eval file to IG-SLP-004). IG-754 stays with the authoritative
+    prompts-reexport guide; the sloop-eval duplicate takes the first
+    post-partition number, **IG-782**.
+  - **Reserved slots**: **IG-772** and **IG-773** stay permanently reserved
+    for the deleted IG-CORE-005 (firecracker runner sandbox) and IG-CORE-006
+    (boxlite runner sandbox), removed with their feature in commit 02d8bdce2
+    (see IG-792). No file will ever carry these numbers.
+  - **Post-partition guides (IG-782–IG-819)**: numbered in git first-add
+    (creation) order, ties within the same commit broken by the commit's
+    file-list order.
+  - **File-internal anomalies fixed during the move**: stale `# IG-754:`
+    heading in the sloop-eval guide corrected to `# IG-782:`; `# IG-XXX:`
+    placeholder headings in the two 2026-11-24 review-remediation guides
+    replaced with their real numbers (IG-793, IG-794).
+  - **Future numbering rule**: new implementation guides take the next
+    number after the highest assigned flat number (currently **IG-820** for
+    the next guide), continuing the single flat sequence. Namespace-prefixed
+    IG IDs (IG-CORE-NNN etc.) are retired for new guides; historical
+    references to them resolve via the partition and flattening tables in
+    this document.
+
+  Namespaced ID → flat ID mapping (all 67 files):
+
+  | Namespaced ID | Flat ID | File |
+  |---------------|---------|------|
+  | IG-SLP-001 | IG-751 | sloop recursive decomposition |
+  | IG-SLP-002 | IG-752 | delete legacy plan spine |
+  | IG-SLP-003 | IG-753 | delete LLM planner |
+  | IG-CORE-001 | IG-754 | soothe prompts reexport wrappers |
+  | IG-CORE-002 | IG-755 | unified traced LLM invocation |
+  | IG-LOOP-001 | IG-756 | single intake classify LLM |
+  | IG-SLP-005 | IG-757 | sloop module layout cleanup |
+  | IG-LOOP-002 | IG-758 | composer mode switch ask |
+  | IG-CLNT-001 | IG-759 | goal completion card finalization |
+  | IG-LOOP-003 | IG-760 | reentrant loop state management |
+  | IG-LOOP-004 | IG-761 | token estimation accuracy |
+  | IG-LOOP-005 | IG-762 | fix clarification resume fatal |
+  | IG-LOOP-006 | IG-763 | ask user inthread continuation |
+  | IG-CORE-003 | IG-764 | step thread surfacing consolidation |
+  | IG-LOOP-007 | IG-765 | unify ask user interrupt on relay |
+  | IG-CLNT-002 | IG-766 | structured ask user widget |
+  | IG-CLNT-003 | IG-767 | unify ask user and hitl widget |
+  | IG-LOOP-008 | IG-768 | clarification fail fallback |
+  | IG-SLP-006 | IG-769 | decompose task simplify no evidence |
+  | IG-DAEM-001 | IG-770 | acp server location and integration analysis |
+  | IG-CORE-004 | IG-771 | workspace sync implementation |
+  | IG-CORE-005 | — | firecracker runner sandbox (deleted 02d8bdce2; IG-772 reserved) |
+  | IG-CORE-006 | — | boxlite runner sandbox (deleted 02d8bdce2; IG-773 reserved) |
+  | IG-LOOP-009 | IG-774 | loop scoped tool approval allowlist |
+  | IG-SLP-007 | IG-775 | loop relay |
+  | IG-LOOP-010 | IG-776 | ray actor gpu local model |
+  | IG-LOOP-011 | IG-777 | langgraph interrupt alignment |
+  | IG-LOOP-012 | IG-778 | tool call efficiency implementation |
+  | IG-LOOP-013 | IG-779 | rfc autopilot cleansing and mode alignment |
+  | IG-SLP-008 | IG-780 | structured coverage verdict |
+  | IG-DAEM-002 | IG-781 | rest user auth api |
+  | IG-SLP-004 | IG-782 | sloop eval thread (pre-partition duplicate of IG-754) |
+  | IG-LOOP-014 | IG-783 | risk tiered security and veritas decision fast path |
+  | IG-LOOP-015 | IG-784 | redesign ask user triggering |
+  | IG-LOOP-016 | IG-785 | tui token accounting |
+  | IG-LOOP-017 | IG-786 | typesafe llm fallback classifier |
+  | IG-SLP-009 | IG-787 | short chain fast finalize |
+  | IG-SLP-010 | IG-788 | in loop chitchat direct response |
+  | IG-SLP-011 | IG-789 | unified goal coverage evaluation |
+  | IG-SLP-012 | IG-790 | intelligent decompose decision |
+  | IG-CLNT-004 | IG-791 | queued goal handoff |
+  | IG-DAEM-003 | IG-792 | remove firecracker and boxlite runners |
+  | (review-remediation f994682f) | IG-793 | full package review remediation f994682f |
+  | (review-remediation 8b544d9c2) | IG-794 | full package review remediation 8b544d9c2 |
+  | IG-CORE-007 | IG-795 | os local sandbox backend |
+  | IG-CLNT-005 | IG-796 | approval dock |
+  | IG-LOOP-018 | IG-797 | ask user channel closure and approve remember |
+  | IG-LOOP-019 | IG-798 | execution token statistics fixes |
+  | IG-SLP-013 | IG-799 | goal completion report first char latency |
+  | IG-SLP-014 | IG-800 | goal completion passthrough and synthesis usage |
+  | IG-CORE-008 | IG-801 | workspace sync review remediation |
+  | IG-CORE-009 | IG-802 | turn scoped workspace sync |
+  | IG-CORE-010 | IG-803 | stage b content authoritative sync |
+  | IG-CORE-011 | IG-804 | stage c single root single writer |
+  | IG-CORE-013 | IG-805 | workspace directory normalization |
+  | IG-CORE-012 | IG-806 | vision toolkit and workspace media store |
+  | IG-DAEM-004 | IG-807 | daemon restart resilience |
+  | IG-LOOP-020 | IG-808 | audit trace replaces conversation jsonl |
+  | IG-CORE-014 | IG-809 | structured output stability |
+  | IG-SLP-015 | IG-810 | soft coverage eval gate |
+  | IG-SLP-016 | IG-811 | plan execution fidelity and cost |
+  | IG-LOOP-021 | IG-812 | clarification park integrity |
+  | IG-CLNT-006 | IG-813 | slime duet thinking row |
+  | IG-CORE-012 | IG-814 | os sandbox network tiers (second file sharing the namespaced ID IG-CORE-012) |
+  | IG-CORE-015 | IG-815 | unified sandbox network policy |
+  | IG-SLP-017 | IG-816 | clarification gate kinds and veritas confirm |
+  | IG-DEP-001 | IG-817 | helm chart migration |
+  | IG-SLP-018 | IG-818 | goal status single source of truth |
+  | IG-LOOP-022 | IG-819 | follow on surface and supersession |
+
+  Notes on the mapping:
+  - Two distinct files shared the namespaced ID `IG-CORE-012` (vision
+    toolkit, created 2026-11-27; os sandbox network tiers, created 2026-12-01)
+    — a partition-era numbering collision. They receive distinct flat
+    numbers IG-806 and IG-814 in creation order.
+  - The two review-remediation guides had no namespaced ID (date-named
+    files, `2026-11-24-review-*-remediation.md`); they enter the sequence as
+    IG-793/IG-794 by creation date.
+  - Flat numbers follow file creation order, not namespaced ID order, so
+    CORE-namespace guides are interleaved with others in the 782–819 range
+    (e.g. IG-CORE-013 → IG-805 precedes IG-CORE-012 → IG-806).
 
 ### 2026-12-02 (RFC-CORE-013 unified sandbox network policy)
 
@@ -72,7 +191,7 @@ This document tracks the chronological evolution of RFCs in the Soothe project.
     `verification: static`, `deny_cidrs` load-time coverage, deployment
     generator ownership, backend-config discriminated union.
   - Implementation tracked in
-    [IG-CORE-015](../impl/coreagent/IG-CORE-015-unified-sandbox-network-policy.md)
+    [IG-815](../impl/IG-815-unified-sandbox-network-policy.md)
     (pure `sandbox/network.py` + negotiation, config relocation to
     `security.sandbox` with legacy-key rejection, os_local/arcbox/factory/
     builder rewiring with Seatbelt byte-parity, bwrap relay wiring, host
@@ -175,7 +294,7 @@ This document tracks the chronological evolution of RFCs in the Soothe project.
     head are the durable source of truth for the park, not the graph
     snapshot's pending flag).
   - Implementation tracked in
-    [IG-LOOP-021](../impl/loop/IG-LOOP-021-clarification-park-integrity.md)
+    [IG-812](../impl/IG-812-clarification-park-integrity.md)
     (completion park gate, daemon orphan conversion, CE seed, boundary
     vocabulary + folding, repro-first tests). Unified follow-on draft gains
     slice 5 (clarification orphan producer).
@@ -207,7 +326,7 @@ This document tracks the chronological evolution of RFCs in the Soothe project.
   - Non-goals: ArcBox unchanged (only hardware-level tier), no loop-plane
     isolation, no auto-wrapping of MCP servers, egress proxy implementation
     deferred to a follow-up spec.
-  - Implementation guide: [IG-CORE-007](../impl/coreagent/IG-CORE-007-os-local-sandbox-backend.md)
+  - Implementation guide: [IG-795](../impl/IG-795-os-local-sandbox-backend.md)
     (module structure, tier spawn pipelines, posture derivation, 10-task
     coding plan; implementation lands in the soothe-nano repo with a host
     floor bump).
@@ -234,7 +353,7 @@ This document tracks the chronological evolution of RFCs in the Soothe project.
     model calls; a normative model-call budget is specified.
   - daemon → UI clarification relay unchanged (guaranteed human-delivery
     path).
-  - Implementation guide: [IG-LOOP-014](../impl/loop/IG-LOOP-014-risk-tiered-security-and-veritas-decision-fast-path.md).
+  - Implementation guide: [IG-783](../impl/IG-783-risk-tiered-security-and-veritas-decision-fast-path.md).
 - **RFC-LOOP-023 — Updated**: changelog entry; `tool_approval` decisions now
   flow through the RFC-LOOP-030 four-layer funnel. Relay architecture and
   daemon → UI path unchanged.
@@ -1476,7 +1595,7 @@ Full review of all 81 active RFCs against the implementation (8 parallel review 
 - RFC-CLNT-006 (RFC-CLNT-006-deepagents-cli-tui-migration.md) - Superseded By: Soothe-native TUI (RFC-CLNT-009 step cards, RFC-CLNT-003 presentation engine); deepagents migration withdrawn (IG-166 archived)
 - RFC-CLNT-007 (RFC-CLNT-007-progressive-display-refinements.md) - Superseded By: RFC-CLNT-009 (step-card display) and RFC-CLNT-003 (runtime presentation engine); StreamDisplayPipeline removed by IG-348
 - RFC-SDK-001 (RFC-SDK-001-sdk-module-structure-refactoring.md) - Superseded By: soothe-sdk package dissolved 2026-10-13 (commit 23b14a4c7); contracts moved to soothe-nano (PyPI) agent-axis + soothe host-axis
-- RFC-LOOP-020 (RFC-LOOP-020-reasoning-quality-progressive-actions.md) - Superseded By: RFC-SLP-002 (decompose_task) and RFC-LOOP-021; LLMPlanner removed by IG-SLP-003
+- RFC-LOOP-020 (RFC-LOOP-020-reasoning-quality-progressive-actions.md) - Superseded By: RFC-SLP-002 (decompose_task) and RFC-LOOP-021; LLMPlanner removed by IG-753
 
 Note: RFC-DAEM-002 (unified event naming) kept as Draft - its proposed taxonomy was not adopted by the shipped event catalog; revisit or rewrite later.
 

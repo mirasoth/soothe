@@ -7,7 +7,7 @@
 **Created**: 2026-10-30
 **Authors**: Soothe Team
 **Depends on**: RFC-CORE-008, RFC-LOOP-023, RFC-LOOP-024, RFC-LOOP-028, RFC-LOOP-029
-**Related**: [IG-LOOP-014](../../impl/loop/IG-LOOP-014-risk-tiered-security-and-veritas-decision-fast-path.md) (file-level implementation detail, severity/rule migration tables)
+**Related**: [IG-783](../../impl/IG-783-risk-tiered-security-and-veritas-decision-fast-path.md) (file-level implementation detail, severity/rule migration tables)
 
 ---
 
@@ -132,7 +132,7 @@ write but `high`/`medium` hints on read; dangerous path components (`.git`,
 `.env*`, shell rc, …) are `high` on write, `medium` on read. Operator-configured
 matches (`denied_paths`, `denied_file_types`, allowed-pattern miss) stay
 absolute (explicit operator intent). The complete assignment table lives in
-IG-LOOP-014 Part 1.
+IG-783 Part 1.
 
 ### 4.3 `risk_hint` verdict and the downstream default
 
@@ -153,7 +153,7 @@ semantics — no coverage gap), and the ten path rules are pure duplicates of
 nano's sensitive system path patterns. soothe keeps exactly one extension
 point: user-configured `tool_approval.deny_rules` in soothe.yml, evaluated
 first and always treated as critical; `tool_rule_matcher.py` serves only that
-purpose. The migration mapping table lives in IG-LOOP-014 Part 1.
+purpose. The migration mapping table lives in IG-783 Part 1.
 
 ### 4.5 Veritas decision fast path (Jev first, LLM second)
 
@@ -191,7 +191,7 @@ division of labor (calibrated cheap screen → contextual decider), and grants
 ### 4.6 Loop-scoped grants
 
 New `sloop/clarification/dynamic_rules.py` with a `LoopGrantStore` riding the
-existing loop-allowlist lifecycle (IG-LOOP-009's configurable-scoped list —
+existing loop-allowlist lifecycle (IG-774's configurable-scoped list —
 cleared when the loop ends):
 
 - Unified record schema:
@@ -325,4 +325,4 @@ nano `SecurityConfig` gains `hard_deny_severities` (default
 - 2026-10-30: Initial version. Design settled with the operator (Tier-0
   boundary, nano default critical-only for all consumers, loop-scoped
   grants, Jev inherited into veritas). Implementation guide:
-  IG-LOOP-014.
+  IG-783.

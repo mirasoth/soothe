@@ -21,8 +21,8 @@ description: >-
 > **Post-deletion note (2026-08-19).** The former host `LoopPlannerProtocol`
 > (two-phase assess→generate) and its continuation routing
 > (trivial/simple/complex) were deleted by
-> [IG-752](../../impl/IG-752-delete-legacy-plan-spine.md) (plan-spine station
-> removal) and [IG-753](../../impl/IG-753-delete-llm-planner.md)
+> [IG-752](../../../.platonic/impl/IG-752-delete-legacy-plan-spine.md) (plan-spine station
+> removal) and [IG-753](../../../.platonic/impl/IG-753-delete-llm-planner.md)
 > (`LLMPlanner` / `PlanPhase` removal). RFC-904 supersedes that design. The
 > historical two-phase architecture is documented below for reference only; it
 > is **not** present in the codebase.
@@ -141,11 +141,11 @@ source of truth for a goal's `StepDAG`.
 
 The **deletion portion** has landed:
 
-- [IG-752](../../impl/IG-752-delete-legacy-plan-spine.md) — removed plan-spine
+- [IG-752](../../../.platonic/impl/IG-752-delete-legacy-plan-spine.md) — removed plan-spine
   stations (`generate_plan` / `assess` / `evaluate` / `gather_evidence` /
   `commit_plan` / `check_limits`); clarification resume remapped to DISPATCH;
   iteration budget gate re-homed onto DISPATCH.
-- [IG-753](../../impl/IG-753-delete-llm-planner.md) — removed `LLMPlanner` /
+- [IG-753](../../../.platonic/impl/IG-753-delete-llm-planner.md) — removed `LLMPlanner` /
   `PlanPhase`; `resolve_planner` → `None`; deleted `StatusAssessment` /
   `PlanGapAnalysis` / `ContinuationAssessment`; trimmed the pass2 prompt stack
   and `plan_evaluate_*` / `plan_structural_keep_*` config.

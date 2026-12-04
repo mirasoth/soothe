@@ -208,7 +208,7 @@ class _StartupMixin:
             sync_message_content=self._sync_message_content,
         )
 
-        # Bind the approval dock (IG-CLNT-005): clarification/approval cards
+        # Bind the approval dock (IG-796): clarification/approval cards
         # pin above the queued-goals bar instead of the transcript. _post_paint_init
         # runs after compose, so the dock widget exists.
         from soothe_cli.tui.widgets.approval_dock import ApprovalDockBar
@@ -563,7 +563,7 @@ class _StartupMixin:
         self.call_after_refresh(lambda: asyncio.create_task(self._set_spinner(None)))
         self._daemon_session = event.session
 
-        # IG-DAEM-004: record the daemon identity so later reconnects can
+        # IG-807: record the daemon identity so later reconnects can
         # detect a restart (banner) instead of silently resuming.
         self.call_after_refresh(lambda: asyncio.create_task(self._refresh_daemon_epoch()))
 

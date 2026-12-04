@@ -202,7 +202,7 @@ class LoopHistoryFetchParams(ParamsBase):
 
 
 class StreamResumeParams(ParamsBase):
-    """Params for method=stream_resume, type=request (IG-DAEM-004 follow-up)."""
+    """Params for method=stream_resume, type=request."""
 
     loop_id: str = Field(..., min_length=1)
     last_seq: int = Field(..., ge=0, description="Replay frames strictly after this seq")

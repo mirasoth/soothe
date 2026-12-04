@@ -86,7 +86,7 @@ async def test_marker_skipped_when_no_execute_evidence() -> None:
 @pytest.mark.asyncio
 async def test_marker_written_with_todo_snapshot_only() -> None:
     """A mid-first-wave cancel has no step rows/ledger AI rows, but a
-    `write_todos` snapshot counts as execute evidence (IG-SLP-016)."""
+    `write_todos` snapshot counts as execute evidence (IG-811)."""
     ce = ContextEngine()
     goal = await ce.create_goal("implement the branch")
     state = LoopState(goal="implement the branch", thread_id="t1", iteration=0)

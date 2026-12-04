@@ -1,4 +1,4 @@
-"""IG-SLP-017: one gate classifier for every clarification path."""
+"""IG-816: one gate classifier for every clarification path."""
 
 from __future__ import annotations
 

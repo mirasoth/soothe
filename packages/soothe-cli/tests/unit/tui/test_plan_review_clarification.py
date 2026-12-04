@@ -88,7 +88,7 @@ def test_tool_approval_wire_content_multi_tool_not_refinement() -> None:
 
 
 def test_tool_approval_wire_content_remember() -> None:
-    """IG-LOOP-018: the remember action is a first-class tool-approval
+    """IG-797: the remember action is a first-class tool-approval
     decision — header format matches plain approve, never refinement."""
     from soothe_cli.tui.app._execution import clarification_wire_content
 
@@ -1071,7 +1071,7 @@ async def test_multi_tool_collapsed_history_shows_per_tool_rows() -> None:
 
 
 def test_widget_to_message_serializes_multi_tool_remember() -> None:
-    """IG-LOOP-018: an 'Approve & remember' decision serializes with the
+    """IG-797: an 'Approve & remember' decision serializes with the
     loop-grant marker instead of collapsing into a plain approve."""
     widget = _make_multi_tool_widget(id="clarify-tool-multi-remember")
     widget._submitted = True

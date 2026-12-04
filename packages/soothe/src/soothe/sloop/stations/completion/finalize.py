@@ -62,7 +62,7 @@ def _goal_completion_ledger_human_content() -> str:
 async def _finalize_ce_goal_if_unparked(ctx: LoopRuntimeContext) -> None:
     """Complete the CE goal unless it is parked for an unanswered ask.
 
-    IG-LOOP-021 INV-1: a CE goal in ``awaiting_clarification`` holds an
+    Park invariant: a CE goal in ``awaiting_clarification`` holds an
     unanswered, human-deferred clarification; completing it (the state
     machine allows the transition) would orphan the pending ask — the answer
     would then find no resumable goal and degrade to an empty-context

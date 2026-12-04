@@ -1,4 +1,4 @@
-"""Docked approval bar — pinned multi-approval UI (IG-CLNT-005).
+"""Docked approval bar — pinned multi-approval UI.
 
 Hosts pending clarification/approval cards at the bottom of the message area,
 directly above the queued-goals bar. Unlike the transcript, the dock is never
@@ -279,7 +279,7 @@ class ApprovalDockBar(Vertical):
         convergence retries cover the mount/layout window, and the head
         card is claimed as a protected region so weaker automatic requests
         (turn teardown chat-input refocus) cannot steal focus back until
-        the card is answered (IG-CLNT-005). Clicking the chat input or Tab
+        the card is answered. Clicking the chat input or Tab
         moves focus back — user moves always win.
         """
         if not self._cards:

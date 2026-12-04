@@ -203,7 +203,7 @@ async def node_await_clarification(
         },
     )
 
-    # IG-LOOP-021 park hygiene: the goal was parked (sloop record + CE)
+    # IG-812 park hygiene: the goal was parked (sloop record + CE)
     # before the policy answered; an answered request — human or veritas —
     # must clear the park so later completion gates see a live status
     # instead of a stale `awaiting_clarification` (bf99: veritas auto-answered

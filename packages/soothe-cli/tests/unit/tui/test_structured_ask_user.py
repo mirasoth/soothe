@@ -287,7 +287,7 @@ async def test_submitted_title_shows_answered_from_human() -> None:
 
 @pytest.mark.asyncio
 async def test_widget_does_not_steal_focus_on_mount() -> None:
-    """IG-CLNT-005: the widget never self-focuses on mount.
+    """IG-796: the widget never self-focuses on mount.
 
     Autofocus is owned by the approval dock's focus coordinator (push/promote
     of the interactive head card), not by the widget itself — so mounting a
@@ -973,7 +973,7 @@ async def test_submit_disarms_duplicate_card_with_same_questions() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Focus model — widget never self-focuses (IG-CLNT-005); dock drives autofocus
+# Focus model — widget never self-focuses (IG-796); dock drives autofocus
 # ---------------------------------------------------------------------------
 
 

@@ -273,7 +273,7 @@ agent:
   loop:
     checkpoint:
       progressive: true        # Incremental checkpoint writes
-      auto_resume_on_start: true  # IG-DAEM-004: resume incomplete solo loops on daemon start
+      auto_resume_on_start: true  # IG-807: resume incomplete solo loops on daemon start
       auto_resume_max_loops: 16
       auto_resume_max_age_hours: 24
       auto_resume_clarifications: skip  # skip | reannounce
@@ -284,7 +284,7 @@ agent:
       thread_inactivity_timeout_hours: 72  # Cleanup threshold
 ```
 
-When `auto_resume_on_start` is true (default since IG-DAEM-004), the daemon
+When `auto_resume_on_start` is true (default since IG-807), the daemon
 re-enters StrangeLoop on the same `loop_id` after a restart (reusing CE state
 and CoreAgent thread checkpoints). Set it to false to require a manual
 `soothe loop continue <id>`. Queued `loop_input` messages that never reached a

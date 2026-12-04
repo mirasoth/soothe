@@ -6,7 +6,7 @@
 **Authors**: Soothe Team
 **Updated**: 2026-11-11
 **Depends on**: RFC-SLP-002, RFC-SLP-003, RFC-SLP-005
-**Related**: IG-SLP-006 (trust + guide), IG-SLP-010 (in-loop direct response)
+**Related**: IG-769 (trust + guide), IG-788 (in-loop direct response)
 **Revises**: RFC-SLP-002 §decompose_task injection (t=0-only finish-vs-split), §parallel nudge gating, §StepNode schema additions (depth-guard semantics — audit tiers do not count)
 **Design draft**: `.platonic/drafts/2026-11-11-intelligent-decompose-decision-design.md`
 
@@ -53,7 +53,7 @@ Do-or-decompose, trust + guide, and the asymmetric fail-safe are unchanged.
 
 * Reviving intake classification / pass2 (RFC-SLP-002 deleted it; P1 uses
   the runtime verdict instead).
-* LLM gates inside `decompose_task` (IG-SLP-006 posture stands).
+* LLM gates inside `decompose_task` (IG-769 posture stands).
 * Any consumer of quality telemetry in v1 — it is a tuning dataset, not an
   input to a decision.
 * Eval-thread policy changes (RFC-SLP-003 stands; eval parents are exempt
@@ -229,7 +229,7 @@ waves, and the anti-spin guard keeps its authority.
 | Asymmetric fail-safe | Strip/suppress needs ≥0.9 confidence; keep/nudge/un-strip needs trusted only | Wrong suppression serializes parallel work |
 | Evidence-staged, never churned | Re-evaluation fires only on changed state, bounded 2/step | 7d10-class classifier churn (295 identical calls) |
 | Do-or-decompose | No intake pre-classification of organic goals | pass2 revival |
-| Trust + guide | No LLM gates inside the tool; guards are structural | d15f-apparatus regression (IG-SLP-006) |
+| Trust + guide | No LLM gates inside the tool; guards are structural | d15f-apparatus regression (IG-769) |
 | No keyword heuristics | New signals are verdicts / counts / token pressure / DAG shape | Rule 9 violation |
 | Eval continuation semantics | Eval parents exempt from shape guards | Coverage continuation refused |
 | Read-only modes | Stages 1/2/5 never fire in plan/ask; tool already stripped there | Rule: Eval-adjacent behavior gated on interaction mode |
@@ -290,7 +290,7 @@ Log lines tagged `[decompose]` (existing convention).
 
 ## Implementation Placement
 
-Follow-on IG-SLP-012. Package `soothe` (`sloop/decompose`,
+Follow-on IG-790. Package `soothe` (`sloop/decompose`,
 `sloop/stations/decompose`, `context`, `prompts`, `config`). Do not
 reverse the monorepo DAG.
 

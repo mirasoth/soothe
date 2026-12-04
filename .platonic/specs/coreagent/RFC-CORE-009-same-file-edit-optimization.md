@@ -852,7 +852,7 @@ When `backend_type == "network"`: re-read and re-hash immediately before every w
 | Step | File | Change |
 |------|------|--------|
 | 13 | `middleware/file_lock.py` | Install in loop-rail middleware chain (currently not wired) |
-| 14 | `foundation/autopilot/file_lock_registry.py` | Ensure `FileLockRegistry` is in main workspace (legacy path; package removed per IG-LOOP-013) |
+| 14 | `foundation/autopilot/file_lock_registry.py` | Ensure `FileLockRegistry` is in main workspace (legacy path; package removed per IG-779) |
 | 15 | Integration test | Two StrangeLoops edit same file |
 
 **Estimated LOC**: ~20 wiring + test code. Implementation already exists.
@@ -1005,7 +1005,7 @@ Two edit calls use different paths that resolve to the same file (e.g., `./confi
 | `middleware/rate_limit.py` | 2 | Fast-path check |
 | `middleware/tool_concurrency.py` | 2 | Fast-path check |
 | `middleware/file_lock.py` | 3 | Wire into loop-rail middleware chain |
-| `foundation/autopilot/file_lock_registry.py` | 3 | Ensure present in main workspace (legacy path; package removed per IG-LOOP-013) |
+| `foundation/autopilot/file_lock_registry.py` | 3 | Ensure present in main workspace (legacy path; package removed per IG-779) |
 | `tests/integration/test_parallel_edits.py` | 1-3 | Race, crash, external-modification tests |
 | `tests/unit/middleware/test_edit_coalescing.py` | 2 | Coalescing unit tests |
 | `config/models.py` | 1-2 | Add `FilesystemConfig` and `EditCoalescingConfig` fields |

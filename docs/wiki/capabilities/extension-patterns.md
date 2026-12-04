@@ -159,7 +159,7 @@ Run `./scripts/verify_finally.sh` after changes — this is Soothe's standard ve
 | [RFC-600](../../specs/RFC-600-plugin-extension-system.md) | Plugin Extension System |
 | [RFC-601](../../specs/RFC-601-built-in-agents.md) | Built-in Plugin Agents |
 | [RFC-101](../../specs/RFC-101-tool-interface.md) | Tool Interface (single-purpose design) |
-| [IG-047](../../impl/IG-047-module-self-containment.md) | Module Self-Containment |
+| [IG-047](../../../.platonic/archive/impl/IG-047-module-self-containment-refactoring-FINAL.md) | Module Self-Containment |
 
 ---
 

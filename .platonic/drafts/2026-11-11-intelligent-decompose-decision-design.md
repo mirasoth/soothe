@@ -1,7 +1,7 @@
 # Intelligent Decompose Decision — Design Draft
 
 **Date**: 2026-11-11
-**Target**: RFC-SLP-006 / IG-SLP-012
+**Target**: RFC-SLP-006 / IG-790
 **Scope**: finish-vs-split intelligence for StrangeLoop step threads
 **Depends on**: RFC-SLP-002 (recursive decomposition), RFC-SLP-003 (Eval thread), RFC-SLP-005 (PCE signal discipline)
 
@@ -11,7 +11,7 @@
 
 The decompose-or-not decision is made once, at step-thread start, from the
 step description and goal text alone — before any execution evidence exists.
-Since intake classification was deleted (`0cd352e4b`, IG-SLP-010), no
+Since intake classification was deleted (`0cd352e4b`, IG-788), no
 organic goal ever receives a proactive split signal: root `task_complexity`
 is `"simple"` unless the client forces `intake_scope`
 (`sloop/utils/routing_scope.py`, `stations/decompose/dispatch.py`), so the
@@ -29,7 +29,7 @@ Three layers decide "decompose or not":
 | Coded suppression | JEV `finish_vs_split` Choice classifier, once per step at first model call; strips `decompose_task` on "finish" ≥ `suppress_min_confidence` (0.9). "split" verdicts are **discarded** by the middleware | `sloop/decompose/decompose_typesafe.py`, `sloop/decompose/middleware.py` |
 | Budget | Branch caps (5 root / 3 inner, truncate), max_depth=3, max_steps=30, max_waves=10 | `DecomposeLoopConfig`, `sloop/decompose/reconcile.py` |
 
-The tool is pure validate-and-enqueue (IG-SLP-006, trust+guide). Westworld
+The tool is pure validate-and-enqueue (IG-769, trust+guide). Westworld
 phrase triggers remain as deliberate operator overrides.
 
 ## Gaps
@@ -64,7 +64,7 @@ direction (keep tool) is unchanged, so the bar stays `verdict_trusted`
 (conf ≥ 0.6 + decisive margin).
 
 *Alternatives considered*: (a) revive intake classification — rejected,
-RFC-SLP-002 deliberately deleted pass2 and IG-SLP-010 deleted intake
+RFC-SLP-002 deliberately deleted pass2 and IG-788 deleted intake
 classification; (b) a new root "goal shape" classifier question — rejected,
 redundant with the existing finish-vs-split question.
 

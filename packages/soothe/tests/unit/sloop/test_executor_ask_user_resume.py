@@ -1,4 +1,4 @@
-"""Clarification-resume replay must not re-run veritas nor leak its output (IG-SLP-017).
+"""Clarification-resume replay must not re-run veritas nor leak its output (IG-816).
 
 LangGraph re-executes an interrupted node from its start, so the ask_user gate's
 ``aafter_model`` hook ran veritas a second time before ``interrupt()`` returned

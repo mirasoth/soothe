@@ -20,7 +20,7 @@ serves as the deprecation list and archived-RFC table.
 > duplicated this index and `rfc-history.md`. `docs/rfc-methodology-guide.md`
 > was also deleted — RFC templates now come from the platonic-coding skill's
 > shipped assets. See
-> [IG-LOOP-013](../impl/loop/IG-LOOP-013-rfc-autopilot-cleansing-and-mode-alignment.md)
+> [IG-779](../impl/IG-779-rfc-autopilot-cleansing-and-mode-alignment.md)
 > for the full migration mapping.
 
 > **⚠️ Path Restructure Notice (2026-08)**: RFCs written before the 2026-07
@@ -111,5 +111,5 @@ Archived specs live in `.platonic/archive/specs/` and keep the IDs they held at 
 - **RFC-CLNT-006**: DeepAgents CLI TUI Migration - archived 2026-10-21; Superseded By: Soothe-native TUI (RFC-CLNT-009 step cards, RFC-CLNT-003 presentation engine); deepagents migration withdrawn (IG-166 archived)
 - **RFC-CLNT-007**: Progressive Display Refinements Post-Migration - archived 2026-10-21; Superseded By: RFC-CLNT-009 (step-card display) and RFC-CLNT-003 (runtime presentation engine); StreamDisplayPipeline removed by IG-348
 - **RFC-CORE-012**: os_sandbox Network Access Tiers — Loopback, Local Network, Public - archived 2026-12-02; Superseded By: RFC-CORE-013 (unified backend-neutral network policy)
-- **RFC-LOOP-020**: Reasoning Quality & Progressive Actions - archived 2026-10-21; Superseded By: RFC-SLP-002 (decompose_task) and RFC-LOOP-021; LLMPlanner removed by IG-SLP-003
+- **RFC-LOOP-020**: Reasoning Quality & Progressive Actions - archived 2026-10-21; Superseded By: RFC-SLP-002 (decompose_task) and RFC-LOOP-021; LLMPlanner removed by IG-753
 - **RFC-SDK-001**: SDK Module Structure Refactoring - archived 2026-10-21; Superseded By: soothe-sdk package dissolved 2026-10-13 (commit 23b14a4c7); contracts moved to soothe-nano (PyPI) agent-axis + soothe host-axis

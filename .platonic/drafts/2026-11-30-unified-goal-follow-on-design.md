@@ -1,7 +1,7 @@
 # Unified Goal Follow-On — One Path, One Guard for Plan and Ask
 
 **Status**: Draft (Slices 1-4 and 5 implemented 2026-11-30; slice 5 —
-clarification orphan conversion — speced in RFC-LOOP-023 §13a / IG-LOOP-021;
+clarification orphan conversion — speced in RFC-LOOP-023 §13a / IG-812;
 see "Implementation Status")
 **Date**: 2026-11-30
 **Origin**: Loop `01a22a69-1ef6-7760-9aad-41e0710cb308` ("b308") diagnosis: a
@@ -212,7 +212,7 @@ Both are routed through the daemon's follow-on branch; neither carries text.
 | 2 | Ask producer: structured verdict in ask template + `node_goal_completion` attaches `confirmation="user"` follow_on; daemon parks pending handoff + `handed_off` boundary state; confirm/dismiss signals; ModeFollowUpBar rewire | Medium; spans runner, daemon, CLI |
 | 3 | Lineage folding: `continues_goal` in boundary + segment folding/goal-tree grouping for continuation turns | Medium; display layer |
 | 4 (optional) | `kind: "plan"` follow_on so "Draft a plan" is a first-class handoff instead of a re-issued exec | Can defer |
-| 5 | Clarification orphan conversion (park-integrity companion): an answer arriving for an already-terminal goal converts to a `confirmation="auto"` follow_on enqueue with `fol_clar_*` id and a seeded `goal_prompt` (origin goal text + Q&A); pairs with the completion park gate so an parked goal is never completed underneath a pending ask | Speced in RFC-LOOP-023 §13a / IG-LOOP-021; incident bf99 |
+| 5 | Clarification orphan conversion (park-integrity companion): an answer arriving for an already-terminal goal converts to a `confirmation="auto"` follow_on enqueue with `fol_clar_*` id and a seeded `goal_prompt` (origin goal text + Q&A); pairs with the completion park gate so an parked goal is never completed underneath a pending ask | Speced in RFC-LOOP-023 §13a / IG-812; incident bf99 |
 
 Each slice is independently shippable; slice 1 alone changes no user-visible
 behavior (existing tests pin plan approve e2e).
@@ -303,7 +303,7 @@ behavior (existing tests pin plan approve e2e).
   re-mounts on resume from the `loop_history_fetch` response's
   `pending_follow_on` field.
 
-### Slice 5 (implemented 2026-11-30, IG-LOOP-021)
+### Slice 5 (implemented 2026-11-30, IG-812)
 
 - **Clarification orphan conversion** — a clarification answer arriving for a
   goal that already reached a terminal state (the bf99 incident: a
@@ -315,9 +315,9 @@ behavior (existing tests pin plan approve e2e).
   human-deferred clarification is unanswered; boundary may commit
   `awaiting_clarification`) and the CE goal-creation seed invariant are
   specified normatively in RFC-LOOP-023 §13a; implementation plan is
-  [IG-LOOP-021](../impl/loop/IG-LOOP-021-clarification-park-integrity.md).
+  [IG-812](../impl/IG-812-clarification-park-integrity.md).
 
-### IG-LOOP-022 (implemented 2026-12-04)
+### IG-819 (implemented 2026-12-04)
 
 - **Mode-faithful surface + supersession** — `FollowOn.origin_mode` (the
   producing goal's mode) flows on the wire; the client bar seeds its
@@ -330,7 +330,7 @@ behavior (existing tests pin plan approve e2e).
   clarification-answer inputs are exempt), and the client removes any mounted
   bar on organic submit. Clarification-resume turns retitle step cards with
   the restored original goal (`goal_restored` display event).
-  Spec: [IG-LOOP-022](../impl/loop/IG-LOOP-022-follow-on-surface-and-supersession.md).
+  Spec: [IG-819](../impl/IG-819-follow-on-surface-and-supersession.md).
 
 ### Verification (slices 2–4)
 

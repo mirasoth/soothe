@@ -14,7 +14,7 @@ focus attempt. Two primitives replace the scattered fixed-delay schemes
   slow terminals and redundant on fast ones).
 - :meth:`FocusCoordinator.claim_region` / :meth:`FocusCoordinator.release_region`
   — a protected region (e.g. the docked clarification head card,
-  IG-CLNT-005). While a stronger claim is active, weaker requests are dropped
+  claim). While a stronger claim is active, weaker requests are dropped
   outright: turn teardown must not reclaim focus for the chat input while a
   card awaits a decision.
 
@@ -55,7 +55,7 @@ unbounded."""
 class FocusPriority(IntEnum):
     """Focus-request authority; lower numeric value = stronger claim.
 
-    The ordering encodes the IG-CLNT-005 contract: the docked head card
+    The ordering encodes the claim-strength contract: the docked head card
     outranks every automatic focus mover; chat-input convenience is
     the weakest request and loses to any pending stronger request or active
     stronger claim.

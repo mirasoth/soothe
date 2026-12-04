@@ -106,7 +106,7 @@ This document defines the terminology and naming conventions used in this projec
 | Term | Definition | Introduced In |
 |------|------------|---------------|
 | Loop-Rail Mode | Job-scoped, event-driven autonomous operation (dreaming retired; no-rail jobs use CE opportunistic dispatch). | RFC-203, RFC-LOOP-017 |
-| Dreaming Mode | *(Retired — IG-LOOP-013)* Legacy idle state for memory consolidation, indexing, goal anticipation, and health monitoring. No-rail jobs now use CE opportunistic dispatch. | RFC-203 |
+| Dreaming Mode | *(Retired — IG-779)* Legacy idle state for memory consolidation, indexing, goal anticipation, and health monitoring. No-rail jobs now use CE opportunistic dispatch. | RFC-203 |
 | Consensus Loop | Layer 3 validation of Layer 2 completion judgment with send-back capability and budget. | RFC-203 |
 | Send-Back Budget | Per-goal limit on Layer 3 rejections (default: 3 rounds). Independent from Layer 2 iteration budget. | RFC-203 |
 | Channel Protocol | Message-centric protocol for user ↔ Soothe communication. Loop-rail control uses HTTP REST; platform channels use RFC-DAEM-008. | RFC-203 |

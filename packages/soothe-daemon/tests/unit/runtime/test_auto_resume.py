@@ -450,7 +450,7 @@ async def test_peek_clarification_pending_swallows_checkpointer_errors() -> None
 
 
 def test_auto_resume_on_start_defaults_true() -> None:
-    """IG-DAEM-004: restarted daemons resume incomplete loops without opt-in."""
+    """IG-807: restarted daemons resume incomplete loops without opt-in."""
     from soothe.config.models import LoopCheckpointConfig
 
     assert LoopCheckpointConfig().auto_resume_on_start is True

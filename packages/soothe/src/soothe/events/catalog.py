@@ -74,7 +74,7 @@ TOOL_AUTO_GATE_REJECTED = "soothe.internal.tool.auto_gate.rejected"
 # `clarification_history` so later veritas calls see prior gate answers.
 CLARIFICATION_AUTO_ANSWERED = "soothe.internal.clarification.auto_answered"
 
-# ask_user channel closure (IG-LOOP-018) — emitted whenever an ask_user
+# ask_user channel closure (IG-797) — emitted whenever an ask_user
 # question terminates WITHOUT an answer: bypass defer sentinel, autopilot
 # opt-in retry, human dismissal, or a malformed ask_user call. kind carries
 # the outcome; questions previews make parked/lost questions greppable.

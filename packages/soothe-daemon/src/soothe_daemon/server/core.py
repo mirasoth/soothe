@@ -769,7 +769,7 @@ class SootheDaemon(DaemonHandlersMixin):
             if self._event_size_stats is not None:
                 self._event_size_stats_task = asyncio.create_task(self._periodic_event_size_stats())
 
-            # IG-DAEM-004: re-enqueue durable loop inputs that never reached a
+            # IG-807: re-enqueue durable loop inputs that never reached a
             # worker in the previous run, before auto-resume classification so
             # real user intent runs ahead of the synthetic resume prompt.
             try:
@@ -829,7 +829,7 @@ class SootheDaemon(DaemonHandlersMixin):
             raise
 
     def daemon_info(self) -> dict[str, Any]:
-        """Build the `daemon_info` RPC result (IG-DAEM-004).
+        """Build the `daemon_info` RPC result.
 
         `daemon_id` is stable for one daemon process lifetime (`pid:start_time`)
         so clients can detect a daemon restart by comparing it across
@@ -1505,7 +1505,7 @@ class SootheDaemon(DaemonHandlersMixin):
 
         await self._loop_input_dispatcher.shutdown()
 
-        # IG-DAEM-004: persist per-loop outbound event seq so the counter does
+        # IG-807: persist per-loop outbound event seq so the counter does
         # not rewind across restarts (client seq floors are process-local).
         try:
             await self._query_engine.flush_loop_seqs()

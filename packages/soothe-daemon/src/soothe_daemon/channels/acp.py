@@ -3379,7 +3379,7 @@ class ACPChannel(Channel):
         if not isinstance(questions, list) or not questions:
             return False
 
-        # IG-SLP-017: a confident veritas answer rides on the event as a
+        # IG-816: a confident veritas answer rides on the event as a
         # proposal; it applies when the client does not answer in time.
         auto_answer, confirm_timeout_s = _auto_answer_from_event(data, len(questions))
 

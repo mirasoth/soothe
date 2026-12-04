@@ -8,7 +8,7 @@
 **Authors**: Soothe Team
 **Updated**: 2026-08-24
 **Depends on**: RFC-PLUG-003, RFC-LOOP-023, RFC-LOOP-025
-**Related**: RFC-CORE-007, RFC-CLNT-009, IG-656, IG-LOOP-003
+**Related**: RFC-CORE-007, RFC-CLNT-009, IG-656, IG-760
 
 ## Abstract
 
@@ -189,7 +189,7 @@ Parsing uses case-insensitive prefixes on Q1 (`approve`, `reject`,
    approved plan grounds the root THREAD via a follow-on exec goal).
    More comments revises the plan and asks again.
 5. Non-planner intake wires still route directly to `goal_completion` (no review gate).
-6. **Reentrant state (IG-LOOP-003):** `plan_review_comments` MUST be persisted in
+6. **Reentrant state (IG-760):** `plan_review_comments` MUST be persisted in
    the `pending_clarification` channel (not just scratch) so a worker crash
    during refinement synthesis doesn't lose the user's comments. A cancel
    during synthesis cancels the in-flight LLM call, not the goal's

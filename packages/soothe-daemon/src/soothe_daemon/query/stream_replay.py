@@ -1,4 +1,4 @@
-"""Per-loop outbound stream replay buffer (IG-DAEM-004 follow-up).
+"""Per-loop outbound stream replay buffer.
 
 Keeps a bounded, in-memory ring of recent client-visible frames (post
 seq-stamping) per loop so a reconnecting client can resume the stream from its

@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 ATTACHMENTS_DIR = ".soothe/cache/attachments"
 """Workspace-relative directory where wire attachments are landed.
 
-Engine-local cache under the `.soothe/` private namespace (IG-CORE-013):
+Engine-local cache under the `.soothe/` private namespace:
 excluded from workspace sync (`ENGINE_SKIP_PREFIXES`) and hidden from agent
 file listings; TTL pruning is the only GC.
 """
