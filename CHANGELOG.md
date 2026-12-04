@@ -7,13 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.8] - 2026-12-04
+
 ### Fixed
 
-- A goal that keeps executing new steps after an answered mid-goal clarification now completes normally — the stale answer no longer parks a "Draft a plan / Execute in agent mode" follow-on bar for already-performed work and the goal boundary commits `completed` instead of `handed_off`.
+- A goal that keeps executing new steps after an answered mid-goal clarification now completes normally: the stale answer no longer parks a "Draft a plan / Execute in agent mode" follow-on bar for already-performed work, and the goal boundary commits `completed` instead of `handed_off`.
 
 ### Changed
 
 - The nano floor rises to `soothe-nano>=2.1.11`, which runs path-coupled vision tools (`analyze_image`, `extract_text_from_image`) inside the sandbox instead of falling back to the host filesystem, so guest paths no longer fail in an isolated sandbox.
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.4.7...v1.4.8
 
 ## [1.4.7] - 2026-12-03
 
