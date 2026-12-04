@@ -287,6 +287,52 @@ async def test_focus_returns_to_input_via_tab() -> None:
         assert app.focused is not card
 
 
+@pytest.mark.asyncio
+async def test_pop_releases_head_claim_so_chat_input_can_refocus() -> None:
+    """Regression (Critical): the popped head's APPROVAL_HEAD claim must be
+    released before the card is removed from the dock list.
+
+    The answered card is re-mounted into the transcript (still mounted), so
+    the coordinator's unmounted-claim pruning never fires. If pop_card keeps
+    the claim, every later CHAT_INPUT refocus is silently dropped forever.
+    """
+    from textual.widgets import TextArea
+
+    from soothe_cli.tui.focus import FocusPriority
+
+    class _ClaimApp(_DockApp):
+        def compose(self) -> ComposeResult:
+            with Vertical():
+                yield self.dock
+                yield TextArea(id="chat-input")
+
+    app = _ClaimApp()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        dock = app.dock
+        coordinator = app._focus_coordinator
+        card = _card("run_command", 0)
+        await dock.push_card(card)
+        await pilot.pause()
+
+        # While pending, the strong claim blocks the weak chat-input request.
+        chat = app.query_one("#chat-input", TextArea)
+        assert not coordinator.request_focus(chat, FocusPriority.CHAT_INPUT, reason="test")
+
+        # Answer: pop the head, then re-mount it into the transcript (the
+        # production relocation in _handle_clarification_submitted).
+        assert await dock.pop_card(card) is True
+        await app.mount(card)
+        await pilot.pause()
+        assert card.is_mounted
+
+        # The claim is gone: the weaker chat-input refocus is no longer blocked.
+        assert coordinator.request_focus(chat, FocusPriority.CHAT_INPUT, reason="test")
+        for _ in range(3):
+            await pilot.pause(0.05)
+        assert app.focused is chat
+
+
 # ---------------------------------------------------------------------------
 # Focus restoration vs. autofocus: cursor reactivation must not steal
 # ---------------------------------------------------------------------------
@@ -584,6 +630,62 @@ async def test_second_answer_during_resume_turn_is_rejected() -> None:
     assert app.sent == []
     assert adapter._approval_dock.popped == []
     assert adapter._clarification_pending is True
+
+
+@pytest.mark.asyncio
+async def test_finalize_during_resume_turn_rearms_card() -> None:
+    """Regression (Major): a human submit refused during a resume turn must
+    not leave a disabled, unanswerable card.
+
+    Goes through the real ``_finalize()`` path (which disables the widget and
+    posts ``Submitted(widget=self)``), unlike the synthetic-event test above.
+    The guard must call ``rearm_submission()`` so the answer is not lost and
+    the card can be submitted again once the resume turn finishes.
+    """
+    from soothe_cli.tui.app._execution import _ExecutionMixin
+
+    class _Harness(_RelocationHarness, _ExecutionMixin):
+        pass
+
+    app = _Harness()
+    app._agent_running = True
+    adapter = app._ui_adapter
+
+    widget = StructuredAskUserWidget(
+        step_id="step-0",
+        questions=[
+            {
+                "question": "Approve this tool call?",
+                "header": "Tool approval",
+                "options": [{"label": "Approve"}, {"label": "Reject"}],
+            }
+        ],
+        origin_node="tool_approval",
+        allow_custom=False,
+        id="card-0",
+    )
+    adapter._clarification_input_by_step["step-0"] = widget
+
+    # _finalize sets the submitted/disabled state and posts Submitted(widget=self).
+    widget._finalize()  # noqa: SLF001
+    assert widget._submitted is True  # noqa: SLF001
+    assert widget.has_class("is-submitted")
+
+    event = StructuredAskUserWidget.Submitted(
+        step_id="step-0",
+        questions=widget._questions,  # noqa: SLF001
+        answers=list(widget._answers),  # noqa: SLF001
+        widget_id="card-0",
+        origin_node="tool_approval",
+        widget=widget,
+    )
+    await app.on_structured_ask_user_widget_submitted(event)
+
+    # No answer was sent, and the card is answerable again.
+    assert app.sent == []
+    assert adapter._approval_dock.popped == []
+    assert widget._submitted is False  # noqa: SLF001
+    assert not widget.has_class("is-submitted")
 
 
 @pytest.mark.asyncio

@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The follow-up bar after an answered clarification is now keyboard-driven: the mounting surface claims focus through the focus coordinator (same contract as the docked ask card), so ↑/↓/Enter/Esc answer it without a click, and the bar no longer persists an "[Unknown widget: ModeFollowUpBar]" junk row into the transcript store (loop 6f79).
+- Restore keyboard focus to the chat input after an operator answers a docked approval or ask card, instead of leaving it stuck on the decided card.
+- Keep an operator's answer and allow re-submission when it arrives during a clarification-resume turn, instead of silently dropping it.
 
 ### Changed
 

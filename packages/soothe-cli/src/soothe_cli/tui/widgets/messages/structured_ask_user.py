@@ -33,16 +33,18 @@ from soothe_cli.display.markdown_theme import (
 )
 from soothe_cli.settings import get_glyphs
 from soothe_cli.tui.focus import FocusPriority
+from soothe_cli.tui.hitl_vocabulary import (
+    APPROVE_LABEL,
+    APPROVE_REMEMBER_LABEL,
+    HITL_ORIGINS,
+    ORIGIN_PLAN_MODE_REVIEW,
+    ORIGIN_TOOL_APPROVAL,
+    REFINE_LABEL,
+    REJECT_LABEL,
+)
 from soothe_cli.tui.widgets.clipboard import screen_has_text_selection
 
 logger = logging.getLogger(__name__)
-
-# Wire origin constants (mirror host ORIGIN_* constants). CLI must not import
-# soothe host packages; keep the wire strings local.
-_ORIGIN_PLAN_MODE_REVIEW = "plan_mode_review"
-_ORIGIN_TOOL_APPROVAL = "tool_approval"
-
-_HITL_ORIGINS: frozenset[str] = frozenset({_ORIGIN_PLAN_MODE_REVIEW, _ORIGIN_TOOL_APPROVAL})
 
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n.*?\n---\s*\n?", re.DOTALL)
 
@@ -512,6 +514,7 @@ class StructuredAskUserWidget(Vertical):
             widget_id: str,
             origin_node: str = "",
             source: str = "human",
+            widget: StructuredAskUserWidget | None = None,
         ) -> None:
             super().__init__()
             self.step_id = step_id
@@ -522,6 +525,9 @@ class StructuredAskUserWidget(Vertical):
             # "veritas" when the submitted answers are the untouched veritas
             # proposal (confirm window expired or explicitly confirmed).
             self.source = source
+            # The emitting card, so a refused submit can be re-armed instead
+            # of leaving a disabled card whose answer is silently lost.
+            self.widget = widget
 
     class AutoConfirmExpired(Message):
         """The confirm window ran out with the proposal untouched."""
@@ -717,15 +723,15 @@ class StructuredAskUserWidget(Vertical):
     @property
     def _is_hitl(self) -> bool:
         """True for plan-review and tool-approval origins."""
-        return self._origin_node in _HITL_ORIGINS
+        return self._origin_node in HITL_ORIGINS
 
     @property
     def _is_plan_review(self) -> bool:
-        return self._origin_node == _ORIGIN_PLAN_MODE_REVIEW
+        return self._origin_node == ORIGIN_PLAN_MODE_REVIEW
 
     @property
     def _is_tool_approval(self) -> bool:
-        return self._origin_node == _ORIGIN_TOOL_APPROVAL
+        return self._origin_node == ORIGIN_TOOL_APPROVAL
 
     @property
     def _num_questions(self) -> int:
@@ -900,11 +906,11 @@ class StructuredAskUserWidget(Vertical):
                     # batched calls got which decision.
                     for i in range(self._num_questions):
                         action = self._answers[i] if i < len(self._answers) else ""
-                        if action == "Approve":
+                        if action == APPROVE_LABEL:
                             display = "Approved"
-                        elif action == "Approve & remember":
+                        elif action == APPROVE_REMEMBER_LABEL:
                             display = "Approved (remember)"
-                        elif action == "Reject":
+                        elif action == REJECT_LABEL:
                             display = "Rejected"
                         else:
                             display = action or "—"
@@ -920,11 +926,11 @@ class StructuredAskUserWidget(Vertical):
                 display_action = answer
                 # Tool-approval "Approve" reads as past-tense "Approved";
                 # "Approve & remember" marks the loop-scoped grant.
-                if self._is_tool_approval and answer == "Approve":
+                if self._is_tool_approval and answer == APPROVE_LABEL:
                     display_action = "Approved"
-                elif self._is_tool_approval and answer == "Approve & remember":
+                elif self._is_tool_approval and answer == APPROVE_REMEMBER_LABEL:
                     display_action = "Approved (remember)"
-                shows_comments = comments and answer in ("Refine", "Edit")
+                shows_comments = comments and answer == REFINE_LABEL
                 summary = f"{display_action}: {comments}" if shows_comments else display_action
                 yield Static(
                     f"{gutter}[{summary}]",
@@ -1564,11 +1570,11 @@ class StructuredAskUserWidget(Vertical):
                     # Multi-tool gate: mirror the per-tool history rows.
                     for i in range(self._num_questions):
                         action = self._answers[i] if i < len(self._answers) else ""
-                        if action == "Approve":
+                        if action == APPROVE_LABEL:
                             display = "Approved"
-                        elif action == "Approve & remember":
+                        elif action == APPROVE_REMEMBER_LABEL:
                             display = "Approved (remember)"
-                        elif action == "Reject":
+                        elif action == REJECT_LABEL:
                             display = "Rejected"
                         else:
                             display = action or "—"
@@ -1584,11 +1590,11 @@ class StructuredAskUserWidget(Vertical):
                 action = answers[0] if answers else ""
                 comments = answers[1] if len(answers) > 1 else ""
                 display_action = action
-                if self._is_tool_approval and action == "Approve":
+                if self._is_tool_approval and action == APPROVE_LABEL:
                     display_action = "Approved"
-                elif self._is_tool_approval and action == "Approve & remember":
+                elif self._is_tool_approval and action == APPROVE_REMEMBER_LABEL:
                     display_action = "Approved (remember)"
-                shows_comments = comments and action in ("Refine", "Edit")
+                shows_comments = comments and action == REFINE_LABEL
                 summary = f"{display_action}: {comments}" if shows_comments else display_action
                 box.mount(
                     Static(
@@ -1711,8 +1717,27 @@ class StructuredAskUserWidget(Vertical):
                 widget_id=self._widget_id,
                 origin_node=self._origin_node,
                 source=self._answer_source(),
+                widget=self,
             )
         )
+
+    def rearm_submission(self) -> None:
+        """Undo a rejected ``_finalize`` so the card stays answerable.
+
+        A submit post can be refused downstream (e.g. a resume turn is still
+        in flight). ``_finalize`` has already disabled the card, so the handler
+        calls this to restore the interactive state instead of leaving a dead
+        card whose answer is silently lost. The collected answers remain
+        selected so the operator can simply submit again.
+        """
+        if not self._submitted:
+            return
+        self._submitted = False
+        self.remove_class("is-submitted")
+        with suppress(Exception):
+            self._refresh_title()
+            self._refresh_answered_summary()
+            self._refresh_confirm_line()
 
     def _abandon(self) -> None:
         """Post Submitted with empty answers."""
@@ -1732,6 +1757,7 @@ class StructuredAskUserWidget(Vertical):
                 answers=[],
                 widget_id=self._widget_id,
                 origin_node=self._origin_node,
+                widget=self,
             )
         )
 
@@ -2089,5 +2115,6 @@ class StructuredAskUserWidget(Vertical):
                 answers=answers,
                 widget_id=self._widget_id,
                 origin_node=self._origin_node,
+                widget=self,
             )
         )

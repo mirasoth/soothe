@@ -38,6 +38,7 @@ from soothe_cli.tui.app._types import (
     InputMode,
     QueuedMessage,
 )
+from soothe_cli.tui.hitl_vocabulary import APPROVE_LABEL, ORIGIN_PLAN_MODE_REVIEW
 from soothe_cli.tui.widgets.chat_input import ChatInput
 from soothe_cli.tui.widgets.messages import (
     AppMessage,
@@ -229,6 +230,7 @@ class _ExecutionMixin:
             answers=list(event.answers),
             origin_node=getattr(event, "origin_node", "") or "",
             source=getattr(event, "source", "human") or "human",
+            widget=getattr(event, "widget", None),
         )
 
     async def on_structured_ask_user_widget_auto_confirm_expired(
@@ -256,6 +258,7 @@ class _ExecutionMixin:
         answers: list[str],
         origin_node: str = "",
         source: str = "human",
+        widget: Any = None,  # noqa: ANN401
     ) -> None:
         """Forward clarification answers to the daemon so the loop graph resumes."""
         adapter = self._ui_adapter
@@ -263,7 +266,13 @@ class _ExecutionMixin:
             return
         # One answer in flight at a time: a second decision during the resume
         # turn would start a second agent worker and overwrite the answer list.
+        # The emitting card has already disabled itself in _finalize, so restore
+        # it here instead of leaving a dead card whose answer is silently lost
+        # (symmetric with AutoConfirmExpired's confirm-timer re-arm).
         if getattr(self, "_agent_running", False):
+            rearm = getattr(widget, "rearm_submission", None)
+            if rearm is not None:
+                rearm()
             self.notify(
                 "Wait for the current answer to finish before deciding the next approval.",
                 severity="warning",
@@ -383,7 +392,7 @@ class _ExecutionMixin:
         # this composer flip just aligns the badge for the user's next manual
         # input and is not the execution mechanism.
         first_answer = str(non_empty[0]).strip()
-        if origin_node == "plan_mode_review" and first_answer == "Approve":
+        if origin_node == ORIGIN_PLAN_MODE_REVIEW and first_answer == APPROVE_LABEL:
             mode = await self._resolve_default_clarification_mode()
             self._composer_mode = mode
             if self._status_bar is not None:

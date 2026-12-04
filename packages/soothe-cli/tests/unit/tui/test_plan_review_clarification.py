@@ -81,10 +81,11 @@ def test_tool_approval_wire_content_multi_tool_not_refinement() -> None:
         clarification_wire_content(["Approve", "Reject"], origin_node="tool_approval")
         == "A1: Approve | A2: Reject"
     )
-    # Edit prose still carries as refinement.
+    # "Edit" is dead: the host never emits it, so it is no longer a selector
+    # action and falls through to the per-answer summary (Rule 19).
     assert clarification_wire_content(
         ["Edit", "drop the --force"], origin_node="tool_approval"
-    ) == ("Tool approval: Edit — drop the --force")
+    ) == ("A1: Edit | A2: drop the --force")
 
 
 def test_tool_approval_wire_content_remember() -> None:

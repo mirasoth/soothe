@@ -6,8 +6,12 @@ keep the execution mixin focused on agent execution and message routing.
 
 from __future__ import annotations
 
-_PLAN_REVIEW_ACTIONS = frozenset({"Approve", "Reject", "Refine"})
-_TOOL_APPROVAL_ACTIONS = frozenset({"Approve", "Reject", "Edit", "Approve & remember"})
+from soothe_cli.tui.hitl_vocabulary import (
+    ALL_DECISION_ACTIONS,
+    ORIGIN_TOOL_APPROVAL,
+    PLAN_REVIEW_PREFIX,
+    TOOL_APPROVAL_PREFIX,
+)
 
 
 def clarification_wire_content(answers: list[str], *, origin_node: str = "") -> str:
@@ -25,21 +29,19 @@ def clarification_wire_content(answers: list[str], *, origin_node: str = "") -> 
     if not non_empty:
         return ""
     first = str(answers[0]).strip() if answers else ""
-    is_tool_approval = origin_node == "tool_approval"
-    is_selector_action = first in _PLAN_REVIEW_ACTIONS or first in _TOOL_APPROVAL_ACTIONS
+    is_tool_approval = origin_node == ORIGIN_TOOL_APPROVAL
+    is_selector_action = first in ALL_DECISION_ACTIONS
     if is_selector_action:
         # Origin-aware prefix; when origin is unknown (legacy caller), default
         # to "Plan review" to preserve the pre-RFC behavior where the action
         # label alone selected the plan-review prefix.
-        prefix = "Tool approval" if is_tool_approval else "Plan review"
+        prefix = TOOL_APPROVAL_PREFIX if is_tool_approval else PLAN_REVIEW_PREFIX
         second = str(answers[1]).strip() if len(answers) > 1 else ""
         # answers[1] is refinement text only when it is not itself an action
         # token — multi-tool gates emit one decision per tool and a trailing
         # comment rides after all decision slots. For multi-tool batches,
         # fall through to the per-answer summary so every decision shows.
-        is_refinement_slot = bool(second) and second not in (
-            _PLAN_REVIEW_ACTIONS | _TOOL_APPROVAL_ACTIONS
-        )
+        is_refinement_slot = bool(second) and second not in ALL_DECISION_ACTIONS
         if is_refinement_slot:
             return f"{prefix}: {first} — {second}"
         if not second:

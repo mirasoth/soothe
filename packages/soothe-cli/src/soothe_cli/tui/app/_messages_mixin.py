@@ -26,6 +26,7 @@ from soothe_cli.tui.app._types import (
     _LoopHistoryPayload,
 )
 from soothe_cli.tui.focus import FocusPriority
+from soothe_cli.tui.hitl_vocabulary import HITL_ORIGINS
 from soothe_cli.tui.widgets.file_change_preview import FileChangePreviewWidget
 from soothe_cli.tui.widgets.messages import (
     AppMessage,
@@ -1397,10 +1398,7 @@ class _MessagesMixin:
             if getattr(message, "_submitted", False):
                 continue
             # String compare — avoid MagicMock truthiness on property access in tests.
-            if getattr(message, "_origin_node", None) in (
-                "plan_mode_review",
-                "tool_approval",
-            ):
+            if getattr(message, "_origin_node", None) in HITL_ORIGINS:
                 return message
         return None
 

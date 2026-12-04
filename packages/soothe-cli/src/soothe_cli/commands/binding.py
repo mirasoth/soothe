@@ -9,6 +9,15 @@ from typing import TYPE_CHECKING, Any
 
 from soothe_client.display.transcript_types import MessageData, MessageType
 
+from soothe_cli.tui.hitl_vocabulary import (
+    APPROVE_LABEL,
+    APPROVE_REMEMBER_LABEL,
+    ORIGIN_PLAN_MODE_REVIEW,
+    ORIGIN_TOOL_APPROVAL,
+    REFINE_LABEL,
+    REJECT_LABEL,
+)
+
 if TYPE_CHECKING:
     from textual.widget import Widget
 
@@ -149,25 +158,33 @@ def message_to_widget(data: MessageData) -> Widget:
             action = data.plan_review_action or ""
             comments = data.plan_review_comments or ""
             pending = not action.strip()
-            origin = data.plan_origin_node or "plan_mode_review"
-            is_tool_approval = origin == "tool_approval"
-            refine_label = "Edit" if is_tool_approval else "Refine"
+            origin = data.plan_origin_node or ORIGIN_PLAN_MODE_REVIEW
+            is_tool_approval = origin == ORIGIN_TOOL_APPROVAL
+            # Host emits only Approve / Approve & remember / Reject for tool
+            # approvals and Approve / Reject / Refine for plan review — the
+            # "Edit" option was never produced by any host surface.
+            options = [
+                {"label": APPROVE_LABEL, "description": "Accept and proceed."},
+                {"label": REJECT_LABEL, "description": "Reject."},
+            ]
+            if is_tool_approval:
+                options.insert(
+                    1, {"label": APPROVE_REMEMBER_LABEL, "description": "Approve and remember."}
+                )
+            else:
+                options.append({"label": REFINE_LABEL, "description": "Request changes."})
             question_spec = {
                 "question": "Action for this plan: Approve, Reject, or Refine?"
                 if not is_tool_approval
                 else "Approve this tool call?",
                 "header": "Plan review" if not is_tool_approval else "Tool approval",
-                "options": [
-                    {"label": "Approve", "description": "Accept and proceed."},
-                    {"label": "Reject", "description": "Reject."},
-                    {"label": refine_label, "description": "Request changes."},
-                ],
+                "options": options,
             }
             comment_option_index = next(
                 (
                     i
                     for i, opt in enumerate(question_spec["options"])
-                    if str(opt.get("label", "")).lower() in ("refine", "edit")
+                    if str(opt.get("label", "")).lower() == REFINE_LABEL.lower()
                 ),
                 None,
             )
@@ -229,8 +246,8 @@ def message_from_widget(widget: Widget) -> MessageData:
 
     if isinstance(widget, StructuredAskUserWidget):
         origin = widget._origin_node or ""  # noqa: SLF001
-        is_plan_review = origin == "plan_mode_review"
-        is_tool_approval = origin == "tool_approval"
+        is_plan_review = origin == ORIGIN_PLAN_MODE_REVIEW
+        is_tool_approval = origin == ORIGIN_TOOL_APPROVAL
         is_hitl = is_plan_review or is_tool_approval
         hitl_questions = list(getattr(widget, "_questions", []) or [])  # noqa: SLF001
         multi_tool = is_tool_approval and len(hitl_questions) > 1
@@ -247,11 +264,11 @@ def message_from_widget(widget: Widget) -> MessageData:
                 for i, q in enumerate(hitl_questions):
                     header = q.get("header", "") if isinstance(q, dict) else str(q)
                     ans = widget._answers[i] if i < len(widget._answers) else ""  # noqa: SLF001
-                    if ans == "Approve":
+                    if ans == APPROVE_LABEL:
                         verdict = "approved"
-                    elif ans == "Approve & remember":
+                    elif ans == APPROVE_REMEMBER_LABEL:
                         verdict = "approved (remember)"
-                    elif ans == "Reject":
+                    elif ans == REJECT_LABEL:
                         verdict = "rejected"
                     else:
                         verdict = ans.strip().lower() or "no decision"
@@ -270,20 +287,16 @@ def message_from_widget(widget: Widget) -> MessageData:
             action = widget._answers[0] if widget._answers else ""  # noqa: SLF001
             comments = widget._answers[1] if len(widget._answers) > 1 else ""  # noqa: SLF001
             if is_tool_approval:
-                if action == "Reject":
+                if action == REJECT_LABEL:
                     content = "Tool action rejected"
-                elif action == "Edit":
-                    content = (
-                        f"Tool edit requested: {comments}" if comments else "Tool edit requested"
-                    )
-                elif action == "Approve & remember":
+                elif action == APPROVE_REMEMBER_LABEL:
                     content = "Tool action approved (loop grant recorded)"
                 else:
                     content = "Tool action approved"
             else:
-                if action == "Reject":
+                if action == REJECT_LABEL:
                     content = "Plan rejected"
-                elif action == "Refine":
+                elif action == REFINE_LABEL:
                     content = (
                         f"Plan refinement requested: {comments}"
                         if comments
@@ -317,7 +330,10 @@ def message_from_widget(widget: Widget) -> MessageData:
                 )
                 return MessageData(type=MessageType.APP, content=content, id=widget_id)
             else:
-                content = "Tool approval: awaiting Approve / Edit / Reject"
+                content = (
+                    f"Tool approval: awaiting {APPROVE_LABEL} / "
+                    f"{APPROVE_REMEMBER_LABEL} / {REJECT_LABEL}"
+                )
             return MessageData(
                 type=MessageType.PLAN_REVIEW,
                 content=content,

@@ -30,24 +30,26 @@ of the message area, directly above the queued-goals bar:
 - On a decision, the submitted card **moves into the transcript** as the record
   (same rendering path as reconnect hydration), and the next queued card is
   promoted to interactive **at turn end** (one answer in flight at a time).
-- Focus never auto-steals; `Ctrl+R` jumps into the dock (mirrors `Ctrl+Q` for the
-  queue bar), so queued goals stay typable while approvals pend.
-  **Exception (2026-11-25)**: in manual composer mode, a tool-approval head
-  card takes keyboard focus when it lands (and on promote) — the operator is
-  the sole decision maker there. Clicking the chat input or Tab returns
-  focus; auto/bypass/plan/ask and non-tool-approval cards never steal focus.
-  Cursor reactivation at turn/shell teardown (`set_cursor_active(True)`) also
-  honors the pending card: cursor reactivation is a weakest-authority
-  CHAT_INPUT request through the focus coordinator, which the card's active
-  protected-region claim drops (see §3.6; the former
-  `_manual_tool_approval_pending` guard helper was superseded and removed).
+- The interactive head card takes keyboard focus when it lands (and on
+  promote) — `_autofocus_head` focuses every docked head card unconditionally,
+  regardless of origin (plan review / ask_user / tool approval) or composer
+  mode (auto/bypass/plan/ask/manual). The operator is the decider for any
+  pending card, so focus moves to it as soon as it becomes interactive.
+  `Ctrl+R` (mirrors `Ctrl+Q` for the queue bar) is still available to jump
+  back into the dock, and clicking the chat input or Tab returns focus —
+  user moves always win. Cursor reactivation at turn/shell teardown
+  (`set_cursor_active(True)`) also honors the pending card: cursor
+  reactivation is a weakest-authority CHAT_INPUT request through the focus
+  coordinator, which the card's active protected-region claim drops (see
+  §3.6; the former `_manual_tool_approval_pending` guard helper was
+  superseded and removed).
 
 ### 1.2 Decisions (user-approved)
 
 | Decision | Choice |
 |---|---|
 | Ordering of multiple approvals | Head-first in the UI; queued cards render as waiting rows. No wire changes. |
-| Focus while pending | Keybinding entry (`Ctrl+R` / click); no focus steal, ever. |
+| Focus while pending | The head card autofocuses on push/promote for all origins and modes (`_autofocus_head`); `Ctrl+R` / click / Tab re-enter or move focus, user moves always win. |
 | Transcript record | The submitted card itself relocates into `#messages` (answered state renders per-tool history rows, identical to reconnect hydration). |
 
 ### 1.3 Out of Scope
@@ -110,8 +112,17 @@ after promotion.
 - The widget's on-mount auto-focus, 600 ms robust-focus pin, and 200 ms focus
   guard are **removed** (`_start_focus_guard` / `_stop_focus_guard` /
   `_schedule_robust_focus` / `_focus_guard_timer` / `_focus_drifted` become dead
-  and are deleted — Rule 19). `_schedule_focus` stays (option/footer navigation).
-- App binding `Ctrl+R → action_focus_approvals` mirrors `Ctrl+Q → focus_queued_goals`.
+  and are deleted — Rule 19). The widget itself never self-focuses on mount;
+  `_schedule_focus` stays (option/footer navigation).
+- Autofocus is owned by the dock, not the widget: `ApprovalDockBar._autofocus_head`
+  focuses the interactive head card on push and on promote for **all** origins
+  and composer modes (see §3.6). The request is routed through the focus
+  coordinator and the head card is claimed as a protected region, so weaker
+  automatic moves (turn teardown chat-input refocus) cannot steal focus back
+  until the card is answered.
+- App binding `Ctrl+R → action_focus_approvals` mirrors `Ctrl+Q → focus_queued_goals`
+  (re-enter the dock); clicking the chat input or Tab moves focus away — user
+  moves always win.
 - After a decision, focus returns to the chat input (existing behavior).
 
 ---
@@ -169,18 +180,18 @@ teardown refocus that fired later, and fixed delays duplicated/conflicted with
 plan-review and approval-option focus. Replaced by one app-level arbiter,
 `FocusCoordinator` (instantiated in `SootheApp.__init__`):
 
-- **Priorities** (`FocusPriority`, lower = stronger): `APPROVAL_HEAD` (manual
-  tool-approval head card) > `CLARIFICATION_INPUT` (plan-review / ask_user
+- **Priorities** (`FocusPriority`, lower = stronger): `APPROVAL_HEAD` (docked
+  head card, any origin/mode) > `CLARIFICATION_INPUT` (plan-review / ask_user
   answer fields) > `PRIMARY_INPUT` (lone non-chat input) > `CHAT_INPUT`
   (default convenience). Modal screens are outside the model.
 - **Convergence, not fixed delays**: `request_focus(widget, priority)` focuses
   immediately, verifies ownership (target or subtree holds `app.focused`), and
   retries — 3 `call_after_refresh` attempts, then 50 ms timers — within a 1 s
   wall-clock deadline; expiry, target removal, modal open, or supersession all
-  cancel cleanly. This is what fixes the manual approval card: a request that
+  cancel cleanly. This is what fixes the docked head card: a request that
   cannot land yet is never lost.
-- **Protected regions**: the dock `claim_region(head, APPROVAL_HEAD)` on
-  manual-mode tool-approval push/promote and `release_region` on pop/clear.
+- **Protected regions**: the dock `claim_region(head, APPROVAL_HEAD)` on every
+  head push/promote (all origins/modes) and `release_region` on pop/clear.
   While a stronger claim is active, weaker requests are dropped outright (not
   just delayed), so turn teardown cannot steal focus back; the claim releases
   on answer → `focus_primary_input` works again. User moves (click, Tab,
@@ -193,17 +204,23 @@ plan-review and approval-option focus. Replaced by one app-level arbiter,
   fallback kept for harnesses), `ApprovalDockBar._autofocus_head`
   (claim + request). The app-level `_manual_tool_approval_pending` helper was
   removed (Rule 19) — the claim owns that contract now.
-- IG-796 contract unchanged: cards never steal focus on mount outside the
-  manual tool-approval exception; focus returns via answering/click/Tab/Ctrl+R.
+- IG-796 contract: the widget never self-focuses on mount, but the dock
+  autofocuses the interactive head card on push/promote for all origins and
+  modes; focus returns via answering/click/Tab/Ctrl+R. The former
+  manual-mode-only tool-approval exception no longer applies — autofocus is
+  unconditional.
 
 ---
 
 ## 4. Tests
 
 - New `tests/unit/tui/test_approval_dock.py`: push/dedup/head-first, pop +
-  promote, header count, clear_pending, no focus steal, `Ctrl+R` action,
-  manual-mode head autofocus (incl. the chat-refocus race), cursor-reactivation
-  contract via the coordinator claim.
+  promote, header count, clear_pending, `Ctrl+R` action, head autofocus on
+  push/promote for all origins and modes (`test_push_autofocuses_head_card`,
+  `test_tool_approval_autofocuses_head`, `test_ask_user_card_autofocuses`,
+  `test_promoted_card_autofocuses`), submitted-card re-push does not steal
+  focus, chat-refocus race + cursor-reactivation contract via the coordinator
+  claim (incl. `test_cursor_reactivation_blocked_by_pending_card_in_auto_mode`).
 - New `tests/unit/tui/test_focus_coordinator.py`: priority arbitration, pending
   replacement, claim block/release, convergence-after-focusable, cancel,
   modal drop, unmount self-heal, bounded deadline expiry.

@@ -21,6 +21,10 @@ from textual.containers import Vertical
 from textual.widgets import Static
 
 from soothe_cli.tui.focus import FocusCoordinator, FocusPriority
+from soothe_cli.tui.hitl_vocabulary import (
+    ORIGIN_PLAN_MODE_REVIEW,
+    ORIGIN_TOOL_APPROVAL,
+)
 
 __all__ = ["ApprovalDockBar"]
 
@@ -51,7 +55,7 @@ def _card_label(widget: Any) -> str:
         return "approval"
     q0 = questions[0]
     header = q0.get("header", "") if isinstance(q0, dict) else str(q0)
-    if origin == "tool_approval":
+    if origin == ORIGIN_TOOL_APPROVAL:
         from soothe_cli.tui.widgets.messages.structured_ask_user import (
             tool_label_from_header,
         )
@@ -102,6 +106,8 @@ class ApprovalDockBar(Vertical):
         """Waiting row per queued (non-head) card, keyed by id(card)."""
         self._last_cap: int | None = None
         """Last applied viewport cap; None until the first clamp."""
+        self._clamp_scheduled = False
+        """True while a post-refresh clamp pass is already queued."""
 
     # ── State ────────────────────────────────────────────────────────
 
@@ -160,6 +166,15 @@ class ApprovalDockBar(Vertical):
         """
         for i, card in enumerate(self._cards):
             if card is widget:
+                # Release the popped card's protected-region claim *before*
+                # removing it: _release_claims() only walks the remaining
+                # _cards, and the card is re-mounted into the transcript (so
+                # the coordinator's unmounted-claim pruning never fires). A
+                # stale APPROVAL_HEAD claim would permanently block the
+                # weaker CHAT_INPUT refocus after every answer.
+                coordinator = self._coordinator()
+                if coordinator is not None:
+                    coordinator.release_region(card)
                 del self._cards[i]
                 self._release_claims()
                 row = self._rows.pop(id(widget), None)
@@ -237,9 +252,12 @@ class ApprovalDockBar(Vertical):
         from the live screen height minus the heights of the sibling chrome
         rows that share ``#bottom-app-container`` with the dock.
 
-        A second pass runs after refresh because sibling heights may be
-        stale during the first layout pass. Converges: the style is only
-        written when the cap actually changes.
+        A single post-refresh pass runs because sibling heights may be
+        stale during the first layout pass. ``_clamp_scheduled`` keeps at
+        most one such pass queued, so a burst of resize events (window drag)
+        cannot pile up redundant layout callbacks. Converges: the style is
+        only written when the cap actually changes, so after layout settles
+        no further pass is scheduled — at most one extra pass per cap change.
         """
         try:
             screen_h = self.screen.size.height
@@ -264,10 +282,19 @@ class ApprovalDockBar(Vertical):
             self._last_cap = cap
             self.styles.max_height = cap
             # Sibling heights may have been stale during the first layout
-            # pass; recompute once layout settles (only after a change, so
-            # this converges instead of rescheduling every refresh).
-            with suppress(Exception):
-                self.call_after_refresh(self._clamp_to_viewport)
+            # pass; recompute once layout settles. Coalesce concurrent
+            # triggers into a single queued pass via _clamp_scheduled.
+            if not self._clamp_scheduled:
+                self._clamp_scheduled = True
+                try:
+                    self.call_after_refresh(self._clamp_after_refresh)
+                except Exception:  # noqa: BLE001
+                    self._clamp_scheduled = False
+
+    def _clamp_after_refresh(self) -> None:
+        """Run the deferred clamp pass and clear the scheduling guard."""
+        self._clamp_scheduled = False
+        self._clamp_to_viewport()
 
     def _autofocus_head(self) -> None:
         """Focus the head card whenever it becomes interactive.
@@ -318,9 +345,9 @@ class ApprovalDockBar(Vertical):
             header = self.query_one("#approval-dock-header", Static)
             n = len(self._cards)
             origin = str(getattr(self._cards[0], "_origin_node", "") or "")
-            if origin == "plan_mode_review":
+            if origin == ORIGIN_PLAN_MODE_REVIEW:
                 label = "Plan review"
-            elif origin == "tool_approval":
+            elif origin == ORIGIN_TOOL_APPROVAL:
                 label = "Tool approval" if n == 1 else "Tool approvals"
             else:
                 label = "Clarification" if n == 1 else "Clarifications"
