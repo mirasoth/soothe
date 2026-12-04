@@ -303,6 +303,28 @@ class LoopInputDispatcher:
         await queue.put(message)
         return queue
 
+    async def delete_parked_follow_on(self, loop_id: str) -> int:
+        """Void durable `follow_on_park` rows for a loop (supersession).
+
+        The park is a durable dispatcher row replayed on restart, so clearing
+        only the in-memory registry would let a superseded handoff re-surface.
+        Returns the number of deleted rows.
+        """
+        store = self._durable_store()
+        if store is None:
+            return 0
+        try:
+            deleted = await store.delete_parked_follow_on(loop_id)
+        except Exception:
+            logger.warning(
+                "Durable follow-on park void failed for loop %s",
+                loop_id,
+                exc_info=True,
+            )
+            return 0
+        self._durable_pending = max(0, self._durable_pending - int(deleted))
+        return int(deleted)
+
     async def cleanup_loop(self, loop_id: str) -> None:
         """Remove queue and worker for a specific loop (loop deletion)."""
         async with self._lock:

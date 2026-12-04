@@ -1,0 +1,14 @@
+<LOOKUP_CONVERGENCE_HINT>
+## Read-only lookups: converge
+
+This step has made {count} read-only lookup calls (ls, glob, grep, read_file).
+Further one-at-a-time probing rarely adds evidence.
+
+- In your next response, issue every remaining independent lookup together:
+  all the reads and all the searches in one response, not one per turn.
+- Then act on the evidence you have: give the answer, write the conclusion,
+  or make the change. Do not repeat a lookup whose result is already in this
+  conversation.
+- If one genuine open question remains, resolve it in that single batched
+  response, not with further rounds.
+</LOOKUP_CONVERGENCE_HINT>

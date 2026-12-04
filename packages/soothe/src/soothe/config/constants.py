@@ -22,11 +22,24 @@ from soothe_nano.config.constants import (  # noqa: F401
 DEFAULT_MAX_ITERATIONS = 99
 
 # Per execute-step cap on root-graph tool results consumed from the Act stream.
-# Simple tasks may decompose mid-step: the model gathers evidence, then invokes
-# decompose_task to fan out subtasks when the goal is bigger than one step. 500
-# gives room for that explore→decompose trajectory; the iteration budget
-# (DEFAULT_MAX_ITERATIONS) and consecutive rate-limit gate still bound runaway.
+# Fallback for steps whose task complexity is unknown; steps with a known
+# complexity take their cap from DEFAULT_TOOL_CALL_BUDGET_BY_COMPLEXITY instead.
 DEFAULT_MAX_TOOL_CALLS_PER_STEP = 500
+
+# Per-complexity caps on tool results per execute step. A complex step is
+# expected to decompose rather than run long; its cap only leaves headroom for
+# a complex step that does not.
+DEFAULT_TOOL_CALL_BUDGET_BY_COMPLEXITY: dict[str, int] = {
+    "minimal": 25,
+    "simple": 75,
+    "complex": 300,
+}
+
+# Soft lookup guidance per execute step: a convergence hint when read-only
+# lookup calls cross each multiple of the threshold, and a batching hint after
+# this many consecutive single-lookup model waves with the same tool.
+DEFAULT_LOOKUP_CONVERGENCE_THRESHOLD = 15
+DEFAULT_LOOKUP_SERIAL_WAVE_STREAK = 3
 
 # StrangeLoop visits ~10 graph nodes per iteration; clarification rounds and
 # plan reviews add cycles that don't increment the iteration counter, so the

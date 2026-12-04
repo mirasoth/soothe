@@ -1,7 +1,7 @@
 # IG-818: Goal Status Single-Source-of-Truth
 
 **Created**: 2026-12-02
-**Status**: In Progress
+**Status**: Implemented (partial — see "Landed shape")
 **RFC**: RFC-SDK-003 §6 (Phase 5a)
 **Related**: IG-812 (clarification park integrity), IG-496 (checkpoint schema 5.0)
 **Scope**: `packages/soothe/src/soothe/sloop/`, `packages/soothe/src/soothe/context/`
@@ -9,8 +9,8 @@
 ## Problem
 
 `GoalIndexEntry.status` (checkpoint) and `GoalNode.status` (CE) form a parallel
-goal status state machine. Five files contain manual dual-write bridge code to
-keep them in sync. Two production incidents resulted from drift:
+goal status state machine. Manual dual-write bridge code kept them in sync.
+Two production incidents resulted from drift:
 
 - **bf99**: CE auto-answered while checkpoint stayed `awaiting_clarification`.
 - **6e19**: checkpoint marked `awaiting_clarification` but CE stayed `active`;
@@ -20,31 +20,47 @@ keep them in sync. Two production incidents resulted from drift:
 
 1. CE `GoalNode.status` is the sole source of truth for goal lifecycle status.
 2. `GoalIndexEntry.status` is a derived read-through cache, reconciled from CE.
-3. A single `GoalLifecycleFacade` owns all status transitions; no caller writes
-   both systems directly.
-4. Zero drift vectors remain — no dual-write sites outside the facade.
+3. A single owner owns the clarification park/resolve transitions.
+4. The park never half-writes: a CE failure leaves the checkpoint untouched,
+   and drift from a crash converges on the next load.
 
-## Scope
+## Landed shape
 
-### In
+The implementation is a **partial, differently-shaped subset** of the original
+facade plan — there is no `sloop/lifecycle/` directory and no
+`GoalLifecycleFacade` class. What shipped:
 
-- New `GoalLifecycleFacade` in `soothe/sloop/lifecycle/facade.py`
-- Status mapper in `status_vocabulary.py` (`map_ce_to_index_status`)
-- Checkpoint reconciliation on load (`sloop_manager.py`)
-- Refactor 5 dual-write call sites to delegate to the facade
-- Remove direct `state_manager.mark_goal_awaiting_clarification` /
-  `mark_goal_clarification_resolved` calls from non-facade code
+- `LoopRuntimeContext.park_for_clarification` /
+  `LoopRuntimeContext.resolve_clarification`
+  (`orchestrator/runtime_context.py`) are the single owner of the
+  clarification park/resolve transitions. Both write CE first and derive the
+  checkpoint status via `map_ce_to_index_status`; a failure propagates instead
+  of being swallowed, so the two stores cannot end up half-parked.
+- `state/status_vocabulary.py` — `map_ce_to_index_status` (CE → index mapper).
+- `strange_loop.py` — load-time reconciliation
+  (`_reconcile_goal_index_from_ce`) that persists the corrected checkpoint
+  when entries change.
+- `state/sloop_manager.py` — `mark_goal_awaiting_clarification` /
+  `mark_goal_clarification_resolved` accept a mapper-derived `status`; the
+  park's `iteration` defaults to `None` so callers that omit it preserve the
+  existing cursor.
 
-### Out
+### Explicitly out of scope (not centralized)
 
-- Eliminating `GoalIndexEntry` entirely (metrics fields remain)
-- Merging persistence stores
-- LoopState elimination (RFC-SDK-003 Phases 1–5)
-- PostgreSQL transactional bridge changes
+`complete` / `fail` / `cancel` / `interrupt` / `resume_interrupted` were never
+moved behind a facade. Direct status writes remain at:
 
-## Design
+- `strange_loop.py` (CE `activate_goal` / `cancel_goal` / `answer_clarification`
+  and `goal_record.status = ...` during goal setup and finalize),
+- `state/sloop_manager.py` (goal finalize / interrupt / force-terminal paths),
+- `stations/execute/{execute,loop_budget,max_iterations_terminal}.py`.
 
-### Status mapper
+These are **known remaining drift vectors**: goal 4 of the original plan
+("zero drift vectors remain — no dual-write sites outside the facade") is
+**not** met outside the clarification park/resolve path. A future phase that
+introduces a full lifecycle facade should absorb these sites.
+
+## Status mapper
 
 | CE status | Index status | Rationale |
 |---|---|---|
@@ -58,71 +74,31 @@ keep them in sync. Two production incidents resulted from drift:
 | `cancelled` | `cancelled` | Same |
 | `validated` | `completed` | CE-internal pre-terminal |
 
-### Facade API
+`map_ce_to_index_status` defaults unknown CE statuses to `running`.
 
-```python
-class GoalLifecycleFacade:
-    async def park_for_clarification(self, pending, *, reason) -> None
-    async def resolve_clarification(self, answers) -> bool
-    async def complete(self, *, status="completed") -> None
-    async def fail(self, *, error=None) -> None
-    async def cancel(self, *, reason="cancelled") -> None
-    async def interrupt(self, *, iteration, reason) -> None
-    async def resume_interrupted(self) -> None
-    def reconcile_from_ce(self, ce_goal) -> None  # sync, in-memory
-```
+## Reconciliation on load
 
-Each method writes CE first, then derives `GoalIndexEntry.status` via the
-mapper. The facade is constructed per-goal from the `LoopRuntimeContext`.
+`run_with_progress` calls `_reconcile_goal_index_from_ce` after CE is loaded
+(not inside `sloop_manager.load()`, because CE is loop-scoped and loaded by
+`StrangeLoop`). For each in-flight or `awaiting_clarification` index entry it
+maps the CE goal's status and, when the derived value differs, updates the
+entry and persists the checkpoint. Terminal index statuses are left untouched.
 
-### Reconciliation on load
+## Original facade plan (superseded)
 
-`sloop_manager.load()` calls `reconcile_from_ce()` for each in-flight goal
-after CE is loaded. The orphan-loop repair fast-path (loop `status=idle`, no
-in-flight goals) skips CE entirely.
-
-## Implementation Steps
-
-### Step 1: Status mapper
-
-**File**: `packages/soothe/src/soothe/sloop/state/status_vocabulary.py`
-
-Add `map_ce_to_index_status(ce_status: str) -> str` using the table above.
-
-### Step 2: GoalLifecycleFacade
-
-**File**: `packages/soothe/src/soothe/sloop/lifecycle/facade.py` (NEW)
-
-Construct from `LoopRuntimeContext` (ce, ce_goal_id, goal_record,
-state_manager). Each method writes CE, then derives checkpoint status.
-
-### Step 3: Refactor call sites
-
-| File | Current | After |
-|------|---------|-------|
-| `runtime_context.py:116-163` | `park_for_clarification` writes both | Delegate to facade |
-| `await_user.py:133-160` | Inline CE mark + checkpoint mark | Use facade.park |
-| `await_user.py:215-221` | `mark_goal_clarification_resolved` | Use facade.resolve |
-| `strange_loop.py:790-824` | Reads CE status, writes CE | Use facade for transitions |
-| `finalize.py:62-95` | Reads CE, writes both | Use facade.complete |
-
-### Step 4: Checkpoint reconciliation
-
-**File**: `packages/soothe/src/soothe/sloop/state/sloop_manager.py`
-
-In `load()`, after CE is loaded, reconcile each in-flight goal's
-`GoalIndexEntry.status` from CE via the mapper.
-
-### Step 5: Tests
-
-- Facade unit tests (park/resolve/complete/fail/cancel/interrupt)
-- Reconciliation test (CE status → index status)
-- Regression: 6e19 scenario (CE parked on interrupt path, answer threaded on resume)
-- Regression: bf99 scenario (no false-positive completion gate)
+The initial design proposed a `GoalLifecycleFacade` in
+`soothe/sloop/lifecycle/facade.py` with methods
+`park_for_clarification / resolve_clarification / complete / fail / cancel /
+interrupt / resume_interrupted / reconcile_from_ce`, and a Step-3 table
+refactoring 5 call sites. That file and class were never created; the two
+park/resolve methods live on `LoopRuntimeContext` instead. This section is
+retained as historical context, not as a description of current code.
 
 ## Verification
 
-- `./scripts/verify_finally.sh` green
-- All existing clarification/park tests pass
-- No direct `state_manager.mark_goal_awaiting_clarification` calls outside facade
-- No direct `ce.mark_awaiting_clarification` calls outside facade
+- `./scripts/verify_finally.sh` green.
+- All existing clarification / park tests pass.
+- Park failure-injection tests (CE-write failure, checkpoint-write failure)
+  and reconciliation-persistence tests live in
+  `packages/soothe/tests/unit/core/loop/state/test_goal_status_reconciliation.py`
+  and `packages/soothe/tests/unit/core/loop/core/test_park_integrity.py`.

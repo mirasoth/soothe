@@ -65,7 +65,7 @@ def _hydrate_previous_plan_from_ce(state: LoopState, ce_goal: Any) -> None:
 def _reconcile_goal_index_from_ce(
     checkpoint: StrangeLoopCheckpoint | None,
     ce_instance: Any,
-) -> None:
+) -> int:
     """Reconcile ``GoalIndexEntry.status`` from CE ``GoalNode.status``.
 
     RFC-SDK-003 §6: CE is the sole source of truth for goal lifecycle status.
@@ -74,10 +74,11 @@ def _reconcile_goal_index_from_ce(
     but not the other) is corrected on the next load.
 
     Only in-flight goals are reconciled — terminal statuses are stable and
-    don't drift.
+    don't drift. Returns the number of corrected entries so the caller can
+    persist the checkpoint when the derived cache changed.
     """
     if checkpoint is None:
-        return
+        return 0
     from soothe.sloop.state.status_vocabulary import (
         is_goal_index_in_flight,
         map_ce_to_index_status,
@@ -110,6 +111,7 @@ def _reconcile_goal_index_from_ce(
             "[GoalLifecycle] reconciled %d goal index entr(y/ies) from CE",
             reconciled,
         )
+    return reconciled
 
 
 async def _latest_prior_goal_description(ce_instance: Any, *, loop_id: str) -> str:
@@ -827,7 +829,10 @@ class StrangeLoop:
                 # RFC-SDK-003 §6: reconcile checkpoint goal index status from
                 # CE as the sole source of truth. CE GoalNode.status is
                 # authoritative; GoalIndexEntry.status is a derived cache.
-                _reconcile_goal_index_from_ce(checkpoint, ce_instance)
+                # Persist the corrected cache so a consumer reading the
+                # checkpoint directly (history/recovery) sees the same value.
+                if _reconcile_goal_index_from_ce(checkpoint, ce_instance):
+                    await state_manager.save(checkpoint, include_goal_history=True)
 
             if force_continue_loop and loaded:
                 for prior in ce_instance.get_all_goals():

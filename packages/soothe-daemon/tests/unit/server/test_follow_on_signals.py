@@ -137,14 +137,18 @@ async def test_dismiss_without_parked_handoff_is_noop() -> None:
 async def test_void_drops_parked_handoff() -> None:
     h = _stub()
     h._pending_follow_ons["loop-1"] = dict(_HANDOFF)
-    h._void_parked_follow_on("loop-1", reason="organic input")
+    await h._void_parked_follow_on("loop-1", reason="organic input")
     assert h._pending_follow_ons == {}
+    # The durable park row is voided at the dispatcher layer too, so a
+    # restart cannot replay the superseded handoff (INV-3).
+    h._loop_input_dispatcher.delete_parked_follow_on.assert_awaited_once_with("loop-1")
 
 
 async def test_void_without_park_is_noop() -> None:
     h = _stub()
-    h._void_parked_follow_on("loop-1", reason="organic input")
+    await h._void_parked_follow_on("loop-1", reason="organic input")
     assert h._pending_follow_ons == {}
+    h._loop_input_dispatcher.delete_parked_follow_on.assert_not_awaited()
 
 
 async def test_organic_input_voids_parked_handoff() -> None:
@@ -196,3 +200,35 @@ async def test_clarification_answer_input_keeps_parked_handoff() -> None:
         )
     assert h._pending_follow_ons["loop-1"] == _HANDOFF
     h._convert_orphan_clarification_answer.assert_awaited_once()
+
+
+async def test_auto_enqueued_exec_input_keeps_parked_handoff() -> None:
+    """An enqueue-originated exec input carrying `_auto_enqueued_exec` but no
+    `_follow_on_id` is not organic — it must not void a legitimate park."""
+    h = _stub()
+    h._pending_follow_ons["loop-1"] = dict(_HANDOFF)
+    with patch(
+        "soothe_daemon.runtime.loop_dispatcher.bind_execution_thread_for_loop",
+        return_value=AsyncMock(),
+    ):
+        await h._process_loop_input_message(
+            "loop-1",
+            {"type": "input", "text": "continuation", "_auto_enqueued_exec": True},
+        )
+    assert h._pending_follow_ons["loop-1"] == _HANDOFF
+
+
+async def test_auto_resume_input_keeps_parked_handoff() -> None:
+    """A synthetic auto-resume turn (`resume_interrupted`) is not an operator
+    starting a new goal — the parked handoff must survive a daemon restart."""
+    h = _stub()
+    h._pending_follow_ons["loop-1"] = dict(_HANDOFF)
+    with patch(
+        "soothe_daemon.runtime.loop_dispatcher.bind_execution_thread_for_loop",
+        return_value=AsyncMock(),
+    ):
+        await h._process_loop_input_message(
+            "loop-1",
+            {"type": "input", "text": "resume", "resume_interrupted": True},
+        )
+    assert h._pending_follow_ons["loop-1"] == _HANDOFF

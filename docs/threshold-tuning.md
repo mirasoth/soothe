@@ -103,8 +103,14 @@ enforcer, and the rationale that justifies the default.
 | `max_iterations` | `agent.loop.max_iterations` | 99 | 1–500 | `check_limits.py`, `max_iterations_terminal.py`, `strange_loop.py` |
 | `max_plan_steps_per_wave` | `agent.loop.max_plan_steps_per_wave` | 10 | 1–50 | `planner.py` |
 | `max_subagent_tasks_per_wave` | `agent.loop.max_subagent_tasks_per_wave` | 4 | 0–20 | Execute wave |
-| `max_tool_calls_per_step` | `agent.loop.max_tool_calls_per_step` | 100 | 0–10,000 | `check_limits.py` |
+| `max_tool_calls_per_step` | `agent.loop.max_tool_calls_per_step` | 500 | 0–10,000 | `executor.py` (steps with unknown complexity) |
+| `tool_call_budget_by_complexity` | `agent.loop.tool_call_budget_by_complexity` | minimal 25 / simple 75 / complex 300 | 0–10,000 per key | `executor.py` |
+| `lookup_convergence_threshold` | `agent.loop.lookup_convergence_threshold` | 15 | 0–500 | `lookup_guidance.py` |
+| `lookup_serial_wave_streak` | `agent.loop.lookup_serial_wave_streak` | 3 | 0–50 | `lookup_guidance.py` |
 
+The two `lookup_*` thresholds are soft: unlike the hard budgets in this table,
+they only append a system-prompt hint (batch the remaining lookups, then
+conclude) and never stop a step. Set either to 0 to turn that hint off.
 **Rationale.** `max_iterations` (99, not 100) is shared between interactive
 loops and Autopilot workers. The default leaves headroom below the validator
 ceiling so a single emergency override can raise the budget without a code
@@ -112,6 +118,18 @@ change. Values above 500 produce unbounded token spend with diminishing
 completion probability — loops exceeding ~100 iterations are stuck, not
 progressing. `max_plan_steps_per_wave` (10) caps planning token cost per
 wave; the 50 ceiling prevents a plan larger than Execute can dispatch.
+`max_tool_calls_per_step` (500) is the fallback cap for a step whose task
+complexity is unknown; every step whose complexity is known (its own
+`task_complexity`, else the goal-level `routing_classification`) takes its cap
+from `tool_call_budget_by_complexity` instead. The per-complexity caps are
+provisional: 75 for a simple step sits well above the lookup convergence hint
+(15 lookups) and leaves room for a change-and-verify loop, and 300 for a
+complex step only covers a complex step that does not decompose — a complex
+step is expected to fan out rather than run long. Reaching a cap stops the
+step with partial results; a guided retry re-enters the same thread with a
+fresh cap. Tune from `tool_call_count` on `StepExecutionRecord` and the
+`Tool budget reached` log line. Keys left out of a partial override keep
+their defaults.
 
 ### 3.2 Context Window Management (RFC-224)
 

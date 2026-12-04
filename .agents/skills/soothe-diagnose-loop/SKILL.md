@@ -132,7 +132,7 @@ rg "\[$SUFFIX\].*\[Loop\]|^\d.*\[$SUFFIX\].*Step |^\d.*\[$SUFFIX\].*\[Execute\]"
 | `[Execute] steps=N mode=...` | Execute wave |
 | `Step {id} completed ... in {ms}ms` | Success + duration |
 | `Step {id} failed` / `cancelled` | Failure / interrupt |
-| `Tool budget reached` | `max_tool_calls_per_step` |
+| `Tool budget reached` | `tool_call_budget_by_complexity` for the step's task complexity, else `max_tool_calls_per_step` |
 
 ### B2. Abnormal tool calls
 

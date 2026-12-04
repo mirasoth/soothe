@@ -48,6 +48,15 @@ def _now_iso() -> str:
     return datetime.now(tz=UTC).isoformat()
 
 
+def _payload_is_follow_on_park(payload: str) -> bool:
+    """Return True when a durable row holds a `follow_on_park` control message."""
+    try:
+        data = json.loads(payload)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("type") == "follow_on_park"
+
+
 class LoopInputStore:
     """SQLite-backed durable loop-input queue (async API)."""
 
@@ -118,6 +127,28 @@ class LoopInputStore:
     def _delete_loop_sync(self, conn: sqlite3.Connection, loop_id: str) -> int:
         conn.execute("DELETE FROM loop_input_queue WHERE loop_id = ?", (loop_id,))
         return conn.execute("SELECT changes()").fetchone()[0]
+
+    async def delete_parked_follow_on(self, loop_id: str) -> int:
+        """Remove durable `follow_on_park` rows for a loop (supersession void).
+
+        Park rows are replayed by `recover_pending_inputs` on restart, so a
+        superseded handoff must be voided at the durable layer too — clearing
+        only the in-memory registry would let the park re-surface. Returns the
+        number of deleted rows.
+        """
+        return await self._runtime.run_write(
+            lambda conn: self._delete_parked_follow_on_sync(conn, loop_id)
+        )
+
+    def _delete_parked_follow_on_sync(self, conn: sqlite3.Connection, loop_id: str) -> int:
+        rows = conn.execute(
+            "SELECT id, payload FROM loop_input_queue WHERE loop_id = ?",
+            (loop_id,),
+        ).fetchall()
+        ids = [row["id"] for row in rows if _payload_is_follow_on_park(row["payload"])]
+        for row_id in ids:
+            conn.execute("DELETE FROM loop_input_queue WHERE id = ?", (row_id,))
+        return len(ids)
 
     async def get_meta(self, key: str) -> str | None:
         """Return the stored value for a runtime meta key, or None."""
@@ -242,6 +273,26 @@ class PostgresLoopInputStore:
                 deleted = cur.rowcount
             conn.commit()
         return max(0, deleted)
+
+    async def delete_parked_follow_on(self, loop_id: str) -> int:
+        """Remove durable `follow_on_park` rows for a loop (supersession void)."""
+        async with self._writer_lock:
+            pool = await self._ensure_pool()
+            return await asyncio.to_thread(self._delete_parked_follow_on_sync, pool, loop_id)
+
+    def _delete_parked_follow_on_sync(self, pool: Any, loop_id: str) -> int:
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, payload FROM loop_input_queue WHERE loop_id = %s",
+                    (loop_id,),
+                )
+                rows = cur.fetchall()
+                ids = [row["id"] for row in rows if _payload_is_follow_on_park(row["payload"])]
+                for row_id in ids:
+                    cur.execute("DELETE FROM loop_input_queue WHERE id = %s", (row_id,))
+            conn.commit()
+        return len(ids)
 
     async def get_meta(self, key: str) -> str | None:
         pool = await self._ensure_pool()

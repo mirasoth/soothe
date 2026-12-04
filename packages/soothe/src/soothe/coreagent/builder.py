@@ -130,6 +130,7 @@ class AgentBuilder(nano_builder.AgentBuilder):
             DecomposeTaskMiddleware,
             EvalStepMiddleware,
             GeneralPurposeVariantGuardMiddleware,
+            LookupGuidanceMiddleware,
         )
 
         return (
@@ -139,6 +140,7 @@ class AgentBuilder(nano_builder.AgentBuilder):
             GeneralPurposeVariantGuardMiddleware(),
             EvalStepMiddleware(self._config),
             AskUserPromptMiddleware(),
+            LookupGuidanceMiddleware(),
         )
 
     def build(self, *args: Any, **kwargs: Any):  # type: ignore[override]

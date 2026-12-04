@@ -138,12 +138,9 @@ async def node_await_clarification(
                 await ctx.ce.save()
             except Exception:
                 logger.warning("[await_clarification] CE save before pause failed", exc_info=True)
-        # Park the goal for clarification via the single-owner facade
-        # (RFC-SDK-003 §6). ``park_for_clarification`` writes CE
-        # ``mark_awaiting_clarification`` first, then mirrors the status to
-        # the checkpoint ``GoalIndexEntry``. Without the CE mark the goal
-        # stays ``active``; the resume skips ``answer_clarification`` and
-        # silently drops the answer (loop 6e19).
+        # Park the goal for clarification (CE-first, RFC-SDK-003 §6). A park
+        # failure is atomic — neither store is left parked — so hard-defer
+        # instead of interrupting on an unparked goal (loop 6e19).
         try:
             await ctx.park_for_clarification(
                 pending_dict,
@@ -151,8 +148,16 @@ async def node_await_clarification(
             )
         except Exception:
             logger.warning(
-                "[await_clarification] park_for_clarification failed",
+                "[await_clarification] park_for_clarification failed; hard-deferring",
                 exc_info=True,
+            )
+            return await _hard_defer(
+                ctx,
+                pending_dict,
+                reason="park_for_clarification failed",
+                defer_kind="explicit",
+                questions=request.questions,
+                park=False,
             )
     else:
         logger.info(
@@ -208,7 +213,7 @@ async def node_await_clarification(
     # must clear the park so later completion gates see a live status
     # instead of a stale `awaiting_clarification` (bf99: veritas auto-answered
     # while the record stayed parked, and the completion path raced it).
-    # RFC-SDK-003 §6: resolve via the single-owner facade so CE and
+    # RFC-SDK-003 §6: resolve via the CE-first park/resolve methods so CE and
     # checkpoint stay in sync.
     unblocked = await ctx.resolve_clarification(list(answer.answers))
     if unblocked:
@@ -300,6 +305,7 @@ async def _hard_defer(
     reason: str,
     defer_kind: str,
     questions: tuple[str, ...],
+    park: bool = True,
 ) -> dict[str, Any]:
     relay = getattr(ctx, "relay", None)
     await ctx.emit(
@@ -311,7 +317,13 @@ async def _hard_defer(
             "questions": list(questions),
         },
     )
-    await ctx.park_for_clarification(pending, reason=reason)
+    if park:
+        # A park failure is atomic (neither store is parked), so a degraded
+        # defer path must not crash the node — log and keep the relay head.
+        try:
+            await ctx.park_for_clarification(pending, reason=reason)
+        except Exception:
+            logger.warning("[await_clarification] park_for_clarification failed", exc_info=True)
     # The execute→await_user path skips record_iteration, the only other CE
     # save after graph start. Without this save the step DAG (and the parked
     # status) stay in-memory; the resume turn loads an empty DAG, the synth

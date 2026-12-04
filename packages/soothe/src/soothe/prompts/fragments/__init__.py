@@ -44,6 +44,8 @@ PARALLEL_NUDGE_ADDENDUM = _read_xml_body("decompose/parallel_nudge_addendum.xml"
 WESTWORLD_FANOUT_ADDENDUM = _read_xml_body("decompose/westworld_fanout_addendum.xml")
 SPLIT_CANDIDATE_ADDENDUM = _read_xml_body("decompose/split_candidate_addendum.xml")
 CONTEXT_PRESSURE_SPLIT_HINT = _read_xml_body("decompose/context_pressure_split_hint.xml")
+LOOKUP_CONVERGENCE_HINT = _read_xml_body("lookup/convergence_hint.xml")
+LOOKUP_SERIAL_WAVE_HINT = _read_xml_body("lookup/serial_wave_hint.xml")
 
 
 __all__ = [
@@ -54,6 +56,8 @@ __all__ = [
     "DECOMPOSE_TASK_TOOL_DESCRIPTION",
     "EVAL_DECISION_SYSTEM",
     "EVAL_POLICY_SYSTEM_ADDENDUM",
+    "LOOKUP_CONVERGENCE_HINT",
+    "LOOKUP_SERIAL_WAVE_HINT",
     "PARALLEL_NUDGE_ADDENDUM",
     "PLAN_MODE_ADDENDUM",
     "PROMPT_TIMESTAMP_FRAGMENT",

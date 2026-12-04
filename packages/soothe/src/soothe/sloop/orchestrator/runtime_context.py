@@ -19,6 +19,7 @@ from soothe.sloop.state.schemas import (
 from soothe.sloop.state.sloop_manager import (
     StrangeLoopStateManager,
 )
+from soothe.sloop.state.status_vocabulary import map_ce_to_index_status
 
 if TYPE_CHECKING:
     from soothe_nano.protocols.core_agent import CoreAgentProtocol
@@ -125,12 +126,16 @@ class LoopRuntimeContext:
         *,
         reason: str = "",
     ) -> None:
-        """Park the goal for a pending clarification (single-owner, RFC-SDK-003 §6).
+        """Park the goal for a pending clarification (CE is the source of truth).
 
-        Writes CE ``mark_awaiting_clarification`` as source of truth, then
-        mirrors the status to the checkpoint ``GoalIndexEntry`` via
-        ``state_manager.mark_goal_awaiting_clarification``. Solo / no-CE runs
-        mark the checkpoint only.
+        Writes CE ``mark_awaiting_clarification`` first, then mirrors the
+        ``GoalIndexEntry.status`` derived from the CE goal via
+        ``map_ce_to_index_status``. A CE failure propagates before the
+        checkpoint is touched, so a half-parked goal (checkpoint parked, CE
+        active) cannot exist. A checkpoint failure also propagates: CE stays
+        parked as the source of truth and load-time reconciliation derives the
+        checkpoint status from it, so the two stores converge. Solo / no-CE
+        runs mark the checkpoint only.
         """
         logger.info(
             "[GoalLifecycle] park goal for clarification (reason=%s)",
@@ -138,38 +143,34 @@ class LoopRuntimeContext:
         )
         goal_record = self.goal_record
         iteration = int(getattr(self.loop_state, "iteration", 0))
-        if goal_record is not None:
-            try:
-                await self.state_manager.mark_goal_awaiting_clarification(
-                    goal_record,
-                    iteration=iteration,
-                    reason=reason or "clarification",
-                )
-            except Exception:
-                logger.exception(
-                    "[GoalLifecycle] checkpoint mark_goal_awaiting_clarification failed for goal %s",
-                    getattr(goal_record, "goal_id", "unknown"),
-                )
         ce = self.ce
         goal_id = self.ce_goal_id
-        if ce is None or not goal_id:
+        mark = getattr(ce, "mark_awaiting_clarification", None) if ce is not None else None
+        ce_status = "awaiting_clarification"
+        if callable(mark) and goal_id:
+            # CE first: a failure here must leave the checkpoint untouched and
+            # surface to the caller so it hard-defers instead of interrupting
+            # on a goal the resume cannot unpark (loop 6e19).
+            marked = await mark(goal_id, pending, reason=reason)
+            ce_status = getattr(marked, "status", None) or "awaiting_clarification"
+
+        if goal_record is None:
             return
-        mark = getattr(ce, "mark_awaiting_clarification", None)
-        if not callable(mark):
-            return
-        try:
-            await mark(goal_id, pending, reason=reason)
-        except Exception:
-            logger.exception(
-                "[GoalLifecycle] CE mark_awaiting_clarification failed for goal %s",
-                goal_id,
-            )
+        # Derive the cache status from CE rather than hard-coding it. A failure
+        # here propagates too; CE remains parked and reconciliation converges
+        # the checkpoint on the next load.
+        await self.state_manager.mark_goal_awaiting_clarification(
+            goal_record,
+            iteration=iteration,
+            status=map_ce_to_index_status(ce_status),
+            reason=reason or "clarification",
+        )
 
     async def resolve_clarification(self, answers: list[str]) -> bool:
-        """Resolve a parked clarification (single-owner, RFC-SDK-003 §6).
+        """Resolve a parked clarification (CE is the source of truth).
 
-        Writes CE ``answer_clarification`` first (source of truth), then clears
-        the checkpoint park via ``mark_goal_clarification_resolved``.
+        Writes CE ``answer_clarification`` first, derives the checkpoint status
+        from the CE goal via ``map_ce_to_index_status``, then clears the park.
 
         Returns:
             True when the CE goal was parked and is now resolved (caller should
@@ -179,6 +180,11 @@ class LoopRuntimeContext:
         ce = self.ce
         goal_id = self.ce_goal_id
         unblocked = False
+        # Clear the derived cache to a live status on every answered request —
+        # the original park hygiene (bf99): a stale `awaiting_clarification`
+        # would false-positive the completion gate. Derive from the CE outcome
+        # via the mapper rather than hard-coding `running`.
+        index_status = map_ce_to_index_status("pending")
         if ce is not None and goal_id:
             get_goal = getattr(ce, "get_goal", None)
             answer_fn = getattr(ce, "answer_clarification", None)
@@ -196,8 +202,10 @@ class LoopRuntimeContext:
                         and getattr(goal, "status", None) == "awaiting_clarification"
                     ):
                         try:
-                            await answer_fn(goal_id, list(answers))
+                            answered = await answer_fn(goal_id, list(answers))
                             unblocked = True
+                            ce_status = getattr(answered, "status", None) or "pending"
+                            index_status = map_ce_to_index_status(ce_status)
                         except Exception:
                             logger.exception(
                                 "[GoalLifecycle] CE answer_clarification failed for goal %s",
@@ -206,7 +214,9 @@ class LoopRuntimeContext:
         goal_record = self.goal_record
         if goal_record is not None:
             try:
-                await self.state_manager.mark_goal_clarification_resolved(goal_record)
+                await self.state_manager.mark_goal_clarification_resolved(
+                    goal_record, status=index_status
+                )
             except Exception:
                 logger.warning(
                     "[GoalLifecycle] checkpoint mark_goal_clarification_resolved failed",

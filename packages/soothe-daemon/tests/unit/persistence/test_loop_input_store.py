@@ -53,6 +53,24 @@ async def test_delete_loop_clears_rows(store: LoopInputStore) -> None:
 
 
 @pytest.mark.asyncio
+async def test_delete_parked_follow_on_only_removes_park_rows(store: LoopInputStore) -> None:
+    """Supersession void deletes durable `follow_on_park` rows for one loop
+    only, leaving other durable inputs (and other loops' parks) intact."""
+    await store.enqueue("loop-a", "park1", '{"type": "follow_on_park", "follow_on": {}}')
+    await store.enqueue("loop-a", "input1", '{"type": "input", "text": "go"}')
+    await store.enqueue("loop-a", "park2", '{"type": "follow_on_park", "follow_on": {}}')
+    await store.enqueue("loop-b", "park3", '{"type": "follow_on_park", "follow_on": {}}')
+
+    deleted = await store.delete_parked_follow_on("loop-a")
+    assert deleted == 2
+    remaining = await store.pending_rows()
+    assert {r["id"] for r in remaining} == {"input1", "park3"}
+
+    # Idempotent: a second void finds nothing to delete.
+    assert await store.delete_parked_follow_on("loop-a") == 0
+
+
+@pytest.mark.asyncio
 async def test_meta_roundtrip_and_upsert(store: LoopInputStore) -> None:
     assert await store.get_meta("event_seq:loop-a") is None
     await store.set_meta("event_seq:loop-a", "12")

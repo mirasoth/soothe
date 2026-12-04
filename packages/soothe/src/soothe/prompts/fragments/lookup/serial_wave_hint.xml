@@ -1,0 +1,13 @@
+<LOOKUP_SERIAL_WAVE_HINT>
+## Issue independent lookups together
+
+Your last responses each made one read-only lookup call of the same kind
+(ls, glob, grep, or read_file). Those calls did not depend on each other's
+results, so they belonged in one response.
+
+- When call B does not need the result of call A, put both in the same
+  response.
+- Moving from a search to its hits (grep, then read_file) is a real
+  dependency and stays sequential. Reading several files, or running several
+  searches, is not: issue them together.
+</LOOKUP_SERIAL_WAVE_HINT>

@@ -13,7 +13,9 @@ import pytest
 from langchain_core.messages import ToolMessage
 from langgraph.errors import GraphInterrupt
 from langgraph.types import Interrupt
+from soothe_nano.protocols.routing import RoutingClassification, TaskComplexity
 
+from soothe.config import SootheConfig
 from soothe.config.constants import DEFAULT_MAX_TOOL_CALLS_PER_STEP
 from soothe.context.engine import ContextEngine
 from soothe.context.models import GoalNode
@@ -79,7 +81,7 @@ def test_default_max_tool_calls_per_step_is_500() -> None:
     assert (
         Executor(
             MagicMock(), max_parallel_steps=1, context_engine=_make_ce()
-        )._max_tool_calls_per_step()
+        )._max_tool_calls_per_step(_make_step())
         == 500
     )
 
@@ -93,7 +95,100 @@ def test_max_tool_calls_per_step_reads_loop_config() -> None:
         config=config,
         context_engine=_make_ce(),
     )
-    assert ex._max_tool_calls_per_step() == 42
+    assert ex._max_tool_calls_per_step(_make_step()) == 42
+
+
+def _tiered_config(**tiers: int) -> SootheConfig:
+    config = SootheConfig(agent={"loop": {"tool_call_budget_by_complexity": tiers}})
+    config.agent.loop.max_tool_calls_per_step = 500
+    return config
+
+
+@pytest.mark.parametrize(
+    ("complexity", "expected"),
+    [("minimal", 25), ("simple", 75), ("complex", 300)],
+)
+def test_tool_budget_follows_step_complexity(complexity: str, expected: int) -> None:
+    step = StepAction(id="s0", description="Run tools", task_complexity=complexity)
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    assert ex._max_tool_calls_per_step(step) == expected
+
+
+def test_tool_budget_falls_back_to_goal_level_complexity() -> None:
+    state = LoopState(goal="g", thread_id="t", max_iterations=3)
+    state.routing_classification = RoutingClassification(
+        task_complexity=TaskComplexity.COMPLEX,
+        preferred_subagent=None,
+        routing_hint="forced_scope",
+    )
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    assert ex._max_tool_calls_per_step(_make_step(), state) == 300
+    assert ex._max_tool_calls_per_step(_make_step(), None) == 500
+
+
+def test_step_complexity_overrides_goal_level_complexity() -> None:
+    state = LoopState(goal="g", thread_id="t", max_iterations=3)
+    state.routing_classification = {"task_complexity": TaskComplexity.MINIMAL}
+    step = StepAction(id="s0", description="Run tools", task_complexity="simple")
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    assert ex._max_tool_calls_per_step(step, state) == 75
+
+
+def test_tool_budget_partial_tiers_keep_defaults() -> None:
+    ex = Executor(
+        MagicMock(),
+        max_parallel_steps=1,
+        config=_tiered_config(simple=0, complex=120),
+        context_engine=_make_ce(),
+    )
+    simple = StepAction(id="s0", description="Run tools", task_complexity="simple")
+    complex_step = StepAction(id="s1", description="Run tools", task_complexity="complex")
+    minimal = StepAction(id="s2", description="Run tools", task_complexity="minimal")
+    assert ex._max_tool_calls_per_step(simple) == 0
+    assert ex._max_tool_calls_per_step(complex_step) == 120
+    assert ex._max_tool_calls_per_step(minimal) == 25
+
+
+def test_unknown_complexity_uses_scalar_budget() -> None:
+    step = StepAction(id="s0", description="Run tools", task_complexity="medium")
+    ex = Executor(
+        MagicMock(),
+        max_parallel_steps=1,
+        config=_tiered_config(),
+        context_engine=_make_ce(),
+    )
+    assert ex._max_tool_calls_per_step(step) == 500
+
+
+@pytest.mark.asyncio
+async def test_execute_step_stops_at_tier_budget() -> None:
+    tool_msgs = [
+        (
+            (),
+            "messages",
+            (ToolMessage(content=f"out-{i}", tool_call_id=str(i), name="run_command"), {}),
+        )
+        for i in range(5)
+    ]
+    ex = Executor(
+        _make_mock_agent(tool_msgs),
+        max_parallel_steps=1,
+        config=_tiered_config(simple=3),
+        context_engine=_make_ce(),
+    )
+    state = LoopState(goal="g", thread_id="t", max_iterations=3)
+    step = StepAction(id="s0", description="Run tools", task_complexity="simple")
+    decision = AgentDecision(
+        type="execute_steps",
+        steps=[step],
+        execution_mode="parallel",
+        reasoning="",
+    )
+    out = [item async for item in ex.execute(decision, state)]
+    results = [x for x in out if isinstance(x, StepExecutionRecord)]
+    assert len(results) == 1
+    assert results[0].hit_tool_budget is True
+    assert results[0].tool_call_count == 3
 
 
 def _make_mock_agent(chunks: list) -> MagicMock:

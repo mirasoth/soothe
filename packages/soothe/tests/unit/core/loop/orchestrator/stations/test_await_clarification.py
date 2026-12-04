@@ -196,8 +196,8 @@ async def test_success_writes_answer_and_clears_pending() -> None:
     # ``soothe.loop.clarification.*`` wire events before yielding.
     assert "clarification_requested" in names
     assert "clarification_answered" in names
-    # RFC-SDK-003 §6: the interactive first-shot now parks via the facade
-    # (park_for_clarification) so CE GoalNode.status is marked
+    # RFC-SDK-003 §6: the interactive first-shot now parks via
+    # LoopRuntimeContext.park_for_clarification so CE GoalNode.status is marked
     # awaiting_clarification — the resume can then thread the answer.
     assert len(ctx.parks) == 1
     # Interactive first-shot (no CE park to resolve) must not emit a fake goal_unblocked.
@@ -246,9 +246,10 @@ async def test_deferred_parks_and_keeps_pending() -> None:
     assert result["last_outcome"] == "deferred"
     # Keep graph pending (do not clear); only clear the answer records.
     assert result["relay_state"].get("answers") == []
-    # RFC-SDK-003 §6: the non-resume path parks via the facade, then the
-    # defer raises and _hard_defer parks again (idempotent). Both parks
-    # are for the same goal — the second refreshes the pending payload.
+    # RFC-SDK-003 §6: the non-resume path parks via
+    # LoopRuntimeContext.park_for_clarification, then the defer raises and
+    # _hard_defer parks again (idempotent). Both parks are for the same goal —
+    # the second refreshes the pending payload.
     assert len(ctx.parks) == 2
     assert ctx.parks[1][1] == "low confidence"
     deferred_payloads = [p for n, p in ctx.emitted if n == "clarification_deferred"]

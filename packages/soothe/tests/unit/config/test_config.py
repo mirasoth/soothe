@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 from support_config import config_with_router_profile as config_with_router
 
 from soothe.config import (
@@ -49,6 +50,12 @@ class TestSootheConfig:
         assert "max_evidence_turns" not in type(cfg.agent.rail).model_fields
         assert "evidence_max_iterations" not in type(cfg.agent.rail).model_fields
         assert cfg.agent.loop.max_iterations == 99
+        assert cfg.agent.loop.max_tool_calls_per_step == 500
+        assert cfg.agent.loop.tool_call_budget_by_complexity == {
+            "minimal": 25,
+            "simple": 75,
+            "complex": 300,
+        }
         assert cfg.agent.loop.dispatch_idle_seconds == 240.0
         assert cfg.agent.loop.dispatch_idle_backoff_factor == 1.25
         assert cfg.agent.loop.dispatch_idle_backoff_cap_seconds == 600.0
@@ -62,6 +69,30 @@ class TestSootheConfig:
         cfg = SootheConfig()
         assert cfg.agent.loop.output_streaming.emit_complete_stream_tool_updates is False
         assert cfg.agent.loop.output_streaming.suppress_redundant_stream_tool_updates is True
+
+    def test_tool_call_budget_by_complexity_partial_override_keeps_other_defaults(self) -> None:
+        cfg = SootheConfig(
+            agent={"loop": {"tool_call_budget_by_complexity": {"Simple": 40, "minimal": 0}}}
+        )
+        assert cfg.agent.loop.tool_call_budget_by_complexity == {
+            "minimal": 0,
+            "simple": 40,
+            "complex": 300,
+        }
+
+    @pytest.mark.parametrize(
+        ("tiers", "message"),
+        [
+            ({"medium": 10}, "keys must be"),
+            ({"simple": -1}, "must be 0..10000"),
+            ({"simple": 10_001}, "must be 0..10000"),
+        ],
+    )
+    def test_tool_call_budget_by_complexity_rejects_bad_input(
+        self, tiers: dict[str, int], message: str
+    ) -> None:
+        with pytest.raises(ValidationError, match=message):
+            SootheConfig(agent={"loop": {"tool_call_budget_by_complexity": tiers}})
 
         from soothe.config.models import OutputStreamingConfig
 

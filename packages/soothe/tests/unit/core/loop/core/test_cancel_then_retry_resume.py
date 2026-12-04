@@ -30,11 +30,14 @@ from soothe.sloop.state.checkpoint import StrangeLoopCheckpoint, ThreadHealthMet
 from soothe.sloop.state.execution_checkpoint import GoalIndexEntry
 from soothe.sloop.state.schemas import LoopState
 from soothe.sloop.state.sloop_manager import StrangeLoopStateManager
+from soothe.sloop.state.status_vocabulary import map_ce_to_index_status
 from soothe.sloop.stations.execute.loop_budget import enforce_loop_budget
 from soothe.sloop.utils.structural_continuation import (
     has_resumable_interrupted_goal,
     is_loop_control_signal,
 )
+
+_PARKED_STATUS = map_ce_to_index_status("awaiting_clarification")
 
 
 def _goal(*, status: str = "running") -> GoalIndexEntry:
@@ -478,7 +481,9 @@ class TestClarificationParkResume:
         mgr = _real_state_manager(cp)
         goal = cp.goal_history[0]
 
-        await mgr.mark_goal_awaiting_clarification(goal, iteration=2, reason="tool_approval")
+        await mgr.mark_goal_awaiting_clarification(
+            goal, iteration=2, status=_PARKED_STATUS, reason="tool_approval"
+        )
 
         assert goal.status == "awaiting_clarification"
         assert goal.completed_at is None
@@ -495,7 +500,7 @@ class TestClarificationParkResume:
         cp = _make_checkpoint(goal_status="running", iteration=2)
         mgr = _real_state_manager(cp)
         await mgr.mark_goal_awaiting_clarification(
-            cp.goal_history[0], iteration=2, reason="tool_approval"
+            cp.goal_history[0], iteration=2, status=_PARKED_STATUS, reason="tool_approval"
         )
 
         # Serialize as the backend would (model_dump -> dict) then reload.
@@ -518,7 +523,7 @@ class TestClarificationParkResume:
         cp = _make_checkpoint(goal_status="running", iteration=4)
         mgr = _real_state_manager(cp)
         await mgr.mark_goal_awaiting_clarification(
-            cp.goal_history[0], iteration=4, reason="tool_approval"
+            cp.goal_history[0], iteration=4, status=_PARKED_STATUS, reason="tool_approval"
         )
 
         assert cp.status == "running"
@@ -536,7 +541,9 @@ class TestClarificationParkResume:
         mgr = _real_state_manager(cp)
         goal = cp.goal_history[0]
 
-        await mgr.mark_goal_awaiting_clarification(goal, reason="tool_approval")
+        await mgr.mark_goal_awaiting_clarification(
+            goal, status=_PARKED_STATUS, reason="tool_approval"
+        )
         assert goal.status == "awaiting_clarification"
 
         applied = cp.force_terminal_status(terminal_status="cancelled", goal_status="cancelled")
@@ -556,7 +563,9 @@ class TestClarificationParkResume:
         mgr = _real_state_manager(cp)
         goal = cp.goal_history[0]
 
-        await mgr.mark_goal_awaiting_clarification(goal, reason="tool_approval")
+        await mgr.mark_goal_awaiting_clarification(
+            goal, status=_PARKED_STATUS, reason="tool_approval"
+        )
         assert goal.status == "awaiting_clarification"
 
         mgr._apply_goal_finalize_memory(goal)
@@ -569,7 +578,9 @@ class TestClarificationParkResume:
         cp = _make_checkpoint(goal_status="running", iteration=0)
         mgr = _real_state_manager(cp)
 
-        await mgr.mark_goal_awaiting_clarification(None, reason="no_active_goal")
+        await mgr.mark_goal_awaiting_clarification(
+            None, status=_PARKED_STATUS, reason="no_active_goal"
+        )
 
         assert cp.goal_history[0].status == "running"
         assert cp.status == "running"
@@ -581,8 +592,12 @@ class TestClarificationParkResume:
         mgr = _real_state_manager(cp)
         goal = cp.goal_history[0]
 
-        await mgr.mark_goal_awaiting_clarification(goal, reason="tool_approval")
+        await mgr.mark_goal_awaiting_clarification(
+            goal, status=_PARKED_STATUS, reason="tool_approval"
+        )
         assert goal.status == "awaiting_clarification"
         # Second mark: status is no longer "running", so it is a no-op.
-        await mgr.mark_goal_awaiting_clarification(goal, reason="tool_approval")
+        await mgr.mark_goal_awaiting_clarification(
+            goal, status=_PARKED_STATUS, reason="tool_approval"
+        )
         assert goal.status == "awaiting_clarification"

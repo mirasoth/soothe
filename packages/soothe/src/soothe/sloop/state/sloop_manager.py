@@ -1092,17 +1092,18 @@ class StrangeLoopStateManager:
         self,
         goal_record: GoalIndexEntry | None,
         *,
-        iteration: int = 0,
+        iteration: int | None = None,
+        status: str,
         reason: str = "awaiting_clarification",
     ) -> None:
         """Mark the active goal as parked for a clarification.
 
-        Sets the active goal's status to `awaiting_clarification` (not
-        terminal) and leaves the loop `status="running"` so the orphan-loop
-        repair on the next worker load preserves the running state and the
-        resume flow recovers the live LangGraph interrupt via
-        `Command(resume=...)`. Called before the graph parks on an interrupt
-        (tool approval, ask_user, plan-mode review).
+        Sets the active goal's status to `status` (derived from CE via
+        `map_ce_to_index_status`, not terminal) and leaves the loop
+        `status="running"` so the orphan-loop repair on the next worker load
+        preserves the running state and the resume flow recovers the live
+        LangGraph interrupt via `Command(resume=...)`. Called before the graph
+        parks on an interrupt (tool approval, ask_user, plan-mode review).
 
         Unlike `mark_goal_interrupted` (cancel -> loop `idle`), the loop
         stays `running` so the running-resume branch handles recovery.
@@ -1112,10 +1113,14 @@ class StrangeLoopStateManager:
         restores the correct iteration counter instead of resetting to 0
         (loop fc4b: iteration reset from 1 to 0 after coverage-gate
         clarification, causing misleading "Iteration 0 completed" log).
+        Callers that omit `iteration` preserve the existing cursor.
 
         Args:
             goal_record: Goal index entry to mark. `None` -> no-op.
-            iteration: Current iteration counter at the park point.
+            iteration: Current iteration counter at the park point. `None`
+                preserves the existing cursor.
+            status: Checkpoint status derived from the CE goal status via
+                `map_ce_to_index_status` (required — no hard-coded default).
             reason: Short discriminator for logs.
         """
         if self._checkpoint is None:
@@ -1126,10 +1131,11 @@ class StrangeLoopStateManager:
         if goal_record is not None:
             target_goal = self._resolve_goal_in_history(checkpoint, goal_record)
             if target_goal is not None and target_goal.status == "running":
-                target_goal.status = "awaiting_clarification"  # type: ignore[assignment]
+                target_goal.status = status  # type: ignore[assignment]
                 logger.info(
-                    "mark_goal_awaiting_clarification: goal=%s reason=%s",
+                    "mark_goal_awaiting_clarification: goal=%s status=%s reason=%s",
                     target_goal.goal_id,
+                    status,
                     reason,
                 )
             elif target_goal is not None:
@@ -1141,7 +1147,8 @@ class StrangeLoopStateManager:
 
         checkpoint.updated_at = datetime.now(UTC)
         exec_cp = dict(checkpoint.execution_checkpoint or {})
-        exec_cp["iteration"] = iteration
+        if iteration is not None:
+            exec_cp["iteration"] = iteration
         exec_cp.setdefault("loop_id", checkpoint.loop_id)
         exec_cp.setdefault("thread_id", checkpoint.current_thread_id)
         checkpoint.execution_checkpoint = exec_cp
@@ -1150,19 +1157,23 @@ class StrangeLoopStateManager:
     async def mark_goal_clarification_resolved(
         self,
         goal_record: GoalIndexEntry | None,
+        *,
+        status: str,
     ) -> None:
         """Clear a clarification park after the request is answered.
 
         Park hygiene: ``mark_goal_awaiting_clarification`` parks
         the goal before the policy answers, so an answered request (human or
-        veritas) must transition the status back to ``running`` — otherwise
-        the status stays stale and later completion gates false-positive on
-        an already-resolved park (bf99: the goal record still said
-        ``awaiting_clarification`` after veritas auto-answered, while the
-        goal was legitimately completing).
+        veritas) must transition the status back to a live status derived from
+        CE via `map_ce_to_index_status` — otherwise the status stays stale and
+        later completion gates false-positive on an already-resolved park
+        (bf99: the goal record still said ``awaiting_clarification`` after
+        veritas auto-answered, while the goal was legitimately completing).
 
         Args:
             goal_record: Goal index entry to un-park. `None` -> no-op.
+            status: Checkpoint status derived from the CE goal status via
+                `map_ce_to_index_status` (required — no hard-coded default).
         """
         if self._checkpoint is None:
             return
@@ -1170,7 +1181,7 @@ class StrangeLoopStateManager:
         if goal_record is not None:
             target_goal = self._resolve_goal_in_history(checkpoint, goal_record)
             if target_goal is not None and target_goal.status == "awaiting_clarification":
-                target_goal.status = "running"
+                target_goal.status = status  # type: ignore[assignment]
                 logger.info(
                     "mark_goal_clarification_resolved: goal=%s",
                     target_goal.goal_id,

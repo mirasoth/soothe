@@ -159,6 +159,8 @@ def _queue_options_from_daemon_message(msg: dict[str, Any]) -> dict[str, Any]:
         `intent_hint` (normalized to lowercase when set), `clarification_mode`
         ,
         `interaction_mode` (normalized to `"agent"`/`"ask"`/`"plan"`/`"bypass"` or `None`),
+        `resume_interrupted` / `auto_enqueued_exec` (synthetic enqueue-originated
+        turn markers, excluded from the organic-input supersession check),
         `autopilot_rail_id` (builtin rail id → binds LoopRailInterpreter).
     """
     preferred_subagent = msg.get("preferred_subagent")
@@ -251,6 +253,7 @@ def _queue_options_from_daemon_message(msg: dict[str, Any]) -> dict[str, Any]:
         "clarification_answer": bool(msg.get("clarification_answer", False)),
         "clarification_answers": clarification_answers,
         "resume_interrupted": bool(msg.get("resume_interrupted", False)),
+        "auto_enqueued_exec": bool(msg.get("_auto_enqueued_exec", False)),
         "approved_plan_path": approved_plan_path,
         "follow_on_id": follow_on_id,
         "autopilot_rail_id": autopilot_rail_id,

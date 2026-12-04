@@ -15,9 +15,13 @@ from unittest.mock import AsyncMock
 from soothe.sloop.state.checkpoint import StrangeLoopCheckpoint
 from soothe.sloop.state.execution_checkpoint import GoalIndexEntry
 from soothe.sloop.state.sloop_manager import StrangeLoopStateManager
+from soothe.sloop.state.status_vocabulary import map_ce_to_index_status
 from soothe.sloop.stations.completion.finalize import _finalize_ce_goal_if_unparked
 from soothe.sloop.stations.sidecars.await_user import node_await_clarification
 from soothe.sloop.strange_loop import _latest_prior_goal_description
+
+_PARKED_STATUS = map_ce_to_index_status("awaiting_clarification")
+_LIVE_STATUS = map_ce_to_index_status("pending")
 
 
 def _goal(*, status: str = "running") -> GoalIndexEntry:
@@ -67,19 +71,19 @@ class TestMarkGoalClarificationResolved:
     async def test_parked_goal_returns_to_running(self) -> None:
         cp = _make_checkpoint(goal_status="awaiting_clarification")
         mgr = _manager(cp)
-        await mgr.mark_goal_clarification_resolved(cp.goal_history[0])
+        await mgr.mark_goal_clarification_resolved(cp.goal_history[0], status=_LIVE_STATUS)
         assert cp.goal_history[0].status == "running"
 
     async def test_running_goal_is_untouched(self) -> None:
         cp = _make_checkpoint(goal_status="running")
         mgr = _manager(cp)
-        await mgr.mark_goal_clarification_resolved(cp.goal_history[0])
+        await mgr.mark_goal_clarification_resolved(cp.goal_history[0], status=_LIVE_STATUS)
         assert cp.goal_history[0].status == "running"
 
     async def test_none_goal_record_is_a_noop(self) -> None:
         cp = _make_checkpoint(goal_status="awaiting_clarification")
         mgr = _manager(cp)
-        await mgr.mark_goal_clarification_resolved(None)
+        await mgr.mark_goal_clarification_resolved(None, status=_LIVE_STATUS)
         assert cp.goal_history[0].status == "awaiting_clarification"
 
 
@@ -109,10 +113,12 @@ class TestFinalizeGoalParkGate:
         mgr = _manager(cp)
         goal = cp.goal_history[0]
 
-        await mgr.mark_goal_awaiting_clarification(goal, reason="coverage_gate")
+        await mgr.mark_goal_awaiting_clarification(
+            goal, status=_PARKED_STATUS, reason="coverage_gate"
+        )
         assert goal.status == "awaiting_clarification"
 
-        await mgr.mark_goal_clarification_resolved(goal)
+        await mgr.mark_goal_clarification_resolved(goal, status=_LIVE_STATUS)
         assert goal.status == "running"
 
         await mgr.finalize_goal(goal)

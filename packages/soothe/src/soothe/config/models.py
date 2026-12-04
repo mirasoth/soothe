@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # Re-export facade — canonical source: soothe_nano.config.models
 from soothe_nano.config.models import (  # noqa: F401
@@ -71,10 +71,14 @@ from soothe_nano.config.models import (  # noqa: F401
 from soothe_nano.config.models import (
     AgentConfig as NanoAgentConfig,
 )
+from soothe_nano.protocols.routing import TaskComplexity
 
 from soothe.config.constants import (
+    DEFAULT_LOOKUP_CONVERGENCE_THRESHOLD,
+    DEFAULT_LOOKUP_SERIAL_WAVE_STREAK,
     DEFAULT_MAX_ITERATIONS,
     DEFAULT_MAX_TOOL_CALLS_PER_STEP,
+    DEFAULT_TOOL_CALL_BUDGET_BY_COMPLEXITY,
     GOAL_COMPLETION_REPORT_MAX_CHARS,
     GOAL_COMPLETION_REPORT_MAX_MESSAGES,
     GOAL_COMPLETION_REPORT_MAX_PER_MESSAGE_CHARS,
@@ -1073,10 +1077,55 @@ class StrangeLoopConfig(BaseModel):
         default=DEFAULT_MAX_TOOL_CALLS_PER_STEP,
         description=(
             "Max tool results consumed per execute step from the CoreAgent Act stream "
-            "(0 = unlimited)"
+            "for steps whose task complexity is unknown; steps with a known complexity "
+            "use tool_call_budget_by_complexity (0 = unlimited)"
         ),
         ge=0,
         le=10_000,
+    )
+
+    tool_call_budget_by_complexity: dict[str, int] = Field(
+        default_factory=lambda: dict(DEFAULT_TOOL_CALL_BUDGET_BY_COMPLEXITY),
+        description=(
+            "Per-complexity override of max_tool_calls_per_step, keyed by task "
+            "complexity (minimal, simple, complex). Omitted keys keep their defaults; "
+            "0 = unlimited for that complexity."
+        ),
+    )
+
+    @field_validator("tool_call_budget_by_complexity")
+    @classmethod
+    def _validate_tool_call_budget_by_complexity(cls, value: dict[str, int]) -> dict[str, int]:
+        allowed = {tier.value for tier in TaskComplexity}
+        merged = {**DEFAULT_TOOL_CALL_BUDGET_BY_COMPLEXITY, **value}
+        folded = {key.strip().lower(): cap for key, cap in merged.items()}
+        for key, cap in folded.items():
+            if key not in allowed:
+                msg = f"tool_call_budget_by_complexity keys must be {sorted(allowed)}; got {key!r}"
+                raise ValueError(msg)
+            if not 0 <= cap <= 10_000:
+                msg = f"tool_call_budget_by_complexity[{key!r}] must be 0..10000; got {cap}"
+                raise ValueError(msg)
+        return folded
+
+    lookup_convergence_threshold: int = Field(
+        default=DEFAULT_LOOKUP_CONVERGENCE_THRESHOLD,
+        description=(
+            "Inject a converge hint when a step's read-only lookup calls (ls, glob, grep, "
+            "read_file) cross each multiple of this count; 0 disables the hint."
+        ),
+        ge=0,
+        le=500,
+    )
+
+    lookup_serial_wave_streak: int = Field(
+        default=DEFAULT_LOOKUP_SERIAL_WAVE_STREAK,
+        description=(
+            "Inject a batching hint after this many consecutive model responses each "
+            "making a single read-only lookup call with the same tool; 0 disables the hint."
+        ),
+        ge=0,
+        le=50,
     )
 
     @model_validator(mode="before")

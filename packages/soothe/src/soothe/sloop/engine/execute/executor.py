@@ -18,6 +18,7 @@ from langgraph.types import Command, Interrupt
 # Import registry directly (removed ToolConcurrencyMiddleware from stack)
 from soothe_nano.middleware.tool_call_args_registry import init_tool_call_args_registry
 from soothe_nano.middleware.tool_optimization import get_tool_reuse_metrics_snapshot
+from soothe_nano.protocols.routing import TaskComplexity
 from soothe_nano.tools.metadata import get_outcome_type
 from soothe_nano.utils.text_preview import (
     create_output_summary,
@@ -30,6 +31,7 @@ from soothe.config.constants import (
     DEFAULT_CODE_EXEC_MAX_OUTPUT_CHARS,
     DEFAULT_IDENTICAL_TOOL_CALL_THRESHOLD,
     DEFAULT_MAX_TOOL_CALLS_PER_STEP,
+    DEFAULT_TOOL_CALL_BUDGET_BY_COMPLEXITY,
     DEFAULT_TOOL_OUTPUT_CHARS,
 )
 from soothe.sloop.clarification.detector import ClarificationDetector
@@ -166,8 +168,30 @@ _IDENTICAL_REPEAT_EXEMPT: frozenset[str] = frozenset({"write_todos"})
 # validator consumes it as self-containedness context.
 _PRIOR_AI_OUTPUT_CAP = 4000
 
+_COMPLEXITY_LABELS = frozenset(tier.value for tier in TaskComplexity)
+
 
 # --- Helper functions ---
+
+
+def _complexity_label(raw: Any) -> str | None:
+    """Known task-complexity label for `raw` (enum or string), else None."""
+    label = str(getattr(raw, "value", raw) or "").strip().lower()
+    return label if label in _COMPLEXITY_LABELS else None
+
+
+def _step_complexity(step: StepAction, loop_state: LoopState | None) -> str | None:
+    """Task complexity of `step`: its own, else the goal-level forced one."""
+    label = _complexity_label(getattr(step, "task_complexity", None))
+    if label is not None:
+        return label
+    routing = getattr(loop_state, "routing_classification", None)
+    raw = (
+        routing.get("task_complexity")
+        if isinstance(routing, dict)
+        else getattr(routing, "task_complexity", None)
+    )
+    return _complexity_label(raw)
 
 
 def _is_ask_user_resume_payload(payload: Any) -> bool:
@@ -590,10 +614,22 @@ class Executor:
             return 0
         return max(0, int(self._config.agent.loop.max_subagent_tasks_per_wave))
 
-    def _max_tool_calls_per_step(self) -> int:
-        if self._config is None:
-            return DEFAULT_MAX_TOOL_CALLS_PER_STEP
-        return max(0, int(self._config.agent.loop.max_tool_calls_per_step))
+    def _max_tool_calls_per_step(
+        self, step: StepAction, loop_state: LoopState | None = None
+    ) -> int:
+        """Tool-result cap for one dispatch of `step` (0 = unlimited)."""
+        complexity = _step_complexity(step, loop_state)
+        tiers: dict[str, int] = DEFAULT_TOOL_CALL_BUDGET_BY_COMPLEXITY
+        fallback = DEFAULT_MAX_TOOL_CALLS_PER_STEP
+        if self._config is not None:
+            loop_config = self._config.agent.loop
+            configured = loop_config.tool_call_budget_by_complexity
+            if isinstance(configured, dict):
+                tiers = configured
+            fallback = max(0, int(loop_config.max_tool_calls_per_step))
+        if complexity is not None and complexity in tiers:
+            return max(0, int(tiers[complexity]))
+        return fallback
 
     def _dispatch_idle_seconds(self) -> float:
         """Deadlock detector: max inactivity when no root tool is pending."""
@@ -2605,7 +2641,7 @@ class Executor:
         main_tool_call_count = 0
         budget = _ActStreamBudget(
             max_subagent_tasks_per_wave=self._max_subagent_tasks_per_wave(),
-            max_tool_calls_per_step=self._max_tool_calls_per_step(),
+            max_tool_calls_per_step=self._max_tool_calls_per_step(step, loop_state),
         )
         init_tool_call_args_registry()
 

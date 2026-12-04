@@ -55,10 +55,21 @@ def test_queue_options_from_daemon_message_defaults() -> None:
         "clarification_answer": False,
         "clarification_answers": None,
         "resume_interrupted": False,
+        "auto_enqueued_exec": False,
         "approved_plan_path": None,
         "follow_on_id": None,
         "autopilot_rail_id": None,
     }
+
+
+def test_queue_options_auto_enqueued_exec_passthrough() -> None:
+    """Synthetic enqueue-originated inputs are flagged so the daemon does not
+    mistake them for an organic new-goal turn that voids a parked handoff."""
+    assert (
+        _queue_options_from_daemon_message({"_auto_enqueued_exec": True})["auto_enqueued_exec"]
+        is True
+    )
+    assert _queue_options_from_daemon_message({})["auto_enqueued_exec"] is False
 
 
 def test_queue_options_from_daemon_message_intake_scope_passthrough() -> None:
