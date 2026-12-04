@@ -4378,7 +4378,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0.0,<7.0.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12.0" },
     { name = "s3fs", specifier = ">=2025.0.0" },
-    { name = "soothe-nano", specifier = ">=2.1.11,<3.0.0" },
+    { name = "soothe-nano", specifier = ">=2.1.12,<3.0.0" },
     { name = "watchdog", specifier = ">=3.0.0,<5.0.0" },
 ]
 provides-extras = ["all-backends", "azure", "dev", "gcs", "observability"]
@@ -4565,7 +4565,7 @@ wheels = [
 
 [[package]]
 name = "soothe-nano"
-version = "2.1.11"
+version = "2.1.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiofiles" },
@@ -4606,9 +4606,9 @@ dependencies = [
     { name = "tiktoken" },
     { name = "wcmatch" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/48/fe/062a9ae0171ba780ab459325db4a598148d390cd5a59329c4a618c3c9eaf/soothe_nano-2.1.11.tar.gz", hash = "sha256:31d7de2818cebba1901b537b8a98e0db0fe8c6cb08294b75223b2cb1742452f9" }
+sdist = { url = "https://files.pythonhosted.org/packages/33/5a/c07a10e5727a5d74d934e58edd1551b37e911c0d4a11857c095ba219b38c/soothe_nano-2.1.12.tar.gz", hash = "sha256:b7007470bf6556dde2d3c8314e06c84f3eb9faf1e0a8bbf0b0d6440c490cd5b3" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8a/ef/bd2b3eb7de41be0e6ef5017ee3390f65fd490b5d85cd29d47be10ed4deb6/soothe_nano-2.1.11-py3-none-any.whl", hash = "sha256:f0588579f67b457753903efc52bf4eee8136b70a43fdc58af36e9bac6beadab3" },
+    { url = "https://files.pythonhosted.org/packages/b8/15/3545a5e068da66b966f277f4c2e84f7ce9f45d492f141b5c069f7bdbc3bc/soothe_nano-2.1.12-py3-none-any.whl", hash = "sha256:a4f6e42993bd285ff063744c12be13ea17f483d877f3756eb6d9fa98bfe27c42" },
 ]
 
 [[package]]
