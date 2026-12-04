@@ -7,22 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- Flattened `.platonic/impl/`: the six namespace subdirectories (coreagent, sloop, loop, daemon, client, deploy) are gone; all 67 implementation guides now live directly under `impl/` with flat `IG-NNN` numbering. Pre-partition guides restored their original numbers (IG-751–IG-781 per the 2026-10-21 partition table in `rfc-history.md`), IG-772/773 stay reserved for the deleted firecracker/boxlite sandbox guides, and post-partition guides took IG-782–IG-819 in creation order; new guides continue from IG-820. All repo-wide references (specs, drafts, wiki, CHANGELOG, source comments) were rewritten from namespaced IDs to flat numbers, and the full mapping is recorded in the 2026-12-04 flattening section of `rfc-history.md`.
+## [1.4.9] - 2026-12-04
 
 ### Fixed
 
-- The follow-up bar after an answered clarification is now keyboard-driven: the mounting surface claims focus through the focus coordinator (same contract as the docked ask card), so ↑/↓/Enter/Esc answer it without a click, and the bar no longer persists an "[Unknown widget: ModeFollowUpBar]" junk row into the transcript store (loop 6f79).
-- Restore keyboard focus to the chat input after an operator answers a docked approval or ask card, instead of leaving it stuck on the decided card.
+- `run_command` no longer redirects `rg` searches that need a switch the native `grep` tool lacks (case-insensitive matching, context lines, word or type filters); the nano floor rises to `soothe-nano>=2.1.12`.
+- Restore keyboard focus to the chat input after an operator answers a docked approval or ask card.
 - Keep an operator's answer and allow re-submission when it arrives during a clarification-resume turn, instead of silently dropping it.
+- Drive the follow-up bar after an answered clarification by keyboard (arrow keys, Enter, Esc) and stop persisting an "[Unknown widget: ModeFollowUpBar]" junk row into the transcript.
 
 ### Changed
 
-- Follow-on handoff surface (IG-819): the "Next step" bar's highlighted default now follows the producing goal's interaction mode — an agent-mode session defaults to "Execute in agent mode" instead of flipping into plan mode on Enter, while ask-origin handoffs keep the plan-first ladder.
-- An answered-clarification follow-on now carries a self-contained continuation prompt (original goal text plus the Q&A block) instead of the bare answer, so confirming it runs a meaningful continuation.
-- An organic user input that starts a new goal turn now supersedes any parked follow-on handoff daemon-side: the stale park no longer re-surfaces the follow-up bar on later resumes after the operator typed instead of confirming.
-- Clarification-resume turns retitle their step cards with the restored original goal instead of the answer text, so the card no longer reads as if the answer became a new goal.
+- Default the highlighted action of the "Next step" bar to the producing goal's interaction mode: an agent-mode session starts with "Execute in agent mode" instead of plan mode.
+- Carry a self-contained continuation prompt (original goal plus the Q&A block) on an answered-clarification follow-on instead of the bare answer.
+- Supersede a parked follow-on handoff when the operator types a new goal instead of confirming it, so the stale "Next step" bar no longer re-surfaces on later resumes.
+- Title the step cards of clarification-resume turns with the restored original goal instead of the answer text.
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.4.8...v1.4.9
 
 ## [1.4.8] - 2026-12-04
 
