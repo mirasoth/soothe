@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The follow-up bar after an answered clarification is now keyboard-driven: the mounting surface claims focus through the focus coordinator (same contract as the docked ask card), so ↑/↓/Enter/Esc answer it without a click, and the bar no longer persists an "[Unknown widget: ModeFollowUpBar]" junk row into the transcript store (loop 6f79).
+
+### Changed
+
+- Follow-on handoff surface (IG-LOOP-022): the "Next step" bar's highlighted default now follows the producing goal's interaction mode — an agent-mode session defaults to "Execute in agent mode" instead of flipping into plan mode on Enter, while ask-origin handoffs keep the plan-first ladder.
+- An answered-clarification follow-on now carries a self-contained continuation prompt (original goal text plus the Q&A block) instead of the bare answer, so confirming it runs a meaningful continuation.
+- An organic user input that starts a new goal turn now supersedes any parked follow-on handoff daemon-side: the stale park no longer re-surfaces the follow-up bar on later resumes after the operator typed instead of confirming.
+- Clarification-resume turns retitle their step cards with the restored original goal instead of the answer text, so the card no longer reads as if the answer became a new goal.
+
 ## [1.4.8] - 2026-12-04
 
 ### Fixed

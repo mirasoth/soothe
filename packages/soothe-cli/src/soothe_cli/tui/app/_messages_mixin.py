@@ -253,9 +253,11 @@ class _MessagesMixin:
 
                     self._pending_follow_on = dict(payload.pending_follow_on)
                     with suppress(Exception):
-                        await self._mount_message(
-                            ModeFollowUpBar(follow_on=self._pending_follow_on)
-                        )
+                        bar = ModeFollowUpBar(follow_on=self._pending_follow_on)
+                        await self._mount_message(bar)
+                        # The parked handoff is the open decision — hand the
+                        # keyboard to the bar like the docked head card.
+                        bar.claim_keyboard_focus()
 
                 # Scroll once to bottom after history loads
                 def scroll_to_end() -> None:
@@ -594,15 +596,19 @@ class _MessagesMixin:
         if not messages.is_attached:
             return
 
-        # Store message data for virtualization
-        from soothe_cli.commands.binding import message_from_widget
+        # Store message data for virtualization — except transient cards
+        # (the follow-up bar): they remove themselves on decision, and resume
+        # re-surfaces the parked handoff from the daemon, so a store entry
+        # would only re-hydrate as a stale row.
+        if not getattr(widget, "transient_card", False):
+            from soothe_cli.commands.binding import message_from_widget
 
-        message_data = message_from_widget(widget)
-        # Ensure the widget's DOM id matches the store id so that
-        # features like click-to-show-timestamp can look it up.
-        if not widget.id:
-            widget.id = message_data.id
-        self._message_store.append(message_data)
+            message_data = message_from_widget(widget)
+            # Ensure the widget's DOM id matches the store id so that
+            # features like click-to-show-timestamp can look it up.
+            if not widget.id:
+                widget.id = message_data.id
+            self._message_store.append(message_data)
 
         await messages.mount(widget)
 
@@ -1267,6 +1273,26 @@ class _MessagesMixin:
             await session.send_follow_on_dismiss(handoff_id)
         except Exception:  # noqa: BLE001 — dismissal must never surface as an error
             logger.debug("follow_on_dismiss send failed", exc_info=True)
+
+    async def _remove_mounted_follow_up_bars(self, *, reason: str = "superseded") -> int:
+        """Remove every mounted follow-up bar without touching the daemon park.
+
+        Called when an organic prompt supersedes the parked handoff (the
+        daemon voids the park when that turn starts): the bar would confirm a
+        voided handoff and its focus claim would block the new turn's input
+        focus. Returns the number of bars removed.
+        """
+        from soothe_cli.tui.widgets.messages.mode_followup_bar import ModeFollowUpBar
+
+        bars: list[ModeFollowUpBar] = []
+        with suppress(Exception):
+            bars = list(self.query(ModeFollowUpBar))
+        for bar in bars:
+            bar._applied = True  # noqa: SLF001 — superseded, not operator-decided
+            await bar._remove_self()  # noqa: SLF001 — releases the focus claim
+        if bars:
+            logger.debug("Removed %d follow-up bar(s): %s", len(bars), reason)
+        return len(bars)
 
     def cycle_composer_mode(self) -> None:
         """Advance composer mode and refresh the status-bar badge.

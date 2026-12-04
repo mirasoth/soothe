@@ -342,6 +342,7 @@ def handle_plan_mode_review_answer(
             goal_prompt=goal_prompt,
             plan_path=str(path) if path else None,
             interaction_mode="agent",
+            origin_mode="plan",
             confirmation="auto",
         )
         # Bug #4: ``route_after_plan_review`` routes approve → FINALIZE, and

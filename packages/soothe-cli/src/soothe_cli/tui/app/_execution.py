@@ -1002,6 +1002,9 @@ class _ExecutionMixin:
             message: The user's message.
             from_queue: Whether the message came from the local goal queue.
         """
+        # An organic prompt supersedes the parked follow-on handoff (the
+        # daemon voids the park when this turn starts) — drop any mounted bar.
+        await self._remove_mounted_follow_up_bars(reason="organic input")
         # Mount the user message
         await self._mount_message(UserMessage(message))
         self._update_pinned_goal(message)

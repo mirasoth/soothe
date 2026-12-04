@@ -5262,7 +5262,11 @@ async def execute_task_textual(
         # handoff, not the turn's mode, is the mount condition.
         if _follow_up_bar_due(adapter, skip_safety_net=skip_safety_net):
             try:
-                await adapter._mount_message(ModeFollowUpBar(follow_on=adapter._pending_follow_on))
+                bar = ModeFollowUpBar(follow_on=adapter._pending_follow_on)
+                await adapter._mount_message(bar)
+                # The operator owes a decision: route keyboard focus to the
+                # bar like the docked head card so its keys work without a click.
+                bar.claim_keyboard_focus()
             except Exception:  # noqa: BLE001 — resilient adapter error handling
                 logger.debug("Failed to mount follow-up bar", exc_info=True)
 

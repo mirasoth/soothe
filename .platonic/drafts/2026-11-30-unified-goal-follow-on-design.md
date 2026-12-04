@@ -317,6 +317,21 @@ behavior (existing tests pin plan approve e2e).
   specified normatively in RFC-LOOP-023 §13a; implementation plan is
   [IG-LOOP-021](../impl/loop/IG-LOOP-021-clarification-park-integrity.md).
 
+### IG-LOOP-022 (implemented 2026-12-04)
+
+- **Mode-faithful surface + supersession** — `FollowOn.origin_mode` (the
+  producing goal's mode) flows on the wire; the client bar seeds its
+  highlighted default from it (agent-origin → "Execute in agent mode" first,
+  ask-origin → plan-first ladder, legacy parks unchanged).
+  `_answered_follow_on` now seeds `goal_prompt` with the origin goal text +
+  Q&A block (same contract as the fol_clar orphan conversion) instead of the
+  bare answer. An organic user input starting a new goal turn voids the
+  loop's parked follow-on daemon-side (enqueue-originated and
+  clarification-answer inputs are exempt), and the client removes any mounted
+  bar on organic submit. Clarification-resume turns retitle step cards with
+  the restored original goal (`goal_restored` display event).
+  Spec: [IG-LOOP-022](../impl/loop/IG-LOOP-022-follow-on-surface-and-supersession.md).
+
 ### Verification (slices 2–4)
 
 - soothe: loop/runner/wire units 1627 passed (incl. new ask-producer tests:

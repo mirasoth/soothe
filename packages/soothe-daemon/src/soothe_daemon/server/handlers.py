@@ -189,6 +189,23 @@ class DaemonHandlersMixin:
             as_mode,
         )
 
+    def _void_parked_follow_on(self, loop_id: str, *, reason: str) -> None:
+        """Drop the loop's parked (unconfirmed) follow-on handoff.
+
+        An organic user input starting a new goal turn replaces the parked
+        continuation — the operator typed instead of confirming — so the
+        stale park must never re-surface the follow-up bar. Like dismiss:
+        only the in-memory registry is cleared.
+        """
+        parked = self._pending_follow_ons.pop(loop_id, None)
+        if parked is not None:
+            logger.info(
+                "[follow_on] voided superseded park loop=%s follow_on=%s reason=%s",
+                loop_id[:16],
+                str(parked.get("follow_on_id") or "?"),
+                reason,
+            )
+
     async def _convert_orphan_clarification_answer(
         self,
         loop_id: str,
@@ -415,6 +432,12 @@ class DaemonHandlersMixin:
                         clarification_answer = False
                         clarification_answers = None
                         follow_on_id = orphan["follow_on_id"]
+                # An organic input starts a new goal turn and supersedes the
+                # parked (unconfirmed) handoff. Enqueue-originated inputs
+                # (follow-on confirms, fol_clar conversions) carry follow_on_id;
+                # an in-place clarification answer resumes the same goal.
+                if not clarification_answer and not follow_on_id:
+                    self._void_parked_follow_on(loop_id, reason="organic input")
                 await self._query_engine.run_query(
                     prompt_for_query,
                     loop_id=loop_id,

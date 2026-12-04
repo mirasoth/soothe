@@ -609,35 +609,50 @@ def _simple_verified_leaf(
     return True
 
 
-def _answered_follow_on(ctx: LoopRuntimeContext) -> FollowOn | None:
+def _answered_follow_on(
+    ctx: LoopRuntimeContext, *, interaction_mode: str = "agent"
+) -> FollowOn | None:
     """Mint the user-confirmed follow-on from a consumed clarification answer.
 
-    Unified goal follow-on (ask-verdict producer): a goal that finalizes
-    without dispatching new work after consuming a parked execute-origin
-    clarification may have dropped the operator's directive — the resumed
-    step replays the original task, and when that task is already satisfied
-    the answer never becomes work (loop d03a: "Approve & implement" was
-    consumed as a bare step reply and the loop terminated). Mint the handoff
-    from the literal answer so the client follow-up bar decides. The stash
-    is dropped when DISPATCH claims steps beyond the answer-time snapshot,
-    so goals that keep working after the answer (92ec) mint nothing. No
-    prose sniffing — the operator is the decision authority;
-    ``confirmation="user"`` parks it in the daemon and the next goal runs
-    only on explicit confirm.
+    A goal that finalizes right after consuming a parked clarification may
+    have dropped the operator's directive — the resumed step replays the
+    original task and the answer never becomes work (loop d03a). Mint a
+    user-confirmed handoff so the client follow-up bar decides; goals that
+    keep dispatching work after the answer mint nothing (the stash is
+    dropped at the first DISPATCH claim beyond the answer-time snapshot).
+
+    The prompt is self-contained — origin goal text plus one Q&A block per
+    answer — and `origin_mode` carries the producing goal's mode so the
+    client bar seeds a mode-faithful default.
     """
     handoff = getattr(ctx, "clarification_handoff_answer", None)
     if not handoff:
         return None
+    questions = [str(q).strip() for q in (handoff.get("questions") or [])]
     answers = [str(a).strip() for a in (handoff.get("answers") or [])]
-    answers = [a for a in answers if a]
-    if not answers:
+    if not any(answers):
         return None
+    loop_state = getattr(ctx, "loop_state", None)
+    origin = resolve_user_request(loop_state) if loop_state is not None else ""
+    blocks = [
+        f"Q: {questions[i] if i < len(questions) and questions[i] else '(unrecorded question)'}\n"
+        f"A: {a}"
+        for i, a in enumerate(answers)
+        if a
+    ]
+    answer_block = (
+        "Clarification answered by the operator mid-goal "
+        "(apply these decisions; do not re-ask):\n" + "\n".join(blocks)
+    )
+    goal_prompt = f"{origin}\n\n{answer_block}" if origin else answer_block
+    mode = interaction_mode if interaction_mode in ("agent", "plan", "ask") else "agent"
     return FollowOn(
         follow_on_id=f"fol_{uuid.uuid4().hex[:12]}",
         kind="exec",
-        goal_prompt="\n".join(answers),
+        goal_prompt=goal_prompt,
         plan_path=None,
         interaction_mode="agent",
+        origin_mode=mode,
         confirmation="user",
     )
 
@@ -937,8 +952,10 @@ async def node_goal_completion(
     # confirm. The handoff re-runs the original request in agent mode; the
     # daemon parks it (confirmation="user") and the client follow-up bar
     # decides. No prose sniffing — the operator is the decision authority.
+    # origin_mode="ask" lets the client bar keep the plan-first ladder default.
     ask_follow_on: FollowOn | None = None
-    if graph_state.get("interaction_mode") == "ask":
+    goal_mode = str(graph_state.get("interaction_mode") or "agent")
+    if goal_mode == "ask":
         ask_prompt = (resolve_user_request(state) or state.goal or "").strip()
         if ask_prompt:
             ask_follow_on = FollowOn(
@@ -947,6 +964,7 @@ async def node_goal_completion(
                 goal_prompt=ask_prompt,
                 plan_path=None,
                 interaction_mode="agent",
+                origin_mode="ask",
                 confirmation="user",
             )
     updated_result = plan_result.model_copy(
@@ -960,7 +978,9 @@ async def node_goal_completion(
             # answered-clarification and ask completions get the
             # user-confirmed handoffs below.
             "follow_on": (
-                getattr(ctx.scratch, "follow_on", None) or _answered_follow_on(ctx) or ask_follow_on
+                getattr(ctx.scratch, "follow_on", None)
+                or _answered_follow_on(ctx, interaction_mode=goal_mode)
+                or ask_follow_on
             ),
         }
     )

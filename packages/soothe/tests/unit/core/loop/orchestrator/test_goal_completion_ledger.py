@@ -1264,6 +1264,7 @@ async def test_ask_completion_carries_user_confirmed_follow_on() -> None:
     assert sig.confirmation == "user"
     assert sig.kind == "exec"
     assert sig.interaction_mode == "agent"
+    assert sig.origin_mode == "ask"
     assert sig.goal_prompt == "diagnose the flaky test"
     assert sig.plan_path is None
     assert sig.follow_on_id.startswith("fol_")

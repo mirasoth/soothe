@@ -2,13 +2,14 @@
 
 The loop worker's control-plane branch (`follow_on_park` / `follow_on_confirm`
 / `follow_on_dismiss`) never starts a model turn: park records the handoff,
-confirm validates and enqueues the continuation goal, dismiss drops it.
+confirm validates and enqueues the continuation goal, dismiss drops it. An
+organic user input starting a new goal turn voids the parked handoff.
 """
 
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from soothe_daemon.server.handlers import DaemonHandlersMixin
 
@@ -29,8 +30,22 @@ class _StubDaemonHandlers:
         self._pending_follow_ons: dict[str, dict[str, Any]] = {}
         self._loop_input_dispatcher = AsyncMock()
         self._loop_input_dispatcher.enqueue = AsyncMock()
+        self._query_engine = MagicMock()
+        self._query_engine.hydrate_loop_seq = AsyncMock()
+        self._query_engine.mark_loop_turn_starting = MagicMock()
+        self._query_engine._loop_scoped_client_message = MagicMock(
+            return_value={"type": "status", "state": "running", "loop_id": "loop-1"}
+        )
+        self._query_engine.run_query = AsyncMock()
+        self._query_engine.clear_loop_turn_starting = MagicMock()
+        self._convert_orphan_clarification_answer = AsyncMock(return_value=None)
 
     _handle_follow_on_signal = DaemonHandlersMixin._handle_follow_on_signal
+    _void_parked_follow_on = DaemonHandlersMixin._void_parked_follow_on
+    _process_loop_input_message = DaemonHandlersMixin._process_loop_input_message
+
+    async def _broadcast(self, _msg: dict[str, Any]) -> None:
+        return None
 
 
 def _stub() -> _StubDaemonHandlers:
@@ -112,3 +127,72 @@ async def test_dismiss_without_parked_handoff_is_noop() -> None:
     h = _stub()
     await h._handle_follow_on_signal("loop-1", "follow_on_dismiss", {"follow_on_id": "fol_abc123"})
     h._loop_input_dispatcher.enqueue.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Supersession void on organic input (loop 6f79)
+# ---------------------------------------------------------------------------
+
+
+async def test_void_drops_parked_handoff() -> None:
+    h = _stub()
+    h._pending_follow_ons["loop-1"] = dict(_HANDOFF)
+    h._void_parked_follow_on("loop-1", reason="organic input")
+    assert h._pending_follow_ons == {}
+
+
+async def test_void_without_park_is_noop() -> None:
+    h = _stub()
+    h._void_parked_follow_on("loop-1", reason="organic input")
+    assert h._pending_follow_ons == {}
+
+
+async def test_organic_input_voids_parked_handoff() -> None:
+    """Loop 6f79 regression: the operator's typed "go" must void the park."""
+    h = _stub()
+    h._pending_follow_ons["loop-1"] = dict(_HANDOFF)
+    with patch(
+        "soothe_daemon.runtime.loop_dispatcher.bind_execution_thread_for_loop",
+        return_value=AsyncMock(),
+    ):
+        await h._process_loop_input_message(
+            "loop-1", {"type": "input", "text": "go", "client_id": "c1"}
+        )
+    assert h._pending_follow_ons == {}
+    h._query_engine.run_query.assert_awaited_once()
+
+
+async def test_enqueue_originated_input_keeps_parked_handoff() -> None:
+    """Follow-on / fol_clar enqueued inputs carry follow_on_id — not organic."""
+    h = _stub()
+    h._pending_follow_ons["loop-1"] = dict(_HANDOFF)
+    with patch(
+        "soothe_daemon.runtime.loop_dispatcher.bind_execution_thread_for_loop",
+        return_value=AsyncMock(),
+    ):
+        await h._process_loop_input_message(
+            "loop-1",
+            {"type": "input", "text": "continuation", "_follow_on_id": "fol_clar_other"},
+        )
+    assert h._pending_follow_ons["loop-1"] == _HANDOFF
+
+
+async def test_clarification_answer_input_keeps_parked_handoff() -> None:
+    """An in-place clarification answer resumes the same goal — no supersession."""
+    h = _stub()
+    h._pending_follow_ons["loop-1"] = dict(_HANDOFF)
+    with patch(
+        "soothe_daemon.runtime.loop_dispatcher.bind_execution_thread_for_loop",
+        return_value=AsyncMock(),
+    ):
+        await h._process_loop_input_message(
+            "loop-1",
+            {
+                "type": "input",
+                "text": "Approve",
+                "clarification_answer": True,
+                "clarification_answers": ["Approve"],
+            },
+        )
+    assert h._pending_follow_ons["loop-1"] == _HANDOFF
+    h._convert_orphan_clarification_answer.assert_awaited_once()

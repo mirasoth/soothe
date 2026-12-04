@@ -1,32 +1,32 @@
-"""Tests for the ask-answer follow-up bar (`ModeFollowUpBar`).
+"""Tests for the follow-up bar (`ModeFollowUpBar`).
 
-The bar is the client face of a parked goal follow-on handoff (unified
-follow-on contract): confirming sends the ``loop_follow_on`` wire signal via
-the app hooks and aligns the composer badge; Esc dismisses the handoff on
-the daemon side too. Styled like the plan-review card: numbered option rows
-with a ``❯`` keyboard highlight instead of buttons.
-
-The turn-end mount decision lives in
-``textual_adapter._follow_up_bar_due``: any interaction mode's completed
-turn carrying a user-confirmed handoff mounts the bar (ask verdicts and
-execute-origin clarification answers alike), so the adapter-level tests
-exercise the decision across modes.
+Covers the confirm/dismiss contract via the app hooks, the mount-site
+keyboard focus routing (loop 6f79 regression: the bar was mounted unfocused,
+so its key hints were dead), the mode-faithful default seeded from
+`follow_on["origin_mode"]`, the transient (never persisted) store behavior,
+the turn-end mount decision in `textual_adapter._follow_up_bar_due`, and the
+supersession removal on organic input.
 """
 
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from textual.app import App, ComposeResult
-from textual.widgets import Static
+from textual.widgets import Input, Static
 
+from soothe_cli.tui.app import SootheApp
+from soothe_cli.tui.app._messages_mixin import _MessagesMixin
+from soothe_cli.tui.focus import FocusCoordinator, FocusPriority
 from soothe_cli.tui.textual_adapter import (
     TextualUIAdapter,
     _follow_up_bar_due,
     _is_auto_follow_on,
 )
+from soothe_cli.tui.widgets.message_store import MessageStore
+from soothe_cli.tui.widgets.messages.app import AppMessage
 from soothe_cli.tui.widgets.messages.mode_followup_bar import ModeFollowUpBar
 
 _PLAN_APPLY = ("plan", "Handoff confirmed — drafting a plan for review.")
@@ -39,18 +39,25 @@ _HANDOFF = {
 }
 
 
-class _BarApp(App[Any]):
-    """Minimal app exposing the hooks the bar's handlers call."""
+class _BarApp(_MessagesMixin, App[Any]):
+    """Minimal app exposing the hooks the bar's handlers call.
+
+    Mirrors the real app's focus setup (chat input holds focus at turn end,
+    `FocusCoordinator` arbitrates automatic moves) and carries
+    `_MessagesMixin` so mixin-level helpers run as in the real app.
+    """
 
     def __init__(self, *, follow_on: dict[str, Any] | None = None) -> None:
         super().__init__()
         self._follow_on = follow_on
+        self._focus_coordinator = FocusCoordinator(self)
         self.applied: list[tuple[str, str | None]] = []
         self.focused_input = False
         self.confirmed: list[tuple[dict[str, Any] | None, str]] = []
         self.dismissed: list[dict[str, Any] | None] = []
 
     def compose(self) -> ComposeResult:
+        yield Input(id="chat-input")
         yield ModeFollowUpBar(follow_on=self._follow_on)
 
     def apply_composer_mode(self, mode: str, *, notify_message: str | None = None) -> None:
@@ -58,6 +65,12 @@ class _BarApp(App[Any]):
 
     def focus_primary_input(self) -> None:
         self.focused_input = True
+        target = self.query_one("#chat-input", Input)
+        self._focus_coordinator.request_focus(
+            target,
+            FocusPriority.CHAT_INPUT,
+            reason="primary input",
+        )
 
     async def confirm_pending_follow_on(
         self, follow_on: dict[str, Any] | None, *, as_mode: str = "agent"
@@ -183,6 +196,173 @@ async def test_highlight_moves_with_arrow_keys() -> None:
         await pilot.press("up")
         await pilot.pause()
         assert "❯" in str(plan_row.render())
+
+
+@pytest.mark.asyncio
+async def test_claim_focus_drives_keyboard_without_click() -> None:
+    """Loop 6f79 regression: the mounted bar answers ↑/↓/Enter unaided.
+
+    Before the fix nothing routed focus to the bar, so its key hints were
+    dead until the operator clicked the card.
+    """
+    app = _BarApp(follow_on=_HANDOFF)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.focused is not None and app.focused.id == "chat-input"
+        bar = app.query_one(ModeFollowUpBar)
+        bar.claim_keyboard_focus()
+        await pilot.pause()
+        assert app.focused is bar
+        await pilot.press("down")
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.confirmed == [(_HANDOFF, "agent")]
+        assert app.applied == [_EXEC_APPLY]
+        assert len(app.query(ModeFollowUpBar)) == 0
+
+
+@pytest.mark.asyncio
+async def test_claim_protects_decision_window_and_releases_on_apply() -> None:
+    """The APPROVAL_HEAD claim blocks teardown refocus; apply releases it.
+
+    The claim must be released before the post-decision chat-input refocus,
+    or the still-active claim drops that weaker request and leaves the app
+    without keyboard focus.
+    """
+    app = _BarApp(follow_on=_HANDOFF)
+    async with app.run_test() as pilot:
+        bar = app.query_one(ModeFollowUpBar)
+        bar.claim_keyboard_focus()
+        await pilot.pause()
+        coordinator = app._focus_coordinator
+        chat_input = app.query_one("#chat-input", Input)
+        assert (
+            coordinator.request_focus(
+                chat_input,
+                FocusPriority.CHAT_INPUT,
+                reason="turn teardown refocus",
+            )
+            is False
+        )
+        await pilot.press("enter")
+        await pilot.pause()
+        assert len(app.query(ModeFollowUpBar)) == 0
+        assert app.focused is chat_input
+        assert app.focused_input is True
+
+
+@pytest.mark.asyncio
+async def test_escape_dismisses_via_claimed_focus() -> None:
+    """Esc reaches the focused bar through the mount-site focus claim."""
+    app = _BarApp(follow_on=_HANDOFF)
+    async with app.run_test() as pilot:
+        bar = app.query_one(ModeFollowUpBar)
+        bar.claim_keyboard_focus()
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.dismissed == [_HANDOFF]
+        assert app.confirmed == []
+        assert app.focused is app.query_one("#chat-input", Input)
+
+
+@pytest.mark.asyncio
+async def test_agent_origin_handoff_defaults_to_agent_execution() -> None:
+    """An agent-origin handoff never defaults to plan mode (loop 6f79)."""
+    handoff = {**_HANDOFF, "origin_mode": "agent"}
+    app = _BarApp(follow_on=handoff)
+    async with app.run_test() as pilot:
+        bar = app.query_one(ModeFollowUpBar)
+        # Exec row first and highlighted; plan demoted to secondary.
+        assert [w.id for w in bar.query(".mfb-option")] == [
+            "mode-followup-exec",
+            "mode-followup-plan",
+        ]
+        exec_row = bar.query_one("#mode-followup-exec", Static)
+        assert "❯" in str(exec_row.render())
+        bar.claim_keyboard_focus()
+        await pilot.pause()
+        # Enter applies the highlighted agent continuation.
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.confirmed == [(handoff, "agent")]
+        assert app.applied == [_EXEC_APPLY]
+        assert len(app.query(ModeFollowUpBar)) == 0
+
+
+@pytest.mark.asyncio
+async def test_ask_origin_handoff_keeps_the_plan_first_ladder() -> None:
+    """Ask-origin keeps the designed ask → plan → execute default."""
+    handoff = {**_HANDOFF, "origin_mode": "ask"}
+    app = _BarApp(follow_on=handoff)
+    async with app.run_test():
+        bar = app.query_one(ModeFollowUpBar)
+        assert [w.id for w in bar.query(".mfb-option")] == [
+            "mode-followup-plan",
+            "mode-followup-exec",
+        ]
+        plan_row = bar.query_one("#mode-followup-plan", Static)
+        assert "❯" in str(plan_row.render())
+
+
+@pytest.mark.asyncio
+async def test_legacy_park_without_origin_mode_keeps_plan_first() -> None:
+    """Parks minted before origin_mode existed render in today's order."""
+    app = _BarApp(follow_on=dict(_HANDOFF))
+    async with app.run_test():
+        bar = app.query_one(ModeFollowUpBar)
+        assert [w.id for w in bar.query(".mfb-option")] == [
+            "mode-followup-plan",
+            "mode-followup-exec",
+        ]
+
+
+@pytest.mark.asyncio
+async def test_organic_input_supersedes_mounted_bar_without_dismiss() -> None:
+    """An organic prompt removes the bar without firing its decision hooks."""
+    app = _BarApp(follow_on=_HANDOFF)
+    async with app.run_test() as pilot:
+        bar = app.query_one(ModeFollowUpBar)
+        bar.claim_keyboard_focus()
+        await pilot.pause()
+        await app._remove_mounted_follow_up_bars(reason="organic input")
+        await pilot.pause()
+        assert len(app.query(ModeFollowUpBar)) == 0
+        assert app.confirmed == []
+        assert app.dismissed == []
+        # The focus claim died with the bar — a chat-input refocus lands.
+        chat_input = app.query_one("#chat-input", Input)
+        assert (
+            app._focus_coordinator.request_focus(
+                chat_input,
+                FocusPriority.CHAT_INPUT,
+                reason="post-supersession refocus",
+            )
+            is True
+        )
+
+
+@pytest.mark.asyncio
+async def test_mount_does_not_persist_transient_bar_to_store() -> None:
+    """Loop 6f79 regression: the bar never enters the message store.
+
+    Before the fix each mount stored an "[Unknown widget: ModeFollowUpBar]"
+    APP entry that re-hydrated as a junk transcript row.
+    """
+    app = object.__new__(SootheApp)
+    app._message_store = MessageStore()
+    app._prune_old_messages = AsyncMock()
+    container = MagicMock()
+    container.mount = AsyncMock()
+    container.is_attached = True
+    app.query_one = MagicMock(return_value=container)
+
+    await app._mount_message(ModeFollowUpBar(follow_on=dict(_HANDOFF)))
+    assert app._message_store.total_count == 0
+
+    await app._mount_message(AppMessage("hello"))
+    assert app._message_store.total_count == 1
 
 
 # ---------------------------------------------------------------------------

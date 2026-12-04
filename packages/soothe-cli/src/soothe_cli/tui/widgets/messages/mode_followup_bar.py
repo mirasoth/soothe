@@ -1,34 +1,22 @@
-"""Inline follow-up options shown after an Ask-mode answer card.
+"""Keyboard-selectable follow-on options mounted at turn terminal.
 
-Ask mode is answer-only by design; the bar closes the ask → plan → execute
-ladder without asking the user to Shift+Tab manually. Styled like the
-plan-review card (``StructuredAskUserWidget``): numbered options with a
-``❯`` keyboard highlight instead of buttons.
+The bar is the client face of a parked user-confirmed handoff: the operator
+confirms the continuation ("Execute in agent mode" sends `loop_follow_on`
+with `as_mode="agent"`, "Draft a plan" with `as_mode="plan"`; the daemon owns
+the enqueue) or dismisses it. Row order follows the producing goal's mode —
+agent-origin defaults to agent execution, ask-origin to the plan-first
+ladder — so Enter never flips a normal agent session into plan mode.
 
-The bar is the client face of a parked goal follow-on handoff (unified
-follow-on contract): the daemon parked the handoff at turn terminal and the
-operator decides here.
-
-- **Execute in agent mode** confirms the handoff for agent execution
-  (``follow_on_confirm`` with ``as_mode="agent"``);
-- **Draft a plan** confirms it as a plan-mode goal (``as_mode="plan"``) —
-  the plan review approve then walks the existing exec continuation.
-
-Interaction mirrors the plan-review card: click an option row to apply it
-directly, or click the card and drive it from the keyboard (↑/↓ to move the
-highlight, Enter or ``1``/``2`` to apply, Esc to dismiss). Confirming sends
-the ``loop_follow_on`` wire signal (the daemon owns the enqueue), aligns the
-sticky composer mode badge, and refocuses the chat input. Esc dismisses the
-handoff on the daemon side too. The bar removes itself after a selection so
-the transcript stays clean.
-
-Like every transcript card, the bar never steals focus from the chat input
-on mount (IG-CLNT-005); keyboard mode starts after a click on the card.
+The bar never self-focuses on mount; the mounting surface calls
+`claim_keyboard_focus()`, which takes the docked-head-card authority through
+the focus coordinator so teardown refocus cannot steal the keyboard while a
+decision is owed. The bar removes itself after any decision.
 """
 
 from __future__ import annotations
 
 import logging
+from contextlib import suppress
 from typing import Any
 
 from textual import on
@@ -40,6 +28,7 @@ from textual.widgets import Static
 
 from soothe_cli.display import theme
 from soothe_cli.display.card import _assemble_card_header
+from soothe_cli.tui.focus import FocusPriority
 from soothe_cli.tui.widgets.clipboard import screen_has_text_selection
 
 logger = logging.getLogger(__name__)
@@ -63,6 +52,13 @@ _OPTIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
 )
 
+# Display order (positions into `_OPTIONS`) by the producing goal's mode:
+# agent-origin defaults to agent execution (Enter must not flip a normal
+# agent session into plan mode); ask-origin keeps the plan-first ladder;
+# legacy parks without `origin_mode` render in today's order.
+_PLAN_FIRST_ROWS: tuple[int, ...] = (0, 1)
+_EXEC_FIRST_ROWS: tuple[int, ...] = (1, 0)
+
 _NOTIFY_BY_MODE: dict[str, str] = {
     "plan": "Handoff confirmed — drafting a plan for review.",
     "auto": "Handoff confirmed — executing in agent mode.",
@@ -70,9 +66,12 @@ _NOTIFY_BY_MODE: dict[str, str] = {
 
 
 class ModeFollowUpBar(Vertical):
-    """Keyboard-selectable follow-on handoff confirmations under an Ask-mode answer."""
+    """Keyboard-selectable follow-on handoff confirmations."""
 
     can_focus = True
+
+    # Transient transcript card: removed on decision, never persisted to the store.
+    transient_card = True
 
     BINDINGS = [
         Binding("up", "prev_option", "Prev option", show=False),
@@ -138,8 +137,33 @@ class ModeFollowUpBar(Vertical):
     def __init__(self, *, follow_on: dict[str, Any] | None = None, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._follow_on = dict(follow_on) if isinstance(follow_on, dict) else {}
+        # Seed the row order (and thus the Enter default) from the producing goal's mode.
+        if str(self._follow_on.get("origin_mode") or "").strip() == "agent":
+            self._rows = _EXEC_FIRST_ROWS
+        else:
+            self._rows = _PLAN_FIRST_ROWS
         self._highlighted = 0
         self._applied = False
+
+    # ── Keyboard focus (mount-site driven) ──────────────────────────
+
+    def claim_keyboard_focus(self) -> None:
+        """Claim keyboard focus for the bar via the app's focus coordinator.
+
+        Called by the mounting surface, never from `on_mount`: the operator
+        owes a decision, so the bar takes the docked-head-card authority —
+        a protected region plus a converging focus request — and weaker
+        automatic refocus cannot steal the keyboard until the bar is
+        answered. Harnesses without a coordinator fall back to a plain
+        focus.
+        """
+        coordinator = getattr(self.app, "_focus_coordinator", None)
+        if coordinator is None:
+            with suppress(Exception):
+                self.focus(scroll_visible=False)
+            return
+        coordinator.claim_region(self, FocusPriority.APPROVAL_HEAD, reason="follow-up bar")
+        coordinator.request_focus(self, FocusPriority.APPROVAL_HEAD, reason="follow-up bar")
 
     # ── Compose ──────────────────────────────────────────────────────
 
@@ -154,11 +178,12 @@ class ModeFollowUpBar(Vertical):
     def compose(self) -> Any:
         yield Static("─" * 60, classes="mfb-separator", markup=False)
         yield Static(self._title_content(), classes="mfb-title", markup=False)
-        for j, (row_id, _mode, label, desc) in enumerate(_OPTIONS):
+        for pos, opt_index in enumerate(self._rows):
+            row_id, _mode, _label, desc = _OPTIONS[opt_index]
             yield Static(
-                self._option_text(j),
+                self._option_text(pos),
                 id=row_id,
-                classes="mfb-option" + (" is-highlighted" if j == self._highlighted else ""),
+                classes="mfb-option" + (" is-highlighted" if pos == self._highlighted else ""),
                 markup=False,
             )
             yield Static(
@@ -173,23 +198,24 @@ class ModeFollowUpBar(Vertical):
         )
         yield Static("─" * 60, classes="mfb-separator", markup=False)
 
-    def _option_text(self, index: int) -> str:
+    def _option_text(self, pos: int) -> str:
         """Row text with the ``❯`` marker on the highlighted option."""
-        label = _OPTIONS[index][2]
-        marker = "❯ " if index == self._highlighted else "  "
-        return f"  {marker}{index + 1}. {label}"
+        label = _OPTIONS[self._rows[pos]][2]
+        marker = "❯ " if pos == self._highlighted else "  "
+        return f"  {marker}{pos + 1}. {label}"
 
     # ── Highlight updates ────────────────────────────────────────────
 
     def _refresh_highlight(self) -> None:
         """Re-render the option rows and toggle the highlight class."""
-        for j, (row_id, *_rest) in enumerate(_OPTIONS):
+        for pos, opt_index in enumerate(self._rows):
+            row_id = _OPTIONS[opt_index][0]
             try:
                 row = self.query_one(f"#{row_id}", Static)
             except Exception:  # noqa: BLE001
                 continue
-            row.update(self._option_text(j))
-            if j == self._highlighted:
+            row.update(self._option_text(pos))
+            if pos == self._highlighted:
                 row.add_class("is-highlighted")
             else:
                 row.remove_class("is-highlighted")
@@ -197,11 +223,11 @@ class ModeFollowUpBar(Vertical):
     # ── Keybinding actions ─────────────────────────────────────────
 
     def action_prev_option(self) -> None:
-        self._highlighted = (self._highlighted - 1) % len(_OPTIONS)
+        self._highlighted = (self._highlighted - 1) % len(self._rows)
         self._refresh_highlight()
 
     def action_next_option(self) -> None:
-        self._highlighted = (self._highlighted + 1) % len(_OPTIONS)
+        self._highlighted = (self._highlighted + 1) % len(self._rows)
         self._refresh_highlight()
 
     async def action_apply_highlighted(self) -> None:
@@ -222,10 +248,12 @@ class ModeFollowUpBar(Vertical):
                 await dismiss(self._follow_on)
             except Exception:  # noqa: BLE001 — resilient adapter error handling
                 logger.debug("Failed to dismiss pending follow-on", exc_info=True)
+        # Remove (releasing the focus claim) before refocusing: an active
+        # APPROVAL_HEAD claim would drop the weaker chat-input request.
+        await self._remove_self()
         focus = getattr(app, "focus_primary_input", None)
         if callable(focus):
             focus()
-        await self._remove_self()
 
     # ── Click handling ───────────────────────────────────────────────
 
@@ -236,9 +264,9 @@ class ModeFollowUpBar(Vertical):
             return
         event.stop()
         target_id = str(getattr(event.widget, "id", "") or "")
-        for index, (row_id, *_rest) in enumerate(_OPTIONS):
-            if target_id == row_id:
-                await self._apply(index)
+        for pos, opt_index in enumerate(self._rows):
+            if target_id == _OPTIONS[opt_index][0]:
+                await self._apply(pos)
                 return
         # Click outside the option rows — focus the card so ↑/↓/Enter work
         # (same focus-on-click contract as the plan-review card).
@@ -246,12 +274,12 @@ class ModeFollowUpBar(Vertical):
 
     # ── Apply ────────────────────────────────────────────────────────
 
-    async def _apply(self, index: int) -> None:
-        """Apply the option at *index* and remove the bar."""
+    async def _apply(self, pos: int) -> None:
+        """Apply the option at display position *pos* and remove the bar."""
         if self._applied:
             return
         self._applied = True
-        row_id, mode, _label, _desc = _OPTIONS[index]
+        row_id, mode, _label, _desc = _OPTIONS[self._rows[pos]]
         message = _NOTIFY_BY_MODE.get(mode, "")
         await self._apply_mode(mode, message)
 
@@ -272,12 +300,17 @@ class ModeFollowUpBar(Vertical):
         apply = getattr(app, "apply_composer_mode", None)
         if callable(apply):
             apply("plan" if as_mode == "plan" else "auto", notify_message=message)
+        # Remove (releasing the focus claim) before refocusing: an active
+        # APPROVAL_HEAD claim would drop the weaker chat-input request.
+        await self._remove_self()
         focus = getattr(app, "focus_primary_input", None)
         if callable(focus):
             focus()
-        await self._remove_self()
 
     async def _remove_self(self) -> None:
+        coordinator = getattr(self.app, "_focus_coordinator", None)
+        if coordinator is not None:
+            coordinator.release_region(self)
         try:
             await self.remove()
         except Exception:  # noqa: BLE001 — removal races are benign

@@ -705,6 +705,11 @@ class StrangeLoopMixin:
         token_usage_accumulator = TokenUsageAccumulator()
 
         try:
+            # Step-card titles compose from the goal text — on a
+            # clarification-resume turn the input is the *answer*, so the
+            # title goal switches to the restored original once the loop
+            # re-emits it (`goal_restored` below).
+            title_goal_text = user_input
             async for event_type, event_data in loop_agent.run_with_progress(
                 goal=user_input,
                 thread_id=tid,
@@ -725,6 +730,17 @@ class StrangeLoopMixin:
                 if event_type == "iteration_started":
                     # Internal event - not shown to user
                     logger.info("[Loop] Iteration %d started", event_data["iteration"])
+
+                elif event_type == "goal_restored":
+                    # Clarification resume restored the original goal from CE —
+                    # retitle subsequent step cards with it (the answer text is
+                    # the turn input, not the goal). Consumed here; never
+                    # forwarded to the wire.
+                    restored = str(
+                        (event_data or {}).get("goal", "") if isinstance(event_data, dict) else ""
+                    ).strip()
+                    if restored:
+                        title_goal_text = restored
 
                 elif event_type == "plan_decision":
                     logger.info(
@@ -752,7 +768,9 @@ class StrangeLoopMixin:
                     yield custom_event(
                         StrangeLoopStepStartedEvent(
                             step_id=str(event_data.get("step_id", "")),
-                            description=step_title_with_goal(event_data["description"], user_input),
+                            description=step_title_with_goal(
+                                event_data["description"], title_goal_text
+                            ),
                             context_percentage_consumed=float(
                                 event_data.get("context_percentage_consumed") or 0.0
                             ),
@@ -763,7 +781,9 @@ class StrangeLoopMixin:
                     yield custom_event(
                         StrangeLoopStepQueuedEvent(
                             step_id=str(event_data.get("step_id", "")),
-                            description=step_title_with_goal(event_data["description"], user_input),
+                            description=step_title_with_goal(
+                                event_data["description"], title_goal_text
+                            ),
                         ).to_dict()
                     )
 

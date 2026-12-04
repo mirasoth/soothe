@@ -871,6 +871,12 @@ class StrangeLoop:
                         ce_goal.id,
                         log_preview(original or "(empty)", 80),
                     )
+                    # Surface the restored original goal so the runner
+                    # retitles step cards with it instead of the answer text
+                    # that drove this turn's input. Internal display event —
+                    # the runner consumes it and never forwards it.
+                    if (original or "").strip():
+                        await emit("goal_restored", {"goal": original.strip()})
                 else:
                     logger.warning(
                         "[Goal] clarification resume found no active CE goal for loop=%s; "

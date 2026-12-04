@@ -329,6 +329,14 @@ class FollowOn(BaseModel):
         default="agent",
         description="Interaction mode of the follow-on goal's turn.",
     )
+    origin_mode: Literal["agent", "plan", "ask"] = Field(
+        default="agent",
+        description=(
+            "Interaction mode of the producing goal. The client follow-up bar "
+            "seeds its highlighted default from it: agent-origin hands off to "
+            "agent execution, ask-origin to the plan-first ladder."
+        ),
+    )
     confirmation: Literal["auto", "user"] = Field(
         default="auto",
         description=(
