@@ -6,15 +6,18 @@ unmapped sender policies, and disabled-state passthrough.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from langchain.agents.middleware.types import ToolCallRequest
 from langchain_core.messages import ToolMessage
 from soothe_nano.protocols.identity import TokenClaims
 
+from soothe.identity.identity_service import IdentityService
 from soothe.identity.middleware import IdentityMiddleware
 from soothe.identity.runtime import (
     AKSKConfig,
@@ -22,6 +25,7 @@ from soothe.identity.runtime import (
     IdentityRuntime,
     TokenConfig,
 )
+from soothe.identity.tokens import JWTManager
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -71,7 +75,7 @@ def _make_middleware(
 ) -> IdentityMiddleware:
     """Create an IdentityMiddleware with the given config."""
     if identity is None:
-        identity = MagicMock()
+        identity = AsyncMock()
     config = IdentityConfig(
         enabled=enabled,
         tokens=TokenConfig(),
@@ -183,19 +187,19 @@ class TestWebSocketTokenValidation:
     @pytest.mark.asyncio
     async def test_valid_token_calls_handler(self) -> None:
         """Valid token must allow the handler to proceed."""
-        identity = MagicMock()
-        identity.validate_token.return_value = _make_claims()
+        identity = AsyncMock()
+        identity.avalidate_token.return_value = _make_claims()
         mw = _make_middleware(identity=identity, enabled=True)
         request = _make_request(configurable={"auth_token": "valid-jwt", "thread_id": "t1"})
         result = await mw.awrap_tool_call(request, _passthrough_handler)
         assert result.content == "ok"
-        identity.validate_token.assert_called_once_with("valid-jwt")
+        identity.avalidate_token.assert_awaited_once_with("valid-jwt")
 
     @pytest.mark.asyncio
     async def test_valid_token_sets_user_context(self) -> None:
         """Valid token must call set_user_id_callback with thread_id and user_id."""
-        identity = MagicMock()
-        identity.validate_token.return_value = _make_claims(user_id="alice", aksk_id="aksk-1")
+        identity = AsyncMock()
+        identity.avalidate_token.return_value = _make_claims(user_id="alice", aksk_id="aksk-1")
         callback = MagicMock()
         mw = _make_middleware(identity=identity, enabled=True, thread_context=callback)
         request = _make_request(configurable={"auth_token": "valid-jwt", "thread_id": "t1"})
@@ -205,19 +209,19 @@ class TestWebSocketTokenValidation:
     @pytest.mark.asyncio
     async def test_missing_token_returns_error_message(self) -> None:
         """Missing token must return a ToolMessage with auth error."""
-        identity = MagicMock()
+        identity = AsyncMock()
         mw = _make_middleware(identity=identity, enabled=True)
         request = _make_request(configurable={"thread_id": "t1"})
         result = await mw.awrap_tool_call(request, _passthrough_handler)
         assert isinstance(result, ToolMessage)
         assert "Authentication" in str(result.content) or "token" in str(result.content).lower()
-        identity.validate_token.assert_not_called()
+        identity.avalidate_token.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_invalid_token_returns_error_message(self) -> None:
         """Invalid/expired token must return a ToolMessage with error."""
-        identity = MagicMock()
-        identity.validate_token.return_value = None
+        identity = AsyncMock()
+        identity.avalidate_token.return_value = None
         mw = _make_middleware(identity=identity, enabled=True)
         request = _make_request(configurable={"auth_token": "bad-jwt", "thread_id": "t1"})
         result = await mw.awrap_tool_call(request, _passthrough_handler)
@@ -227,22 +231,22 @@ class TestWebSocketTokenValidation:
     @pytest.mark.asyncio
     async def test_auth_message_skips_validation(self) -> None:
         """Auth messages (type=auth) must skip token validation."""
-        identity = MagicMock()
+        identity = AsyncMock()
         mw = _make_middleware(identity=identity, enabled=True)
         request = _make_request(configurable={"message_type": "auth", "thread_id": "t1"})
         result = await mw.awrap_tool_call(request, _passthrough_handler)
         assert result.content == "ok"
-        identity.validate_token.assert_not_called()
+        identity.avalidate_token.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_auth_refresh_message_skips_validation(self) -> None:
         """Auth refresh messages must skip token validation."""
-        identity = MagicMock()
+        identity = AsyncMock()
         mw = _make_middleware(identity=identity, enabled=True)
         request = _make_request(configurable={"message_type": "auth_refresh", "thread_id": "t1"})
         result = await mw.awrap_tool_call(request, _passthrough_handler)
         assert result.content == "ok"
-        identity.validate_token.assert_not_called()
+        identity.avalidate_token.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -256,8 +260,8 @@ class TestExternalIdentityResolution:
     @pytest.mark.asyncio
     async def test_mapped_sender_calls_handler(self) -> None:
         """Mapped external sender must allow handler to proceed."""
-        identity = MagicMock()
-        identity.resolve_identity.return_value = "alice"
+        identity = AsyncMock()
+        identity.aresolve_identity.return_value = "alice"
         mw = _make_middleware(identity=identity, enabled=True)
         request = _make_request(
             configurable={
@@ -268,13 +272,13 @@ class TestExternalIdentityResolution:
         )
         result = await mw.awrap_tool_call(request, _passthrough_handler)
         assert result.content == "ok"
-        identity.resolve_identity.assert_called_once_with("telegram", "tg-123")
+        identity.aresolve_identity.assert_awaited_once_with("telegram", "tg-123")
 
     @pytest.mark.asyncio
     async def test_mapped_sender_sets_user_context(self) -> None:
         """Mapped sender must call set_user_id_callback."""
-        identity = MagicMock()
-        identity.resolve_identity.return_value = "alice"
+        identity = AsyncMock()
+        identity.aresolve_identity.return_value = "alice"
         callback = MagicMock()
         mw = _make_middleware(identity=identity, enabled=True, thread_context=callback)
         request = _make_request(
@@ -290,8 +294,8 @@ class TestExternalIdentityResolution:
     @pytest.mark.asyncio
     async def test_unmapped_anonymous_policy_passes(self) -> None:
         """With 'anonymous' policy, unmapped sender passes with None user."""
-        identity = MagicMock()
-        identity.resolve_identity.return_value = None
+        identity = AsyncMock()
+        identity.aresolve_identity.return_value = None
         callback = MagicMock()
         mw = _make_middleware(
             identity=identity,
@@ -313,8 +317,8 @@ class TestExternalIdentityResolution:
     @pytest.mark.asyncio
     async def test_unmapped_reject_policy_returns_error(self) -> None:
         """With 'reject' policy, unmapped sender must return error."""
-        identity = MagicMock()
-        identity.resolve_identity.return_value = None
+        identity = AsyncMock()
+        identity.aresolve_identity.return_value = None
         mw = _make_middleware(
             identity=identity,
             enabled=True,
@@ -334,8 +338,8 @@ class TestExternalIdentityResolution:
     @pytest.mark.asyncio
     async def test_unmapped_use_sender_id_policy(self) -> None:
         """With 'use_sender_id' policy, unmapped sender uses channel:sender_id."""
-        identity = MagicMock()
-        identity.resolve_identity.return_value = None
+        identity = AsyncMock()
+        identity.aresolve_identity.return_value = None
         callback = MagicMock()
         mw = _make_middleware(
             identity=identity,
@@ -357,7 +361,7 @@ class TestExternalIdentityResolution:
     @pytest.mark.asyncio
     async def test_no_sender_id_passes_anonymous(self) -> None:
         """External channel without sender_id passes as anonymous."""
-        identity = MagicMock()
+        identity = AsyncMock()
         mw = _make_middleware(identity=identity, enabled=True)
         request = _make_request(
             configurable={
@@ -367,7 +371,7 @@ class TestExternalIdentityResolution:
         )
         result = await mw.awrap_tool_call(request, _passthrough_handler)
         assert result.content == "ok"
-        identity.resolve_identity.assert_not_called()
+        identity.aresolve_identity.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -381,8 +385,8 @@ class TestThreadIdExtraction:
     @pytest.mark.asyncio
     async def test_no_thread_id_no_callback_call(self) -> None:
         """Without thread_id, set_user_id_callback is not called."""
-        identity = MagicMock()
-        identity.validate_token.return_value = _make_claims()
+        identity = AsyncMock()
+        identity.avalidate_token.return_value = _make_claims()
         callback = MagicMock()
         mw = _make_middleware(identity=identity, enabled=True, thread_context=callback)
         request = _make_request(configurable={"auth_token": "valid-jwt"})
@@ -392,8 +396,8 @@ class TestThreadIdExtraction:
     @pytest.mark.asyncio
     async def test_thread_id_passed_to_callback(self) -> None:
         """thread_id from configurable is passed to callback."""
-        identity = MagicMock()
-        identity.validate_token.return_value = _make_claims()
+        identity = AsyncMock()
+        identity.avalidate_token.return_value = _make_claims()
         callback = MagicMock()
         mw = _make_middleware(identity=identity, enabled=True, thread_context=callback)
         request = _make_request(configurable={"auth_token": "valid-jwt", "thread_id": "thread-xyz"})
@@ -401,3 +405,106 @@ class TestThreadIdExtraction:
         callback.set_user_id.assert_called_once()
         # First positional arg is thread_id
         assert callback.set_user_id.call_args[0][0] == "thread-xyz"
+
+
+# ---------------------------------------------------------------------------
+# Loop-aware regression (real IdentityService, running event loop)
+# ---------------------------------------------------------------------------
+
+
+_TEST_JWT_KEY = "regression-test-signing-key-256bit!!"
+
+
+class TestAsyncTokenValidationInRunningLoop:
+    """Regression: awrap_tool_call must validate tokens inside a running loop.
+
+    The original bug called the synchronous ``IdentityService.validate_token``
+    from the async middleware. That method drives ``run_until_complete`` on
+    ``asyncio.get_event_loop()``, which raises
+    ``RuntimeError: This event loop is already running`` as soon as the
+    middleware is awaited from within a running event loop (the daemon's
+    normal execution context). The fix awaits the loop-safe
+    ``avalidate_token`` instead. These tests use a real IdentityService (no
+    mocks) so the async validation path is exercised end to end.
+    """
+
+    @pytest.mark.asyncio
+    async def test_valid_token_proceeds_without_blocking_loop(self, tmp_path: Path) -> None:
+        """A real token validates inside a running loop without blocking it."""
+        db_path = tmp_path / "identity_loop.db"
+        service = IdentityService(db_path=db_path, jwt_key=_TEST_JWT_KEY)
+        try:
+            token, claims = JWTManager(signing_key=_TEST_JWT_KEY).generate_access_token(
+                "alice", "aksk-loop-1"
+            )
+
+            class _Recorder:
+                """Capture the identity the middleware resolves for the thread."""
+
+                def __init__(self) -> None:
+                    self.calls: list[tuple[str, str | None, str | None]] = []
+
+                def set_user_id(
+                    self,
+                    thread_id: str,
+                    user_id: str | None,
+                    aksk_id: str | None = None,
+                ) -> None:
+                    self.calls.append((thread_id, user_id, aksk_id))
+
+            recorder = _Recorder()
+            config = IdentityConfig(enabled=True)
+            runtime = IdentityRuntime(service=service, config=config, thread_context=recorder)
+            mw = IdentityMiddleware(runtime)
+            request = _make_request(configurable={"auth_token": token, "thread_id": "t-loop"})
+
+            # A concurrent ticker proves the loop keeps turning while the
+            # middleware awaits the real (SQLite-backed) validation path. If
+            # the old blocking ``run_until_complete`` path returned, the loop
+            # would be frozen and no tick could ever run.
+            ticks = 0
+            ticking = True
+
+            async def _ticker() -> None:
+                nonlocal ticks
+                while ticking:
+                    ticks += 1
+                    await asyncio.sleep(0)
+
+            ticker = asyncio.create_task(_ticker())
+            try:
+                result = await asyncio.wait_for(
+                    mw.awrap_tool_call(request, _passthrough_handler),
+                    timeout=5.0,
+                )
+            finally:
+                ticking = False
+                await ticker
+
+            assert isinstance(result, ToolMessage)
+            assert result.content == "ok"
+            assert ticks >= 1
+
+            # Real claims flow end to end into the thread context: no
+            # run_until_complete-on-running-loop failure, no blocking.
+            assert recorder.calls == [("t-loop", claims.user_id, claims.aksk_id)]
+        finally:
+            service.close_sync()
+
+    @pytest.mark.asyncio
+    async def test_invalid_token_returns_auth_error_in_running_loop(self, tmp_path: Path) -> None:
+        """An invalid token is rejected cleanly inside a running loop."""
+        db_path = tmp_path / "identity_loop_invalid.db"
+        service = IdentityService(db_path=db_path, jwt_key=_TEST_JWT_KEY)
+        try:
+            config = IdentityConfig(enabled=True)
+            runtime = IdentityRuntime(service=service, config=config)
+            mw = IdentityMiddleware(runtime)
+            request = _make_request(configurable={"auth_token": "not-a-jwt", "thread_id": "t-loop"})
+
+            result = await mw.awrap_tool_call(request, _passthrough_handler)
+
+            assert isinstance(result, ToolMessage)
+            assert "authentication" in str(result.content).lower()
+        finally:
+            service.close_sync()

@@ -2735,7 +2735,7 @@ class TestWebSocketUpgradeAuth:
 
     def _channel(self, **kwargs: object) -> tuple[ACPChannel, MagicMock]:
         service = MagicMock()
-        service._validate_token_async = AsyncMock(return_value=SimpleNamespace(user_id="u1"))
+        service.avalidate_token = AsyncMock(return_value=SimpleNamespace(user_id="u1"))
         manager = MagicMock()
         manager._identity_service = None
         manager._config = SimpleNamespace(identity=SimpleNamespace(enabled=True))
@@ -2749,7 +2749,7 @@ class TestWebSocketUpgradeAuth:
         ws = _FakeWebSocket(token="jwt-1")
 
         assert await channel._authorize_ws_upgrade(ws) is True
-        service._validate_token_async.assert_awaited_once_with("jwt-1")
+        service.avalidate_token.assert_awaited_once_with("jwt-1")
 
     @pytest.mark.asyncio
     async def test_valid_header_token_is_accepted(self):
@@ -2758,7 +2758,7 @@ class TestWebSocketUpgradeAuth:
         ws = _FakeWebSocket(header_token="jwt-2")
 
         assert await channel._authorize_ws_upgrade(ws) is True
-        service._validate_token_async.assert_awaited_once_with("jwt-2")
+        service.avalidate_token.assert_awaited_once_with("jwt-2")
 
     @pytest.mark.asyncio
     async def test_missing_token_is_rejected(self):
@@ -2767,12 +2767,12 @@ class TestWebSocketUpgradeAuth:
         ws = _FakeWebSocket()
 
         assert await channel._authorize_ws_upgrade(ws) is False
-        service._validate_token_async.assert_not_awaited()
+        service.avalidate_token.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_invalid_token_is_rejected(self):
         channel, service = self._channel()
-        service._validate_token_async = AsyncMock(return_value=None)
+        service.avalidate_token = AsyncMock(return_value=None)
 
         ws = _FakeWebSocket(token="bad")
 
@@ -2781,7 +2781,7 @@ class TestWebSocketUpgradeAuth:
     @pytest.mark.asyncio
     async def test_identity_disabled_keeps_accepting(self):
         service = MagicMock()
-        service._validate_token_async = AsyncMock()
+        service.avalidate_token = AsyncMock()
         manager = MagicMock()
         manager._identity_service = None
         manager._config = SimpleNamespace(identity=SimpleNamespace(enabled=False))
@@ -2790,7 +2790,7 @@ class TestWebSocketUpgradeAuth:
         ws = _FakeWebSocket()
 
         assert await channel._authorize_ws_upgrade(ws) is True
-        service._validate_token_async.assert_not_awaited()
+        service.avalidate_token.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_enabled_without_a_reachable_service_fails_closed(self):
@@ -2806,7 +2806,7 @@ class TestWebSocketUpgradeAuth:
     @pytest.mark.asyncio
     async def test_explicit_identity_enabled_flag_overrides_the_manager(self):
         service = MagicMock()
-        service._validate_token_async = AsyncMock(return_value=SimpleNamespace(user_id="u1"))
+        service.avalidate_token = AsyncMock(return_value=SimpleNamespace(user_id="u1"))
         manager = MagicMock()
         manager._identity_service = None
         manager._config = SimpleNamespace(identity=SimpleNamespace(enabled=False))
@@ -2823,7 +2823,7 @@ class TestWebSocketUpgradeAuth:
     @pytest.mark.asyncio
     async def test_explicit_identity_disabled_flag_overrides_the_manager(self):
         service = MagicMock()
-        service._validate_token_async = AsyncMock()
+        service.avalidate_token = AsyncMock()
         manager = MagicMock()
         manager._identity_service = None
         manager._config = SimpleNamespace(identity=SimpleNamespace(enabled=True))
@@ -2835,4 +2835,4 @@ class TestWebSocketUpgradeAuth:
         )
 
         assert await channel._authorize_ws_upgrade(_FakeWebSocket()) is True
-        service._validate_token_async.assert_not_awaited()
+        service.avalidate_token.assert_not_awaited()

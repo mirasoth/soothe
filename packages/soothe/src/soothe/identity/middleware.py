@@ -49,9 +49,9 @@ class IdentityMiddleware(AgentMiddleware):
 
         try:
             if channel_type == "websocket":
-                user_id, aksk_id = self._validate_websocket_token(configurable)
+                user_id, aksk_id = await self._validate_websocket_token(configurable)
             else:
-                user_id, aksk_id = self._resolve_external_identity(channel_type, configurable)
+                user_id, aksk_id = await self._resolve_external_identity(channel_type, configurable)
 
             if thread_id and self._thread_context is not None:
                 self._thread_context.set_user_id(thread_id, user_id, aksk_id)
@@ -81,7 +81,7 @@ class IdentityMiddleware(AgentMiddleware):
                 name="identity",
             )
 
-    def _validate_websocket_token(
+    async def _validate_websocket_token(
         self, configurable: dict[str, Any]
     ) -> tuple[str | None, str | None]:
         """Validate WebSocket JWT token."""
@@ -95,13 +95,13 @@ class IdentityMiddleware(AgentMiddleware):
         if not token:
             raise MissingTokenError()
 
-        claims = self._identity.validate_token(token)
+        claims = await self._identity.avalidate_token(token)
         if claims is None:
             raise TokenError("Token invalid or expired")
 
         return claims.user_id, claims.aksk_id
 
-    def _resolve_external_identity(
+    async def _resolve_external_identity(
         self, channel_type: str, configurable: dict[str, Any]
     ) -> tuple[str | None, str | None]:
         """Resolve external channel sender to soothe user."""
@@ -111,7 +111,7 @@ class IdentityMiddleware(AgentMiddleware):
             logger.debug("No sender_id for external channel: %s", channel_type)
             return None, None
 
-        user_id = self._identity.resolve_identity(channel_type, sender_id)
+        user_id = await self._identity.aresolve_identity(channel_type, sender_id)
 
         if user_id:
             logger.debug(

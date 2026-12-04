@@ -1475,22 +1475,7 @@ class ACPChannel(Channel):
         service = self._resolve_identity_service()
         if service is None:
             return False
-        validate_async = getattr(service, "_validate_token_async", None)
-        if callable(validate_async):
-            # IdentityService drives its public validate_token with
-            # run_until_complete, which requires an event loop the calling
-            # thread owns; the async implementation is the loop-safe path.
-            claims = await validate_async(token)
-        else:
-
-            def _validate() -> Any:
-                loop = asyncio.new_event_loop()
-                try:
-                    return loop.run_until_complete(service.validate_token(token))
-                finally:
-                    loop.close()
-
-            claims = await asyncio.to_thread(_validate)
+        claims = await service.avalidate_token(token)
         return claims is not None
 
     async def _authorize_ws_upgrade(self, websocket: WebSocket) -> bool:

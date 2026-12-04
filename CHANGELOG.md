@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Identity checks no longer fail tool calls made from an async agent loop: WebSocket token validation and external sender resolution now use loop-safe async service methods.
+
 ## [1.4.10] - 2026-12-04
 
 ### Added

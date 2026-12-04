@@ -6,7 +6,23 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, Field
-from soothe_nano.protocols.identity import IdentityProtocol
+from soothe_nano.protocols.identity import IdentityProtocol, TokenClaims
+
+
+class AsyncIdentityService(IdentityProtocol, Protocol):
+    """Identity service exposing loop-safe async variants for async hooks.
+
+    Extends the sync `IdentityProtocol` with async methods that are safe to
+    await from a running event loop. `IdentityService` implements both.
+    """
+
+    async def avalidate_token(self, token: str) -> TokenClaims | None:
+        """Validate a JWT from within a running event loop."""
+        ...
+
+    async def aresolve_identity(self, channel: str, sender_id: str) -> str | None:
+        """Resolve an external sender from within a running event loop."""
+        ...
 
 
 class TokenConfig(BaseModel):
@@ -87,7 +103,7 @@ class ThreadContextProvider(Protocol):
 class IdentityRuntime:
     """Bundle of identity dependencies injected from daemon into runner stack."""
 
-    service: IdentityProtocol
+    service: AsyncIdentityService
     config: IdentityConfig
     thread_context: ThreadContextProvider | None = None
 
@@ -99,6 +115,7 @@ class IdentityRuntime:
 
 __all__ = [
     "AKSKConfig",
+    "AsyncIdentityService",
     "IdentityConfig",
     "IdentityRuntime",
     "ThreadContextProvider",

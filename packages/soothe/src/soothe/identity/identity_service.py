@@ -663,6 +663,10 @@ class IdentityService(IdentityProtocol):
         """Validate JWT token."""
         return asyncio.get_event_loop().run_until_complete(self._validate_token_async(token))
 
+    async def avalidate_token(self, token: str) -> TokenClaims | None:
+        """Validate JWT token from within a running event loop."""
+        return await self._validate_token_async(token)
+
     async def _validate_token_async(self, token: str) -> TokenClaims | None:
         """Async implementation of validate_token."""
         # JWT validation (signature, expiry)
@@ -1019,6 +1023,10 @@ class IdentityService(IdentityProtocol):
         return asyncio.get_event_loop().run_until_complete(
             self._resolve_identity_async(channel, sender_id)
         )
+
+    async def aresolve_identity(self, channel: str, sender_id: str) -> str | None:
+        """Resolve external sender from within a running event loop."""
+        return await self._resolve_identity_async(channel, sender_id)
 
     async def _resolve_identity_async(self, channel: str, sender_id: str) -> str | None:
         """Async implementation of resolve_identity."""
