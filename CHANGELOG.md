@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.10] - 2026-12-04
+
 ### Added
 
 - Steps now receive a prompt hint to batch read-only lookups and converge: after a configurable number of `ls`/`glob`/`grep`/`read_file` calls (`agent.loop.lookup_convergence_threshold`, default 15) and after several consecutive single-lookup responses (`agent.loop.lookup_serial_wave_streak`, default 3), instead of continuing to probe one call per turn.
@@ -14,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The per-step tool budget is now tiered by task complexity: a step whose complexity is known (its own `task_complexity`, else the goal-level `routing_classification`) is capped by `agent.loop.tool_call_budget_by_complexity` (defaults: minimal 25, simple 75, complex 300) instead of the flat 500; `agent.loop.max_tool_calls_per_step` (500) now only applies to steps with unknown complexity.
+- The resident thread policy now instructs steps to issue independent lookups together in one response (search → read its hits stays sequential), and the fixed "after ~5 search/read calls" evidence rule drops the hardcoded count in favor of the config-driven convergence hint.
+- The nano floor rises to `soothe-nano>=2.1.13`, which redirects `rg -e p1 -e p2` searches to the native grep tool; with `soothe-deepagents>=0.8.7` the native `grep` accepts a list of up to 8 literal patterns in one call, so multi-string searches no longer need one call per pattern.
 
 ### Fixed
 
@@ -21,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A superseded "Next step" handoff no longer re-surfaces after a daemon restart: voiding the park now clears its durable queue row, not just the in-memory registry.
 - Synthetic auto-resume and auto-enqueued turns no longer void a legitimately parked follow-on handoff.
 - Reconciled goal-status corrections are now persisted immediately, so recovery and history readers see the same status as the running loop.
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.4.9...v1.4.10
 
 ## [1.4.9] - 2026-12-04
 

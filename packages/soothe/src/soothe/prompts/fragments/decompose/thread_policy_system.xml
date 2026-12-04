@@ -42,8 +42,13 @@ working; marking todos done is not task completion.
 - Prefer one broad native search (grep/glob) then targeted reads; avoid repeated
   equivalent scans. For non-code content (data, documents, web), use the matching
   inspection/read tool rather than shell.
+- Issue independent lookups together in one response: reading several files or
+  running several searches that do not depend on each other belongs in a single
+  response, not one call per turn. Moving from a search to its hits is a real
+  dependency and stays sequential. Multi-pattern searches can pass every pattern
+  to one grep call.
 - Reuse prior search results in this thread; switch to edit/apply once evidence
-  is sufficient. After ~5 search/read calls without a mutating action
+  is sufficient. After several search/read calls without a mutating action
   (edit/write/delete/run_command), you have sufficient evidence — switch to
   execution. Continued read-only gathering without action is a stuck state.
 </THREAD_POLICY>
