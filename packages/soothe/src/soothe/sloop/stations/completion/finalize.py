@@ -612,15 +612,18 @@ def _simple_verified_leaf(
 def _answered_follow_on(ctx: LoopRuntimeContext) -> FollowOn | None:
     """Mint the user-confirmed follow-on from a consumed clarification answer.
 
-    Unified goal follow-on (ask-verdict producer): a goal that finalizes on
-    the same turn that consumed a parked execute-origin clarification may have
-    dropped the operator's directive — the resumed step replays the original
-    task, and when that task is already satisfied the answer never becomes
-    work (loop d03a: "Approve & implement" was consumed as a bare step reply
-    and the loop terminated). Mint the handoff from the literal answer so the
-    client follow-up bar decides. No prose sniffing — the operator is the
-    decision authority; ``confirmation="user"`` parks it in the daemon and the
-    next goal runs only on explicit confirm.
+    Unified goal follow-on (ask-verdict producer): a goal that finalizes
+    without dispatching new work after consuming a parked execute-origin
+    clarification may have dropped the operator's directive — the resumed
+    step replays the original task, and when that task is already satisfied
+    the answer never becomes work (loop d03a: "Approve & implement" was
+    consumed as a bare step reply and the loop terminated). Mint the handoff
+    from the literal answer so the client follow-up bar decides. The stash
+    is dropped when DISPATCH claims steps beyond the answer-time snapshot,
+    so goals that keep working after the answer (92ec) mint nothing. No
+    prose sniffing — the operator is the decision authority;
+    ``confirmation="user"`` parks it in the daemon and the next goal runs
+    only on explicit confirm.
     """
     handoff = getattr(ctx, "clarification_handoff_answer", None)
     if not handoff:

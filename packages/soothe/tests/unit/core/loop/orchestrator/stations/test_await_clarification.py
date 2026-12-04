@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -52,6 +54,7 @@ class _StubCtx:
     clarification_resume_text: str | None = None
     clarification_resume_answers: list[str] | None = None
     clarification_handoff_answer: dict[str, Any] | None = None
+    clarification_handoff_answer_step_ids: frozenset[str] | None = None
     ce: Any = None
     ce_goal_id: str | None = None
     goal_record: Any = None
@@ -552,9 +555,10 @@ async def test_resume_execute_answer_stashed_for_follow_on() -> None:
     """A consumed execute-origin human answer is stashed for the follow-on mint.
 
     Loop d03a regression: the operator's "Approve & implement" reply resolved a
-    parked mid-step ask, the goal finalized on the same turn, and the directive
-    was silently dropped. The stash is what ``node_goal_completion`` reads to
-    mint the user-confirmed follow-on handoff.
+    parked mid-step ask, the goal finalized without dispatching new work, and
+    the directive was silently dropped. The stash is what
+    ``node_goal_completion`` reads to mint the user-confirmed follow-on
+    handoff; without a CE the step snapshot is empty.
     """
     policy = _InteractivePolicyStub(
         ClarificationAnswer(answers=("Approve & implement (Recommended)", ""), source="human")
@@ -568,8 +572,33 @@ async def test_resume_execute_answer_stashed_for_follow_on() -> None:
         "questions": ["What aspect to refine?"],
         "answers": ["Approve & implement (Recommended)", ""],
     }
+    assert ctx.clarification_handoff_answer_step_ids == frozenset()
     assert ctx.clarification_resume_answers is None
     assert ctx.clarification_resume_text is None
+
+
+async def test_resume_execute_answer_snapshots_goal_step_ids() -> None:
+    """The stash expires at DISPATCH claims beyond the answer-time snapshot.
+
+    Loop 92ec regression: the goal kept executing new steps after the answer
+    and completed with the work performed; a snapshot-less stash minted a
+    stale follow-on handoff, so the client follow-up bar offered to re-run
+    the already-performed directive after goal completion.
+    """
+    policy = _InteractivePolicyStub(
+        ClarificationAnswer(answers=("Approve & implement",), source="human")
+    )
+    goal = SimpleNamespace(steps=SimpleNamespace(nodes={"FMF-01": object()}))
+    ce = SimpleNamespace(get_goal=AsyncMock(return_value=goal))
+    ctx = _StubCtx(
+        policy=policy,
+        clarification_resume_answers=["Approve & implement"],
+    )
+    ctx.ce = ce
+    ctx.ce_goal_id = "g1"
+    await node_await_clarification(ctx, _pending_state(origin="execute"))
+    assert ctx.clarification_handoff_answer is not None
+    assert ctx.clarification_handoff_answer_step_ids == frozenset({"FMF-01"})
 
 
 async def test_resume_stash_skips_veritas_source() -> None:

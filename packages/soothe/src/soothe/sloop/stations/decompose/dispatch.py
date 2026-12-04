@@ -69,6 +69,28 @@ def _step_action_from_node(node: StepNode) -> StepAction:
     )
 
 
+def _drop_stale_handoff_stash(ctx: LoopRuntimeContext, claimed_ids: list[str]) -> None:
+    """Drop the clarification-answer handoff stash when new work is claimed.
+
+    A stashed execute-origin answer mints a user-confirmed follow-on only
+    while the goal ends without acting on it; a claim beyond the answer-time
+    step snapshot means the answer spawned work, so a later completion must
+    not park a follow-on handoff for work already performed.
+    """
+    if ctx.clarification_handoff_answer is None:
+        return
+    snapshot = ctx.clarification_handoff_answer_step_ids or frozenset()
+    new_ids = [sid for sid in claimed_ids if sid not in snapshot]
+    if not new_ids:
+        return
+    ctx.clarification_handoff_answer = None
+    ctx.clarification_handoff_answer_step_ids = None
+    logger.info(
+        "[dispatch] claimed steps beyond the clarification-answer snapshot; dropping stale handoff stash (new=%s)",
+        new_ids,
+    )
+
+
 async def _ensure_root_step(ctx: LoopRuntimeContext) -> str | None:
     """Create a root StepNode when the goal StepDAG is empty. Returns root id."""
     ce = ctx.ce
@@ -220,6 +242,7 @@ class DispatchNode(LoopNode):
             ctx.scratch.plan_result = plan_result
             ctx.loop_state.current_decision = decision
             ctx.loop_state.plan_id = plan_id
+            _drop_stale_handoff_stash(ctx, [step.id])
             return NodeResult(payload={"dispatch_route": "execute", "claimed": [step.id]})
 
         goal = await _maybe_await(ce.get_goal(goal_id))
@@ -301,6 +324,7 @@ class DispatchNode(LoopNode):
             goal_id,
             [s.id for s in claimed],
         )
+        _drop_stale_handoff_stash(ctx, [s.id for s in claimed])
         return NodeResult(
             payload={"dispatch_route": "execute", "claimed": [s.id for s in claimed]},
             events=[

@@ -499,3 +499,60 @@ async def test_dispatch_claims_pending_eval_after_max_waves() -> None:
     refreshed = await ce.get_goal(goal.id)
     assert refreshed is not None
     assert refreshed.steps.nodes["EVAL"].status == "active"
+
+
+def _stash_handoff(ctx: LoopRuntimeContext, step_ids: frozenset[str]) -> None:
+    ctx.clarification_handoff_answer = {
+        "questions": ["Proceed with the bare-metal deployment?"],
+        "answers": ["Approve & implement"],
+    }
+    ctx.clarification_handoff_answer_step_ids = step_ids
+
+
+@pytest.mark.asyncio
+async def test_dispatch_drops_stale_handoff_stash_on_new_step_claim() -> None:
+    """A claim beyond the answer-time snapshot expires the handoff stash.
+
+    Loop 92ec regression: a goal that kept planning and executing new steps
+    after a clarification answer completed with work done, yet the stale
+    stash minted a follow-on handoff and the client follow-up bar offered
+    to re-run the already-performed directive.
+    """
+    ce = ContextEngine()
+    goal = await ce.create_goal("do work", loop_id="L1")
+    await ce.add_steps(
+        goal.id,
+        [
+            StepNode(id="ROOT", description="root", status="decomposed"),
+            StepNode(id="CHILD", description="child", status="pending", parent_step_id="ROOT"),
+        ],
+    )
+    ctx = _ctx_with_ce(ce, goal.id)
+    _stash_handoff(ctx, frozenset({"ROOT"}))
+    result = await DispatchNode()(ctx, {})
+    assert result["dispatch_route"] == "execute"
+    assert ctx.clarification_handoff_answer is None
+    assert ctx.clarification_handoff_answer_step_ids is None
+
+
+@pytest.mark.asyncio
+async def test_dispatch_keeps_handoff_stash_for_answer_time_steps() -> None:
+    """Claiming only steps that existed at answer time keeps the stash (d03a)."""
+    ce = ContextEngine()
+    goal = await ce.create_goal("do work", loop_id="L1")
+    await ce.add_steps(
+        goal.id,
+        [
+            StepNode(id="ROOT", description="root", status="decomposed"),
+            StepNode(id="CHILD", description="child", status="pending", parent_step_id="ROOT"),
+        ],
+    )
+    ctx = _ctx_with_ce(ce, goal.id)
+    _stash_handoff(ctx, frozenset({"ROOT", "CHILD"}))
+    result = await DispatchNode()(ctx, {})
+    assert result["dispatch_route"] == "execute"
+    assert ctx.clarification_handoff_answer == {
+        "questions": ["Proceed with the bare-metal deployment?"],
+        "answers": ["Approve & implement"],
+    }
+    assert ctx.clarification_handoff_answer_step_ids == frozenset({"ROOT", "CHILD"})

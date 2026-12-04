@@ -84,9 +84,15 @@ class LoopRuntimeContext:
     # Unified follow-on (ask-verdict producer): the parked execute-origin
     # clarification answer consumed on this resume turn, stashed by
     # ``node_await_clarification`` so ``node_goal_completion`` can mint the
-    # user-confirmed follow-on handoff when the goal finalizes on the same
-    # turn. ``{"questions": [...], "answers": [...]}`` or None.
+    # user-confirmed follow-on handoff when the goal finalizes without
+    # dispatching new work after the answer. ``{"questions": [...],
+    # "answers": [...]}`` or None.
     clarification_handoff_answer: dict[str, Any] | None = None
+    # Expiry for the handoff stash: goal DAG step ids snapshotted at answer
+    # time. DISPATCH claiming a step id outside the snapshot means the goal
+    # spawned work after the answer; the stash is dropped there so a later
+    # completion cannot park a follow-on for work already performed.
+    clarification_handoff_answer_step_ids: frozenset[str] | None = None
     ce: Any | None = None
     ce_goal_id: str | None = None
     goal_trace: GoalLoopTrace | None = None

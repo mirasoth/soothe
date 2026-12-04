@@ -17,9 +17,24 @@ from soothe.sloop.clarification.protocol import (
     request_from_state,
     request_to_state,
 )
+from soothe.sloop.orchestrator.node_base import _maybe_await
 from soothe.sloop.orchestrator.runtime_context import LoopRuntimeContext
 
 logger = logging.getLogger(__name__)
+
+
+async def _snapshot_goal_step_ids(ctx: LoopRuntimeContext) -> frozenset[str]:
+    """Goal DAG step ids at answer time; empty when the CE goal is unreachable."""
+    ce = ctx.ce
+    goal_id = ctx.ce_goal_id
+    get_goal = getattr(ce, "get_goal", None) if ce is not None else None
+    if not callable(get_goal) or not goal_id:
+        return frozenset()
+    goal = await _maybe_await(get_goal(goal_id))
+    if goal is None:
+        return frozenset()
+    return frozenset(goal.steps.nodes)
+
 
 _EVT_CLARIFICATION_REQUESTED = "clarification_requested"
 _EVT_CLARIFICATION_ANSWERED = "clarification_answered"
@@ -221,19 +236,24 @@ async def node_await_clarification(
         # execute-origin ask consumed on this resume turn may carry an
         # operator directive that the goal's original scope never covered.
         # Stash the literal answer so ``node_goal_completion`` can mint the
-        # user-confirmed follow-on handoff when the goal finalizes on this
-        # same turn — otherwise the resumed step replays the original task
-        # and, when that task is already satisfied, the answer silently ends
-        # the loop without ever becoming work (loop d03a incident: the
-        # "Approve & implement" reply was consumed as a bare step response
-        # and the loop terminated). Human answers only: a veritas fallback
-        # is a guess, not an operator directive. Plan-review answers own
-        # their follow-on path (approve) or terminate without one (reject).
+        # user-confirmed follow-on handoff when the goal finalizes without
+        # dispatching new work after the answer — otherwise the resumed step
+        # replays the original task and, when that task is already satisfied,
+        # the answer silently ends the loop without ever becoming work (loop
+        # d03a incident: the "Approve & implement" reply was consumed as a
+        # bare step response and the loop terminated). The stash expires at
+        # the first DISPATCH claim beyond the answer-time step snapshot: new
+        # work means the directive spawned execution, and a completed goal
+        # must not offer a follow-on for already-performed work. Human
+        # answers only: a veritas fallback is a guess, not an operator
+        # directive. Plan-review answers own their follow-on path (approve)
+        # or terminate without one (reject).
         if request.origin_node == ORIGIN_EXECUTE and answer.source == "human":
             ctx.clarification_handoff_answer = {
                 "questions": [_question_text(q) for q in request.questions],
                 "answers": [str(a) for a in answer.answers],
             }
+            ctx.clarification_handoff_answer_step_ids = await _snapshot_goal_step_ids(ctx)
         ctx.clarification_resume_answers = None
         ctx.clarification_resume_text = None
 
