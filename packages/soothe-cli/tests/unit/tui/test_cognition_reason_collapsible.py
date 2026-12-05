@@ -7,7 +7,7 @@ from textual.app import App, ComposeResult
 from textual.content import Content
 
 from soothe_cli.display import theme
-from soothe_cli.display.card import _card_body_gutter
+from soothe_cli.display.card import _card_item_indent
 from soothe_cli.settings import get_glyphs
 from soothe_cli.tui.widgets.messages import CognitionReasonMessage
 
@@ -34,7 +34,7 @@ _REPORT_KWARGS = {
 
 
 def _branch_content(card: CognitionReasonMessage) -> Content:
-    """Rendered branch content (tree-gutter lines, gray tone)."""
+    """Rendered branch content (plain indented lines, gray tone)."""
     rendered = card._render_branch()
     assert isinstance(rendered, Content)
     return rendered
@@ -111,8 +111,8 @@ async def test_click_on_branch_body_does_not_toggle() -> None:
 
 
 @pytest.mark.asyncio
-async def test_branch_renders_tree_gutter_sphere_lines() -> None:
-    """The branch renders each line with the step-card tree gutter (⎿ ○)."""
+async def test_branch_renders_plain_indented_lines() -> None:
+    """The branch renders each line plain-space-indented, no tree gutter or circle glyph."""
     async with _ReasonCardHarnessApp(
         status="",
         iteration=2,
@@ -127,11 +127,14 @@ async def test_branch_renders_tree_gutter_sphere_lines() -> None:
         rendered = _branch_content(card)
         plain = rendered.plain
         g = get_glyphs()
-        line_gutter = f"{_card_body_gutter()}{g.circle_empty} "
+        indent = _card_item_indent()
         lines = plain.splitlines()
         assert len(lines) == 2
         for ln in lines:
-            assert ln.startswith(line_gutter)
+            assert ln.startswith(indent)
+            # No tree gutter glyph and no circle marker on any line.
+            assert not ln.lstrip().startswith(g.output_prefix)
+            assert g.circle_empty not in ln
         assert lines[0].endswith("First line of the agent message.")
         assert lines[1].endswith("Second line follows.")
 

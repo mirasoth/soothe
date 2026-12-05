@@ -107,8 +107,8 @@ def test_subagent_completion_status_includes_token_suffix() -> None:
     card._detail_widget = MagicMock()
     card.set_complete(True, 5000, 2, "Done")
     text = _extract_content_text(card._status_widget.update.call_args[0][0])
-    assert "↑900" in text
-    assert "↓120" in text
+    # Completed footers show the combined total (input + output).
+    assert "1.0K tokens" in text
 
 
 def test_set_context_pct_records_fraction() -> None:

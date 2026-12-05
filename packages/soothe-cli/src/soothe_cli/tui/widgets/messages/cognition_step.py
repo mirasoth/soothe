@@ -282,6 +282,21 @@ class CognitionStepMessage(Vertical):
         parts.append(f"↓{format_token_count(self._output_tokens)}")
         return " · " + " ".join(parts)
 
+    def _total_tokens_suffix(self) -> str:
+        """Dot-separated total consumed tokens for completed footers.
+
+        Formats the step's combined input + output token usage as a single
+        compact segment (e.g. `` · 12.3K tokens``) so the completed footer
+        reads like `7 tools · 12.3K tokens`. Returns ``""`` when no token
+        usage was recorded for this step.
+        """
+        total = max(0, self._input_tokens) + max(0, self._output_tokens)
+        if total <= 0:
+            return ""
+        from soothe_cli.runtime.state.session_stats import format_token_count
+
+        return f" · {format_token_count(total)} tokens"
+
     def _compact_title_meta_suffix(self) -> str:
         """Live compact meta for the step title while running."""
         if self._status != "running":
@@ -620,6 +635,7 @@ class CognitionStepMessage(Vertical):
             return
         dur_str = format_duration_ms(self._last_duration_ms)
         tool_part = self._status_tool_stats_suffix(self._last_tool_call_count)
+        token_suffix = self._total_tokens_suffix()
         if self._card_collapsed:
             # Body widgets already hidden above; just update the footer.
             if self._interrupt_message:
@@ -628,7 +644,7 @@ class CognitionStepMessage(Vertical):
                 self._update_step_footer_status_line(
                     f"Completed ({dur_str})",
                     success=True,
-                    suffix=tool_part,
+                    suffix=f"{tool_part}{token_suffix}",
                 )
             else:
                 self._update_step_footer_status_line(
@@ -649,7 +665,7 @@ class CognitionStepMessage(Vertical):
             self._update_step_footer_status_line(
                 f"Completed ({dur_str})",
                 success=True,
-                suffix=tool_part,
+                suffix=f"{tool_part}{token_suffix}",
             )
             prose = (self._last_completed_execute_prose or "").strip()
             if prose and not self._suppress_execute_prose:
@@ -1584,7 +1600,7 @@ class CognitionStepMessage(Vertical):
 
         dur_str = format_duration_ms(duration_ms)
         tool_part = self._status_tool_stats_suffix(tool_call_count)
-        token_suffix = self._token_budget_suffix()
+        token_suffix = self._total_tokens_suffix() if success else self._token_budget_suffix()
 
         prose = self._execute_assistant_buffer.strip()
         self._last_completed_execute_prose = prose
@@ -1675,7 +1691,7 @@ class CognitionStepMessage(Vertical):
         if self._last_success is not None:
             dur_str = format_duration_ms(self._last_duration_ms)
             tool_part = self._status_tool_stats_suffix(self._last_tool_call_count)
-            token_suffix = self._token_budget_suffix()
+            token_suffix = self._total_tokens_suffix()
             self._update_step_footer_status_line(
                 f"Completed ({dur_str})",
                 success=True,

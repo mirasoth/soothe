@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Step-completion cognition cards can be expanded to reveal the step's final agent message: the LLM summary line stays as the card title, and clicking it toggles a collapsed branch showing the ledger's last assistant message for that step.
+- Step-completion cognition cards can be expanded to reveal the step's final agent message: the LLM summary line stays as the card title, and clicking it toggles a collapsed branch showing the ledger's last assistant message for that step as one flowing multi-line text block (no per-line tree or circle markers).
+- Completed step-card footers now show the step's total consumed tokens as a dot-separated segment after the tool count (e.g. `7 tools · 12.3K tokens`), consistently across completion, collapse refresh, and result-preview repaints.
 
 ### Fixed
 

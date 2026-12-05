@@ -12,8 +12,8 @@ from textual.widgets import Static
 from soothe_cli.display import theme
 from soothe_cli.display.card import (
     _assemble_card_header,
-    _card_body_gutter,
     _card_dot_prefix_content,
+    _card_item_indent,
 )
 from soothe_cli.display.markdown_theme import ThemedMarkdownRenderer, resolve_markdown_theme_parts
 from soothe_cli.settings import get_glyphs
@@ -73,15 +73,16 @@ class CognitionReasonMessage(Vertical):
     instead of as a single plain-text line.
 
     Step-completion cards carry the step's last agent message
-    (``last_agent_message``): it renders as a one-level tree branch under the
-    title row, collapsed by default. The branch uses the same sphere-glyph
-    tree gutter (``⎿ ○``) as the step card's body rows, indented one level
-    under the title, with a gray secondary tone (``SECONDARY_TEXT_STYLE``)
-    that matches the step-completed footer line — distinct from the
-    foreground title summary. Clicking the card title (the displayed
-    cognition report content) toggles the branch between collapsed and
-    expanded; the title-row chevron (``▶`` collapsed, ``▼`` expanded)
-    reflects the state.
+    (``last_agent_message``): it renders as one collapsible block under the
+    title row, collapsed by default. The branch shows the message as
+    flowing long-form text — every line indented to the card body column
+    with a gray secondary tone (``SECONDARY_TEXT_STYLE``) that matches the
+    step-completed footer line, distinct from the foreground title summary
+    — with no per-line tree gutter or circle markers, since the message is
+    a complete agent turn rather than a list of activity rows. Clicking
+    the card title (the displayed cognition report content) toggles the
+    branch between collapsed and expanded; the title-row chevron (``▶``
+    collapsed, ``▼`` expanded) reflects the state.
     """
 
     ALLOW_SELECT = True
@@ -239,14 +240,12 @@ class CognitionReasonMessage(Vertical):
             return _assemble_card_header(self, text, status=self._status)
 
     def _render_branch(self) -> Any:
-        """Render the last agent message branch as a gray tree-gutter body.
+        """Render the last agent message as one plain multi-line text block.
 
-        Each line carries the same tree gutter the step card uses for body
-        rows — ``⎿ ○`` (sphere glyph) padded to the card prefix width, so the
-        branch sits one tree level under the title and left-aligns with the
-        step card's other body rows. The text uses the de-emphasized gray
-        tone (``SECONDARY_TEXT_STYLE``) so the branch reads as secondary
-        detail, distinct from the foreground title summary.
+        The message is a complete agent turn, so it renders as flowing
+        long-form text (the same gray secondary tone as before) indented to
+        the card body column — no per-line tree gutter and no circle glyph
+        markers. Blank lines are preserved so paragraph structure survives.
         """
         text = self._last_agent_message
         if not text:
@@ -254,20 +253,20 @@ class CognitionReasonMessage(Vertical):
         return self._render_branch_plain()
 
     def _render_branch_plain(self) -> Content:
-        """Branch body: tree gutter per line, gray secondary tone.
+        """Branch body: plain-space indent per line, gray secondary tone.
 
-        Mirrors the step card's branched-prose rendering (``⎿ ○`` per line,
-        aligned to the right of the card prefix dot) but styled with the
-        muted gray tone used by the step-completed footer line, so the
-        expanded content is visually secondary to the title summary.
+        Every line is indented to the card body column (aligned with the
+        right side of the card prefix dot, via :func:`_card_item_indent`)
+        and styled with the muted gray tone used by the step-completed
+        footer line, so the expanded content reads as one continuous
+        secondary text block, distinct from the foreground title summary.
         """
-        g = get_glyphs()
-        line_gutter = f"{_card_body_gutter()}{g.circle_empty} "
+        indent = _card_item_indent()
         parts: list[object] = []
         for i, ln in enumerate(self._last_agent_message.splitlines()):
             if i:
                 parts.append("\n")
-            parts.append(Content.styled(f"{line_gutter}{ln}", theme.SECONDARY_TEXT_STYLE))
+            parts.append(Content.styled(f"{indent}{ln}", theme.SECONDARY_TEXT_STYLE))
         return Content.assemble(*parts) if parts else Content("")
 
     def _refresh_dot(self) -> None:

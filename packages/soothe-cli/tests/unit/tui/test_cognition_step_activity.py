@@ -153,9 +153,10 @@ def test_completed_footer_uses_dim_style_like_tool_activity() -> None:
         gutter="⎿ ",
         icon="✓",
         head="Completed (1.2s)",
-        suffix=" · 3 tools",
+        suffix=" · 3 tools · 12,345 tokens",
         success=True,
         colors=colors,
     )
     assert content.spans[0].style == theme.SECONDARY_TEXT_STYLE
     assert content.spans[1].style == theme.SECONDARY_TEXT_STYLE
+    assert "12,345 tokens" in content.plain
