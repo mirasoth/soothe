@@ -24,7 +24,7 @@ from soothe.wire.protocol import decode_websocket_text, encode_websocket_text
 
 # <root>/packages/soothe/tests/unit/wire/test_wire_golden.py → <root>/tests/wire_fixtures/
 FIXTURE = Path(__file__).resolve().parents[5] / "tests" / "wire_fixtures" / "wire_golden.json"
-FIXTURE_SHA256 = "778f653889f7d26e9887dcf39e8c259eee3c2068900e7e4dfba7da5467be09c8"
+FIXTURE_SHA256 = "e8c301f5503f4e44452594b508d118d495b6dbeb60c92aeb875b38d6c4aecc83"
 
 MESSAGE_CASES = ("ai_message_with_tool_calls", "ai_chunk", "human_message", "tool_message")
 ENVELOPE_CASES = ("connection_init", "response", "error")

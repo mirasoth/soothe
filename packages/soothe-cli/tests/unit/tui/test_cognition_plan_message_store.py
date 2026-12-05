@@ -90,3 +90,41 @@ def test_cognition_strategy_card_round_trip() -> None:
     assert isinstance(restored, CognitionReasonMessage)
     assert restored._assessment_reasoning == ""
     assert restored._plan_reasoning == "I will first read the log file to extract loop entries."
+
+
+def test_step_completion_card_round_trip_last_agent_message() -> None:
+    """Step-completion cards store and restore the last agent message."""
+    w = CognitionReasonMessage(
+        status="",
+        iteration=3,
+        plan_action="",
+        assessment_reasoning="",
+        plan_reasoning="I finished the first step.",
+        last_agent_message="The grep found 3 matches in binding.py.",
+        id="msg-step-report-01",
+    )
+    md = message_from_widget(w)
+    assert md.type == MessageType.COGNITION_REASON
+    assert md.cognition_plan_last_message == "The grep found 3 matches in binding.py."
+
+    restored = message_to_widget(md)
+    assert isinstance(restored, CognitionReasonMessage)
+    assert restored._last_agent_message == "The grep found 3 matches in binding.py."
+
+
+def test_card_without_last_agent_message_round_trips_none() -> None:
+    """Cards without a last agent message keep the field empty/None."""
+    w = CognitionReasonMessage(
+        status="continue",
+        iteration=1,
+        plan_action="new",
+        assessment_reasoning="Progress looks good.",
+        plan_reasoning="",
+        id="msg-assess-only-02",
+    )
+    md = message_from_widget(w)
+    assert md.cognition_plan_last_message is None
+
+    restored = message_to_widget(md)
+    assert isinstance(restored, CognitionReasonMessage)
+    assert restored._last_agent_message == ""

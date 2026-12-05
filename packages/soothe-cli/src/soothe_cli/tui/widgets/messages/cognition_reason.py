@@ -6,10 +6,18 @@ from typing import TYPE_CHECKING, Any
 
 from textual.containers import Horizontal, Vertical
 from textual.content import Content
+from textual.events import Click
 from textual.widgets import Static
 
-from soothe_cli.display.card import _assemble_card_header, _card_dot_prefix_content
+from soothe_cli.display import theme
+from soothe_cli.display.card import (
+    _assemble_card_header,
+    _card_body_gutter,
+    _card_dot_prefix_content,
+)
 from soothe_cli.display.markdown_theme import ThemedMarkdownRenderer, resolve_markdown_theme_parts
+from soothe_cli.settings import get_glyphs
+from soothe_cli.tui.widgets.clipboard import screen_has_text_selection
 
 if TYPE_CHECKING:
     from textual.app import ComposeResult
@@ -28,6 +36,32 @@ class _ReasonMarkdownBody(Static):
     """
 
 
+class _ReasonBranchBody(Static):
+    """Static body that renders the last agent message branch."""
+
+    DEFAULT_CSS = """
+    _ReasonBranchBody {
+        padding: 0;
+        margin: 0;
+        width: 1fr;
+        height: auto;
+    }
+    """
+
+
+class _ReasonChevron(Static):
+    """Title-row chevron marking the branch state (`▶` collapsed, `▼` expanded)."""
+
+    DEFAULT_CSS = """
+    _ReasonChevron {
+        width: auto;
+        height: auto;
+        padding: 0;
+        margin: 0;
+    }
+    """
+
+
 class CognitionReasonMessage(Vertical):
     """Single card for plan assessment and plan reasoning.
 
@@ -37,6 +71,13 @@ class CognitionReasonMessage(Vertical):
     emphasis) via the active markdown theme preset, so multi-line reasoning
     with Markdown formatting (e.g. numbered subtask lists) renders properly
     instead of as a single plain-text line.
+
+    Step-completion cards carry the step's last agent message
+    (``last_agent_message``): it renders as a one-level tree branch under the
+    title row, collapsed by default. Clicking the card title (the displayed
+    cognition report content) toggles the branch between collapsed and
+    expanded; the title-row chevron (``▶`` collapsed, ``▼`` expanded)
+    reflects the state.
     """
 
     ALLOW_SELECT = True
@@ -68,6 +109,20 @@ class CognitionReasonMessage(Vertical):
         padding: 0;
         width: 1fr;
     }
+
+    CognitionReasonMessage .cognition-plan-chevron {
+        height: auto;
+        margin: 0;
+        padding: 0;
+        width: auto;
+    }
+
+    CognitionReasonMessage .cognition-plan-branch {
+        height: auto;
+        margin: 0;
+        padding: 0;
+        width: 1fr;
+    }
     """
 
     def __init__(
@@ -78,6 +133,7 @@ class CognitionReasonMessage(Vertical):
         plan_action: str = "new",
         assessment_reasoning: str = "",
         plan_reasoning: str = "",
+        last_agent_message: str = "",
         **kwargs: Any,
     ) -> None:
         """Initialize a plan-reason card.
@@ -88,6 +144,8 @@ class CognitionReasonMessage(Vertical):
         plan_action: `keep` or `new` (internal execution strategy, not displayed).
         assessment_reasoning: Phase-1 status justification from plan-assess.
         plan_reasoning: Optional strategy/summary line (e.g. step completion).
+        last_agent_message: Step-completion cards: the step's final assistant
+            text (ledger AI content), rendered as a collapsible branch.
         **kwargs: Passed to `Vertical`.
         """
         super().__init__(**kwargs)
@@ -96,11 +154,17 @@ class CognitionReasonMessage(Vertical):
         self._plan_action = plan_action if plan_action in ("keep", "new") else ""
         self._assessment_reasoning = assessment_reasoning.strip()
         self._plan_reasoning = plan_reasoning.strip()
+        self._last_agent_message = last_agent_message.strip()
+        # Branch starts collapsed; only cards that carry a last agent message
+        # are collapsible (the chevron and click toggle stay inert otherwise).
+        self._branch_expanded = False
         # Cached markdown theme parts (entry, colors, code_theme) — resolved
         # once on first markdown render and reused for the widget's lifetime.
         self._cached_theme_parts: tuple[Any, Any, str] | None = None
         self._dot_widget: Static | None = None
         self._body_widget: _ReasonMarkdownBody | None = None
+        self._chevron_widget: _ReasonChevron | None = None
+        self._branch_widget: _ReasonBranchBody | None = None
 
     def _plan_body_text(self) -> str:
         """Assemble the plan body text from assessment and plan reasoning."""
@@ -117,6 +181,22 @@ class CognitionReasonMessage(Vertical):
         if parts:
             return parts[0]
         return ""
+
+    def _branch_collapsible(self) -> bool:
+        """True when the card carries a last agent message to expand."""
+        return bool(self._last_agent_message)
+
+    def _branch_chevron(self) -> str:
+        """Title-row chevron marking the branch state: `▶` collapsed, `▼` expanded.
+
+        Empty when the card has no branch — the same predicate the click
+        handler uses, so the marker never advertises a toggle that does
+        nothing.
+        """
+        if not self._branch_collapsible():
+            return ""
+        g = get_glyphs()
+        return g.collapse if self._branch_expanded else g.expand
 
     def _plan_header_content(self) -> Content:
         """Build the header Content (prefix glyph + plain body).
@@ -154,23 +234,126 @@ class CognitionReasonMessage(Vertical):
         except Exception:  # noqa: BLE001  # Degrade gracefully on parse errors.
             return _assemble_card_header(self, text, status=self._status)
 
+    def _render_branch(self) -> Any:
+        """Render the last agent message branch as themed Markdown.
+
+        Mirrors :meth:`_render_body` (themed Markdown with a plain-Content
+        fallback) so the branch reads like the card body, one tree level
+        under the title.
+        """
+        text = self._last_agent_message
+        if not text:
+            return Content("")
+        try:
+            entry, colors, code_theme = self._get_theme_parts()
+            return ThemedMarkdownRenderer(
+                text,
+                entry=entry,
+                colors=colors,
+                code_theme=code_theme,
+            )
+        except Exception:  # noqa: BLE001  # Degrade gracefully on parse errors.
+            return self._render_branch_plain()
+
+    def _render_branch_plain(self) -> Content:
+        """Plain fallback for the branch: tree gutter per line, muted tone."""
+        g = get_glyphs()
+        try:
+            colors = theme.get_theme_colors(self)
+        except Exception:  # noqa: BLE001
+            colors = theme.DARK_COLORS
+        line_gutter = f"{_card_body_gutter()}{g.circle_empty} "
+        parts: list[object] = []
+        for i, ln in enumerate(self._last_agent_message.splitlines()):
+            if i:
+                parts.append("\n")
+            parts.append(Content.styled(f"{line_gutter}{ln}", colors.muted))
+        return Content.assemble(*parts) if parts else Content("")
+
     def _refresh_dot(self) -> None:
         if self._dot_widget is None:
             return
         self._dot_widget.update(_card_dot_prefix_content(self, self._status))
 
+    def _refresh_chevron(self) -> None:
+        """Repaint the title-row chevron to match the branch state."""
+        if self._chevron_widget is None:
+            return
+        chevron = self._branch_chevron()
+        if not chevron:
+            self._chevron_widget.display = False
+            return
+        self._chevron_widget.display = True
+        self._chevron_widget.update(Content.styled(chevron, theme.SECONDARY_TEXT_STYLE))
+
+    def _refresh_branch_visibility(self) -> None:
+        """Apply the branch expand/collapse state to the widget tree."""
+        if self._branch_widget is None:
+            return
+        self._branch_widget.display = self._branch_expanded
+        if self._branch_expanded:
+            self._branch_widget.update(self._render_branch())
+
+    def _click_is_on_title_row(self, event: Click) -> bool:
+        """Whether a click should toggle the branch: only the title row counts.
+
+        The header `Static` spans the full content width; clicks that land on
+        the card container itself (the 1-column padding gutter) still count
+        when they fall within the header row's screen region. Clicks on the
+        branch body never toggle.
+        """
+        header = self._body_widget
+        if header is None:
+            return False
+        if event.widget is header:
+            return True
+        return event.widget is self and header.region.contains_point(
+            (event.screen_x, event.screen_y)
+        )
+
+    def on_click(self, event: Click) -> None:  # noqa: ARG002
+        """Toggle the branch — only clicks on the title row trigger it."""
+        if not self._branch_collapsible():
+            return
+        if not self._click_is_on_title_row(event):
+            return
+        event.stop()
+        if screen_has_text_selection(self.screen):
+            return
+        self.toggle_branch()
+
+    def toggle_branch(self) -> None:
+        """Toggle the last-agent-message branch between collapsed and expanded."""
+        if not self._branch_collapsible():
+            return
+        self._branch_expanded = not self._branch_expanded
+        # The title row carries the chevron — repaint it first so the marker
+        # never lags the branch visibility change.
+        self._refresh_chevron()
+        self._refresh_branch_visibility()
+
     def on_mount(self) -> None:
         """Wire child widget references and render initial content."""
         self._dot_widget = self.query_one("#cognition-plan-dot", Static)
         self._body_widget = self.query_one("#cognition-plan-header", _ReasonMarkdownBody)
+        self._chevron_widget = self.query_one("#cognition-plan-chevron", _ReasonChevron)
+        self._branch_widget = self.query_one("#cognition-plan-branch", _ReasonBranchBody)
         self._refresh_dot()
         if self._body_widget is not None:
             self._body_widget.update(self._render_body())
+        self._refresh_chevron()
+        self._refresh_branch_visibility()
 
     def compose(self) -> ComposeResult:
-        """Compose inline prefix glyph and markdown body on one row."""
+        """Compose prefix glyph, markdown body, chevron, and branch rows."""
         with Horizontal(classes="cognition-plan-row"):
             yield Static("", classes="cognition-plan-dot", id="cognition-plan-dot")
             yield _ReasonMarkdownBody(
                 "", markup=False, classes="cognition-plan-header", id="cognition-plan-header"
             )
+            yield _ReasonChevron(
+                "", markup=False, classes="cognition-plan-chevron", id="cognition-plan-chevron"
+            )
+        yield _ReasonBranchBody(
+            "", markup=False, classes="cognition-plan-branch", id="cognition-plan-branch"
+        )

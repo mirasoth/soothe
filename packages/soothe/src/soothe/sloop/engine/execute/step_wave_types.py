@@ -138,6 +138,12 @@ class StepCompletionReport:
     step_id: str
     summary: str
     iteration: int = 0
+    last_agent_message: str = ""
+    """Final assistant text recorded for the step (ledger AI content), verbatim.
+
+    Empty when the step produced no assistant text. Display-only; the ledger
+    pair itself is written separately by `_append_parallel_wave_ledger`.
+    """
 
 
 @dataclass(frozen=True, slots=True)

@@ -22,6 +22,8 @@ class LoopAgentReasonEvent(ProtocolEvent):
     plan_reasoning: str = ""  # step-completion / strategy line; not plan-generate
     plan_action: Literal["keep", "new", ""] = "new"
     iteration: int
+    last_agent_message: str = ""
+    """Step-completion cards: the step's final assistant text (ledger AI content)."""
 
 
 register_event(

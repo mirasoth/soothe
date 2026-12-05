@@ -797,6 +797,9 @@ class StrangeLoopMixin:
                                 plan_reasoning=summary,
                                 iteration=int(event_data.get("iteration", 0)),
                                 plan_action="",
+                                last_agent_message=str(
+                                    event_data.get("last_agent_message", "") or ""
+                                ).strip(),
                             ).to_dict()
                         )
 

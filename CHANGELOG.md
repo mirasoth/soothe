@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Step-completion cognition cards can be expanded to reveal the step's final agent message: the LLM summary line stays as the card title, and clicking it toggles a collapsed branch showing the ledger's last assistant message for that step.
+
 ### Fixed
 
 - Identity checks no longer fail tool calls made from an async agent loop: WebSocket token validation and external sender resolution now use loop-safe async service methods.

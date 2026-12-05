@@ -685,6 +685,7 @@ async def _handle_reasoned(ctx: TurnEventContext) -> None:
         plan_action=str(plan_action),
         assessment_reasoning=assessment_reasoning,
         plan_reasoning=plan_reasoning,
+        last_agent_message=str(data.get("last_agent_message", "") or "").strip(),
         id=f"plan-{uuid.uuid4().hex[:8]}",
     )
     await ctx.adapter._mount_message(plan_widget)

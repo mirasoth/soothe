@@ -48,6 +48,7 @@ UPDATABLE_FIELDS: frozenset[str] = frozenset(
         "cognition_plan_action",
         "cognition_plan_assessment",
         "cognition_plan_strategy",
+        "cognition_plan_last_message",
         "cognition_goal_snapshot_json",
         "loop_output_phase",
         "diff_file_path",
@@ -222,6 +223,13 @@ class MessageData:
 
     cognition_plan_strategy: str | None = None
     """Phase-2 plan reasoning (COGNITION_REASON only)."""
+
+    cognition_plan_last_message: str | None = None
+    """Step-completion cards: the step's last agent message, verbatim (COGNITION_REASON only).
+
+    Ledger-resolved final assistant text for the completed step; the TUI renders
+    it as a collapsible branch under the summary line (default collapsed).
+    """
 
     cognition_goal_snapshot_json: str | None = None
     """JSON blob from ``CognitionGoalTreeMessage.snapshot_dict()`` (COGNITION_GOAL_TREE only)."""

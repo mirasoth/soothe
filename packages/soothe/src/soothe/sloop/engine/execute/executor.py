@@ -1991,6 +1991,30 @@ class Executor:
         )
         return human, ai
 
+    async def _step_completion_report(
+        self,
+        step: StepAction,
+        result: _ExecuteStepResult,
+        state: LoopState,
+    ) -> StepCompletionReport | None:
+        """Build the display-only step completion card payload.
+
+        Returns ``None`` when no summary line applies (eval steps, toolless
+        direct replies, empty pairs). ``last_agent_message`` carries the
+        ledger-resolved final assistant text so the TUI can show the step's
+        last agent message verbatim under the summary line.
+        """
+        summary = await self._summarize_step_completion_report(step, result, state)
+        if summary is None:
+            return None
+        human, ai = self._build_step_report_pair_content(step, result, state)
+        return StepCompletionReport(
+            step_id=step.id,
+            summary=summary,
+            iteration=state.iteration,
+            last_agent_message=ai,
+        )
+
     async def _summarize_step_completion_report(
         self,
         step: StepAction,
@@ -2239,7 +2263,7 @@ class Executor:
         live_queue: asyncio.Queue[_ParallelLiveQueueItem] = asyncio.Queue()
         gather_results: list[Any] = [None] * n_steps
         step_wave_index: dict[str, int] = {step.id: i for i, step in enumerate(steps)}
-        completion_report_tasks: dict[str, asyncio.Task[str | None]] = {}
+        completion_report_tasks: dict[str, asyncio.Task[StepCompletionReport | None]] = {}
 
         async def _run_parallel_step(step: StepAction) -> None:
             sid = step.id
@@ -2306,7 +2330,7 @@ class Executor:
                             record.recovered_by_retry = record.success
                         if record is not None and not payload.paused_by_clarification:
                             completion_report_tasks[sid] = asyncio.create_task(
-                                self._summarize_step_completion_report(step, payload, state)
+                                self._step_completion_report(step, payload, state)
                             )
                         live_queue.put_nowait(_ParallelStepDone(sid, payload))
                         return
@@ -2438,13 +2462,9 @@ class Executor:
                                     state,
                                 )
                             report_task = completion_report_tasks.pop(sid, None)
-                            summary = await report_task if report_task is not None else None
-                            if summary:
-                                yield StepCompletionReport(
-                                    step_id=sid,
-                                    summary=summary,
-                                    iteration=state.iteration,
-                                )
+                            report = await report_task if report_task is not None else None
+                            if report is not None:
+                                yield report
                             all_step_results.append(res.step_result)
                             # A clarification (tool_approval / ask_user) paused
                             # the step mid-stream — it resumes after the user

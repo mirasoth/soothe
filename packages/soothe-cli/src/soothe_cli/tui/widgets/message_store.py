@@ -14,8 +14,6 @@ from soothe_client.display.transcript_types import (
     ToolStatus,
 )
 
-from soothe_cli.commands.binding import message_from_widget, message_to_widget
-
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -23,8 +21,6 @@ __all__ = [
     "MessageStore",
     "MessageType",
     "ToolStatus",
-    "message_from_widget",
-    "message_to_widget",
 ]
 
 

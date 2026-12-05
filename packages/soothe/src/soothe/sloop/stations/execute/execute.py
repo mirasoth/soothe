@@ -1098,6 +1098,7 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
                     "step_id": item.step_id,
                     "summary": item.summary,
                     "iteration": item.iteration,
+                    "last_agent_message": item.last_agent_message,
                 },
             )
         elif isinstance(item, StepRetryNotice):

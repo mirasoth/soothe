@@ -193,6 +193,30 @@ async def test_summarize_step_completion_report_runs_for_tool_step() -> None:
     model.ainvoke.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_step_completion_report_carries_last_agent_message() -> None:
+    """The report carries the ledger-resolved final assistant text verbatim."""
+    executor = _make_executor()
+    model = MagicMock()
+    model.ainvoke = AsyncMock(return_value=AIMessage(content="I edited the file."))
+    executor._fast_model = model
+    executor._config = MagicMock()
+    executor._config.agent.loop.step_completion_report_max_words = 50
+
+    final_text = "Final answer: the config lives in binding.py."
+    result = _ExecuteStepResultForTest(success=True, tool_calls=1, subgraph=0)
+    result.messages = [AIMessage(content=final_text)]
+
+    from soothe.sloop.state.schemas import LoopState
+
+    state = LoopState(thread_id="t1", goal="say hello")
+    report = await executor._step_completion_report(_plain_step(), result, state)
+
+    assert report is not None
+    assert report.summary == "I edited the file."
+    assert report.last_agent_message == final_text
+
+
 class _ExecuteStepResultForTest:
     """Minimal stand-in shaped like `_ExecuteStepResult` for the summary gate."""
 

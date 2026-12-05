@@ -51,6 +51,7 @@
       "cognition_plan_action": null,
       "cognition_plan_assessment": null,
       "cognition_plan_iteration": null,
+      "cognition_plan_last_message": null,
       "cognition_plan_status": null,
       "cognition_plan_strategy": null,
       "content": "",

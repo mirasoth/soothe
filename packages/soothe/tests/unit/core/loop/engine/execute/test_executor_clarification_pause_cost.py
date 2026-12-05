@@ -331,3 +331,8 @@ class TestClarificationPauseSkipsCompletionLLMCalls:
 
         mock_summary.assert_called_once()
         assert any(isinstance(r, StepCompletionReport) for r in results)
+        report = next(r for r in results if isinstance(r, StepCompletionReport))
+        assert report.summary == "I did it."
+        # The ledger AI content (final assistant text) rides the report so the
+        # TUI can show the step's last agent message under the summary line.
+        assert report.last_agent_message == "Done."

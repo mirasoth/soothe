@@ -422,6 +422,7 @@ def convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
             if event_type == "soothe.cognition.strange_loop.reasoned":
                 assessment = str(event_data.get("assessment_reasoning") or "").strip()
                 plan_reasoning = str(event_data.get("plan_reasoning") or "").strip()
+                last_agent_message = str(event_data.get("last_agent_message") or "").strip()
                 if not assessment and not plan_reasoning:
                     return None
                 plan_action_raw = str(event_data.get("plan_action") or "").strip()
@@ -435,6 +436,7 @@ def convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
                     cognition_plan_action=plan_action,
                     cognition_plan_assessment=assessment,
                     cognition_plan_strategy=plan_reasoning,
+                    cognition_plan_last_message=last_agent_message or None,
                 )
             if event_type == "soothe.cognition.strange_loop.started":
                 # The goal-tree pin (📍 goal · iter<=N) is suppressed on

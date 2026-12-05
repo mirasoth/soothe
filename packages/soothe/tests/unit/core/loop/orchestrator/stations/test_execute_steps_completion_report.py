@@ -20,6 +20,7 @@ async def _fake_execute_stream(*_args: Any, **_kwargs: Any):
         step_id="WAA-01",
         summary="I finished the first step.",
         iteration=2,
+        last_agent_message="The grep found 3 matches in binding.py.",
     )
     yield StepExecutionRecord(
         step_id="WAA-01",
@@ -82,5 +83,6 @@ async def test_execute_emits_step_completion_report_before_completed() -> None:
     assert len(report_events) == 1
     assert report_events[0][1]["summary"] == "I finished the first step."
     assert report_events[0][1]["step_id"] == "WAA-01"
+    assert report_events[0][1]["last_agent_message"] == "The grep found 3 matches in binding.py."
     assert len(completed_events) == 1
     assert emitted.index(report_events[0]) < emitted.index(completed_events[0])

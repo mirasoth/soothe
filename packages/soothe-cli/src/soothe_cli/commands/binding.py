@@ -126,6 +126,7 @@ def message_to_widget(data: MessageData) -> Widget:
                 plan_action=data.cognition_plan_action or "",
                 assessment_reasoning=data.cognition_plan_assessment or "",
                 plan_reasoning=data.cognition_plan_strategy or "",
+                last_agent_message=data.cognition_plan_last_message or "",
                 id=data.id,
             )
 
@@ -369,6 +370,7 @@ def message_from_widget(widget: Widget) -> MessageData:
             cognition_plan_action=widget._plan_action,
             cognition_plan_assessment=widget._assessment_reasoning,
             cognition_plan_strategy=widget._plan_reasoning,
+            cognition_plan_last_message=widget._last_agent_message or None,
         )
 
     if isinstance(widget, CognitionStepMessage):
