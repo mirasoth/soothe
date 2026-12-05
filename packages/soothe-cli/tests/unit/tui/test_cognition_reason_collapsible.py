@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import pytest
 from textual.app import App, ComposeResult
+from textual.content import Content
 
+from soothe_cli.display import theme
+from soothe_cli.display.card import _card_body_gutter
 from soothe_cli.settings import get_glyphs
 from soothe_cli.tui.widgets.messages import CognitionReasonMessage
 
@@ -28,6 +31,13 @@ _REPORT_KWARGS = {
     "plan_reasoning": "I finished the first step.",
     "last_agent_message": "The grep found 3 matches in binding.py.",
 }
+
+
+def _branch_content(card: CognitionReasonMessage) -> Content:
+    """Rendered branch content (tree-gutter lines, gray tone)."""
+    rendered = card._render_branch()
+    assert isinstance(rendered, Content)
+    return rendered
 
 
 @pytest.mark.asyncio
@@ -98,6 +108,65 @@ async def test_click_on_branch_body_does_not_toggle() -> None:
         await pilot.click("#cognition-plan-branch")
         await pilot.pause()
         assert card._branch_expanded is True
+
+
+@pytest.mark.asyncio
+async def test_branch_renders_tree_gutter_sphere_lines() -> None:
+    """The branch renders each line with the step-card tree gutter (⎿ ○)."""
+    async with _ReasonCardHarnessApp(
+        status="",
+        iteration=2,
+        plan_action="",
+        assessment_reasoning="",
+        plan_reasoning="I finished the first step.",
+        last_agent_message="First line of the agent message.\nSecond line follows.",
+    ).run_test() as pilot:
+        card = pilot.app.card
+        await pilot.pause()
+
+        rendered = _branch_content(card)
+        plain = rendered.plain
+        g = get_glyphs()
+        line_gutter = f"{_card_body_gutter()}{g.circle_empty} "
+        lines = plain.splitlines()
+        assert len(lines) == 2
+        for ln in lines:
+            assert ln.startswith(line_gutter)
+        assert lines[0].endswith("First line of the agent message.")
+        assert lines[1].endswith("Second line follows.")
+
+
+@pytest.mark.asyncio
+async def test_branch_uses_secondary_gray_tone() -> None:
+    """Branch lines are styled with the secondary gray tone, not foreground."""
+    async with _ReasonCardHarnessApp(**_REPORT_KWARGS).run_test() as pilot:
+        card = pilot.app.card
+        await pilot.pause()
+
+        rendered = _branch_content(card)
+        # Every styled span on the branch carries the dim/secondary style —
+        # the same tone as the step-completed footer line, distinct from the
+        # foreground title summary.
+        styles = {span.style for span in rendered.spans if span.style}
+        assert styles
+        assert all(style == theme.SECONDARY_TEXT_STYLE or "dim" in str(style) for style in styles)
+
+
+@pytest.mark.asyncio
+async def test_branch_empty_message_renders_empty_content() -> None:
+    """An empty last agent message renders empty content (no gutter lines)."""
+    async with _ReasonCardHarnessApp(
+        status="continue",
+        iteration=1,
+        plan_action="new",
+        assessment_reasoning="Progress looks good.",
+        plan_reasoning="",
+    ).run_test() as pilot:
+        card = pilot.app.card
+        await pilot.pause()
+        rendered = card._render_branch()
+        assert isinstance(rendered, Content)
+        assert rendered.plain == ""
 
 
 @pytest.mark.asyncio
