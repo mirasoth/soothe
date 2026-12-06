@@ -856,6 +856,7 @@ class StrangeLoopMixin:
                             context_percentage_consumed=float(
                                 event_data.get("context_percentage_consumed") or 0.0
                             ),
+                            reason=str(event_data.get("reason") or "").strip() or None,
                         ).to_dict()
                     )
 

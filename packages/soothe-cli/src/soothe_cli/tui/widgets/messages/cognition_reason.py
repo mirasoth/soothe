@@ -80,9 +80,11 @@ class CognitionReasonMessage(Vertical):
     step-completed footer line, distinct from the foreground title summary
     — with no per-line tree gutter or circle markers, since the message is
     a complete agent turn rather than a list of activity rows. Clicking
-    the card title (the displayed cognition report content) toggles the
-    branch between collapsed and expanded; the title-row chevron (``▶``
-    collapsed, ``▼`` expanded) reflects the state.
+    the card title (the displayed cognition report content) or the
+    expanded branch body (the agent message itself) toggles the branch
+    between collapsed and expanded, so a very long agent message
+    collapses with one click; the title-row chevron (``▶`` collapsed,
+    ``▼`` expanded) reflects the state.
     """
 
     ALLOW_SELECT = True
@@ -293,28 +295,31 @@ class CognitionReasonMessage(Vertical):
         if self._branch_expanded:
             self._branch_widget.update(self._render_branch())
 
-    def _click_is_on_title_row(self, event: Click) -> bool:
-        """Whether a click should toggle the branch: only the title row counts.
+    def _click_toggles_branch(self, event: Click) -> bool:
+        """Whether a click should toggle the branch: title row or branch body.
 
         The header `Static` spans the full content width; clicks that land on
         the card container itself (the 1-column padding gutter) still count
         when they fall within the header row's screen region. Clicks on the
-        branch body never toggle.
+        expanded branch body also toggle, so a very long agent message
+        collapses with one click instead of scrolling back to the title row.
         """
         header = self._body_widget
         if header is None:
             return False
         if event.widget is header:
             return True
+        if event.widget is self._branch_widget:
+            return True
         return event.widget is self and header.region.contains_point(
             (event.screen_x, event.screen_y)
         )
 
     def on_click(self, event: Click) -> None:  # noqa: ARG002
-        """Toggle the branch — only clicks on the title row trigger it."""
+        """Toggle the branch — clicks on the title row or branch body trigger it."""
         if not self._branch_collapsible():
             return
-        if not self._click_is_on_title_row(event):
+        if not self._click_toggles_branch(event):
             return
         event.stop()
         if screen_has_text_selection(self.screen):

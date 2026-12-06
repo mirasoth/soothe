@@ -471,6 +471,7 @@ def convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
                 recovered = bool(event_data.get("recovered_by_retry") or False)
                 prior_tool_calls = int(event_data.get("prior_attempts_tool_calls") or 0)
                 prior_duration = int(event_data.get("prior_attempts_duration_ms") or 0)
+                reason = str(event_data.get("reason") or "").strip()
                 return MessageData(
                     type=MessageType.STEP_PROGRESS,
                     content="",
@@ -488,6 +489,7 @@ def convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
                     step_prior_tool_calls=prior_tool_calls or None,
                     step_prior_duration_ms=prior_duration or None,
                     step_context_pct=_event_context_pct(event_data),
+                    step_reason=reason or None,
                 )
             if event_type == "soothe.cognition.strange_loop.step.retry":
                 # Live in-execution retry — the card stays `running`; the retry
@@ -642,6 +644,7 @@ def merge_step_progress(prior: MessageData, later: MessageData) -> MessageData:
         step_context_pct=(
             later.step_context_pct if later.step_context_pct is not None else prior.step_context_pct
         ),
+        step_reason=later.step_reason or prior.step_reason,
     )
 
 

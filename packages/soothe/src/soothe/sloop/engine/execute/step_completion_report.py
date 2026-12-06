@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from soothe.sloop.engine.execute.step_wave_types import _CONTENT_CAP
 from soothe.utils.messages import extract_text_from_message_content
 
 if TYPE_CHECKING:
@@ -14,7 +15,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_CONTENT_CAP = 8000
 # A reply this far past the word budget means the model continued the step
 # output instead of summarizing; it is discarded, not clipped.
 _WORD_BUDGET_TOLERANCE = 3
@@ -31,7 +31,8 @@ async def summarize_step_completion_report(
 ) -> str | None:
     """Summarize a completed execute step for TUI cognition display.
 
-    Returns the summary text, or None when the input is empty or the call fails.
+    Inputs are clipped to `_CONTENT_CAP` before the LLM call. Returns the
+    summary text, or None when the input is empty or the call fails.
     """
     from soothe_nano.llm import ainvoke_traced
 

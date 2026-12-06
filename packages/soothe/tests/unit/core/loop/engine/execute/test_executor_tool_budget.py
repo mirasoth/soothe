@@ -696,3 +696,289 @@ async def test_step_success_clears_redispatch_counters() -> None:
     assert step.id not in state.step_dispatch_counts
     assert step.id not in state.step_failure_modes
     assert step.id not in state.step_guided_retry_done
+
+
+# ---------------------------------------------------------------------------
+# Budget-cut ledger content: last pre-ToolMessage AIMessage text
+# ---------------------------------------------------------------------------
+
+
+def _budget_cut_messages() -> list:
+    """Stream shape when the tool budget trips mid-hop.
+
+    Hop 1 narrates, hop 2 narrates and calls the budget-tripping tool; the
+    stream stops before any post-tool synthesis hop exists.
+    """
+    from langchain_core.messages import AIMessage
+
+    return [
+        AIMessage(content="First hop: exploring the workspace."),
+        ToolMessage(content="results-1", tool_call_id="c1", name="grep"),
+        AIMessage(content="Second hop: narrowing to the executor module."),
+        ToolMessage(content="results-2", tool_call_id="c2", name="read_file"),
+    ]
+
+
+def test_resolve_ledger_ai_content_budget_cut_prefers_pre_tool_ai_text() -> None:
+    """hit_tool_budget=True: ledger body is the last pre-ToolMessage AI text.
+
+    Without the flag the raw accumulated output buffer (tool results joined)
+    would be recorded; the budget cut must surface the last assistant
+    narration instead.
+    """
+    from langchain_core.messages import AIMessage
+
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    messages = _budget_cut_messages()
+    raw_buffer = "results-1\nresults-2"
+
+    assert (
+        ex._resolve_execute_step_ledger_ai_content(
+            step_messages=messages,
+            delegate_final=None,
+            output=raw_buffer,
+            hit_tool_budget=True,
+        )
+        == "Second hop: narrowing to the executor module."
+    )
+    # Without the flag the fallback strips the tool payload lines: the buffer
+    # holds only tool results, so the stripped fallback is empty.
+    assert (
+        ex._resolve_execute_step_ledger_ai_content(
+            step_messages=messages,
+            delegate_final=None,
+            output=raw_buffer,
+        )
+        == ""
+    )
+    # A trailing synthesis AIMessage still wins over the budget-cut branch.
+    with_final = messages + [AIMessage(content="Final synthesis.")]
+    assert (
+        ex._resolve_execute_step_ledger_ai_content(
+            step_messages=with_final,
+            delegate_final=None,
+            output=raw_buffer,
+            hit_tool_budget=True,
+        )
+        == "Final synthesis."
+    )
+
+
+def test_resolve_ledger_ai_content_budget_cut_uses_last_hop_only() -> None:
+    """The budget-cut branch surfaces one hop, not every hop's narration."""
+
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    messages = _budget_cut_messages()
+    content = ex._resolve_execute_step_ledger_ai_content(
+        step_messages=messages,
+        delegate_final=None,
+        output="raw buffer",
+        hit_tool_budget=True,
+    )
+    assert "First hop" not in content
+    assert content == "Second hop: narrowing to the executor module."
+
+
+def test_resolve_ledger_ai_content_budget_cut_no_pre_tool_ai_falls_back() -> None:
+    """Budget cut with no pre-ToolMessage AI text: accumulated output stays the fallback."""
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    messages = [
+        ToolMessage(content="only tool results", tool_call_id="c1", name="grep"),
+    ]
+    assert (
+        ex._resolve_execute_step_ledger_ai_content(
+            step_messages=messages,
+            delegate_final=None,
+            output="accumulated buffer",
+            hit_tool_budget=True,
+        )
+        == "accumulated buffer"
+    )
+    assert (
+        ex._resolve_execute_step_ledger_ai_content(
+            step_messages=[],
+            delegate_final=None,
+            output="",
+            hit_tool_budget=True,
+        )
+        == ""
+    )
+
+
+@pytest.mark.asyncio
+async def test_parallel_step_ledger_ai_content_budget_cut_uses_pre_tool_ai_text() -> None:
+    """End-to-end: a budget-cut step records the last pre-tool AI text in the ledger.
+
+    The stream narrates between tool calls; the budget trips on the final
+    ToolMessage, so the ledger AI row must carry the last narration, not the
+    joined tool-result buffer.
+    """
+    from langchain_core.messages import AIMessage
+
+    chunks: list = [
+        ((), "messages", (AIMessage(content="First hop: exploring the workspace."), {})),
+        (
+            (),
+            "messages",
+            (ToolMessage(content="results-1", tool_call_id="c1", name="grep"), {}),
+        ),
+        (
+            (),
+            "messages",
+            (AIMessage(content="Second hop: narrowing to the executor module."), {}),
+        ),
+        (
+            (),
+            "messages",
+            (ToolMessage(content="results-2", tool_call_id="c2", name="read_file"), {}),
+        ),
+        (
+            (),
+            "messages",
+            (ToolMessage(content="results-3", tool_call_id="c3", name="read_file"), {}),
+        ),
+    ]
+
+    ce = _make_ce()
+    ex = Executor(
+        _make_mock_agent(chunks),
+        max_parallel_steps=1,
+        config=_tiered_config(simple=2),
+        context_engine=ce,
+    )
+    state = LoopState(goal="g", thread_id="t", max_iterations=3)
+    goal = GoalNode(description="test")
+    ce._dag.add_goal(goal)
+    state.bind_ce(ce, goal.id)
+    step = StepAction(id="s0", description="Run tools", task_complexity="simple")
+    decision = AgentDecision(
+        type="execute_steps",
+        steps=[step],
+        execution_mode="parallel",
+        reasoning="",
+    )
+    out = [item async for item in ex.execute(decision, state)]
+    results = [x for x in out if isinstance(x, StepExecutionRecord)]
+    assert len(results) == 1
+    assert results[0].hit_tool_budget is True
+
+    ledger_ai = [m for m in ce.ledger.get_messages() if getattr(m, "step_id", None) == "s0"][-1]
+    assert ledger_ai.content == "Second hop: narrowing to the executor module."
+    assert "results-1" not in ledger_ai.content
+    assert "results-2" not in ledger_ai.content
+
+
+# ---------------------------------------------------------------------------
+# Fallback output filtering: tool payload lines stripped from (output or "")
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_ledger_ai_content_fallback_strips_tool_payload_lines() -> None:
+    """Fallback returns only assistant narration; tool payload lines are dropped.
+
+    The buffer interleaves narration with tool results exactly as the stream
+    collector appends them; the ledger AI row must carry only the narration.
+    """
+    from langchain_core.messages import AIMessage
+
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    messages = [
+        AIMessage(content="I'll inspect the files first."),
+        ToolMessage(content="file-a.py:1:alpha\nfile-a.py:2:beta", tool_call_id="c1", name="grep"),
+        AIMessage(content="The grep found two alpha matches."),
+        ToolMessage(content="head of file-a.py", tool_call_id="c2", name="read_file"),
+    ]
+    buffer = (
+        "I'll inspect the files first.\n"
+        "file-a.py:1:alpha\n"
+        "file-a.py:2:beta\n"
+        "The grep found two alpha matches.\n"
+        "head of file-a.py"
+    )
+
+    assert (
+        ex._resolve_execute_step_ledger_ai_content(
+            step_messages=messages,
+            delegate_final=None,
+            output=buffer,
+        )
+        == "I'll inspect the files first.\nThe grep found two alpha matches."
+    )
+
+
+def test_resolve_ledger_ai_content_fallback_preserves_paragraph_structure() -> None:
+    """Stripping keeps blank-line paragraph separation between narration blocks."""
+    from langchain_core.messages import AIMessage
+
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    messages = [
+        AIMessage(content="Narration before the tool."),
+        ToolMessage(content="raw tool output line", tool_call_id="c1", name="run_command"),
+    ]
+    buffer = "Narration before the tool.\n\nraw tool output line\n\nSummary after the tool."
+
+    assert (
+        ex._resolve_execute_step_ledger_ai_content(
+            step_messages=messages,
+            delegate_final=None,
+            output=buffer,
+        )
+        == "Narration before the tool.\n\nSummary after the tool."
+    )
+
+
+def test_resolve_ledger_ai_content_fallback_only_tool_payloads_is_empty() -> None:
+    """A buffer holding only tool payload lines strips to empty."""
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    messages = [
+        ToolMessage(content="out-1", tool_call_id="c1", name="grep"),
+        ToolMessage(content="out-2", tool_call_id="c2", name="grep"),
+    ]
+    assert (
+        ex._resolve_execute_step_ledger_ai_content(
+            step_messages=messages,
+            delegate_final=None,
+            output="out-1\nout-2",
+        )
+        == ""
+    )
+
+
+def test_resolve_ledger_ai_content_fallback_no_tool_messages_passthrough() -> None:
+    """No ToolMessage on the step: the buffer has no payload lines to strip."""
+    from langchain_core.messages import AIMessage
+
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    messages = [AIMessage(content="", tool_calls=[{"name": "task", "id": "tc1", "args": {}}])]
+    # Empty-content AIMessage (tool-call only) → extraction finds no AI text,
+    # so the fallback path runs; buffer text survives verbatim.
+    buffer = "Synthesized narration with no tool payload."
+    assert (
+        ex._resolve_execute_step_ledger_ai_content(
+            step_messages=messages,
+            delegate_final=None,
+            output=buffer,
+        )
+        == buffer
+    )
+
+
+def test_resolve_ledger_ai_content_fallback_empty_output_is_empty() -> None:
+    """Empty output and no AI text: stripped fallback stays empty."""
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    assert (
+        ex._resolve_execute_step_ledger_ai_content(
+            step_messages=[ToolMessage(content="x", tool_call_id="c1", name="grep")],
+            delegate_final=None,
+            output="",
+        )
+        == ""
+    )
+    assert (
+        ex._resolve_execute_step_ledger_ai_content(
+            step_messages=[],
+            delegate_final=None,
+            output=None,
+        )
+        == ""
+    )

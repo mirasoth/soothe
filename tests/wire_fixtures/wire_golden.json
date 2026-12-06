@@ -78,6 +78,7 @@
       "step_progress_description": null,
       "step_progress_id": null,
       "step_progress_phase": null,
+      "step_reason": null,
       "step_recovered": null,
       "step_retry_attempt": null,
       "step_retry_max": null,

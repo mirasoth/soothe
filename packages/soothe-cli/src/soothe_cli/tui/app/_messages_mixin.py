@@ -367,6 +367,7 @@ class _MessagesMixin:
                         recovered=patch.get("step_recovered"),
                         prior_tool_calls=patch.get("step_prior_tool_calls"),
                         prior_duration_ms=patch.get("step_prior_duration_ms"),
+                        reason=str(patch.get("step_reason") or ""),
                     )
                     # Drop from live routing registry once the card is terminal.
                     adapter = getattr(self, "_ui_adapter", None)

@@ -8,6 +8,7 @@ from time import time
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import textual.events as events
+from soothe_client.core.events import TOOL_BUDGET_EXHAUSTED
 from soothe_client.ux.task_namespace import (
     is_step_level_task_tool_id,
     normalize_step_task_tool_call_id,
@@ -82,6 +83,7 @@ class _DeferredStepComplete(NamedTuple):
     recovered: bool | None = None
     prior_tool_calls: int | None = None
     prior_duration_ms: int | None = None
+    reason: str | None = None
 
 
 class CognitionStepMessage(Vertical):
@@ -167,6 +169,9 @@ class CognitionStepMessage(Vertical):
         self._prior_duration_ms: int = 0
         self._recovered: bool = False
         self._last_retry_error: str = ""
+        # Completion reason code; `tool_budget_exhausted` when the per-step
+        # tool call budget cut the stream short.
+        self._completion_reason: str | None = None
         self._input_tokens: int = 0
         self._output_tokens: int = 0
         # Thread context-window usage fraction (0..1) relayed from CoreAgent
@@ -351,6 +356,15 @@ class CognitionStepMessage(Vertical):
             return colors.success
         return colors.card_error
 
+    @property
+    def _tool_budget_exhausted(self) -> bool:
+        """True when the step completed via the tool-budget cut."""
+        return self._completion_reason == TOOL_BUDGET_EXHAUSTED
+
+    def _budget_exhausted_badge(self) -> str:
+        """Header badge text for the tool-budget-exhausted completion."""
+        return " · ⚠ tool budget exhausted"
+
     def set_retry(
         self,
         attempt: int,
@@ -444,7 +458,8 @@ class CognitionStepMessage(Vertical):
         orphan = self._is_orphan_subagent_card()
         base_meta = self._compact_title_meta_suffix()
         retry_meta = self._retry_meta_suffix()
-        meta = f"{base_meta}{retry_meta}"
+        budget_badge = self._budget_exhausted_badge() if self._tool_budget_exhausted else ""
+        meta = f"{base_meta}{retry_meta}{budget_badge}"
         chevron = self._step_collapse_chevron()
         chevron_reserve = display_width(f" {chevron}") if chevron else 0
         body = (
@@ -472,6 +487,8 @@ class CognitionStepMessage(Vertical):
             segments.append(Content.styled(base_meta, theme.SECONDARY_TEXT_STYLE))
         if retry_meta:
             segments.append(Content.styled(retry_meta, self._retry_meta_tone()))
+        if budget_badge:
+            segments.append(Content.styled(budget_badge, self._retry_meta_tone()))
         if tail is not None:
             segments.append(tail)
         return Content.assemble(*segments)
@@ -510,6 +527,7 @@ class CognitionStepMessage(Vertical):
                 recovered=deferred.recovered,
                 prior_tool_calls=deferred.prior_tool_calls,
                 prior_duration_ms=deferred.prior_duration_ms,
+                reason=deferred.reason or "",
             )
             return
         if self._deferred_running:
@@ -1558,6 +1576,7 @@ class CognitionStepMessage(Vertical):
         recovered: bool | None = None,
         prior_tool_calls: int | None = None,
         prior_duration_ms: int | None = None,
+        reason: str = "",
     ) -> None:
         """Finalize step with duration, tool count, and summary text.
 
@@ -1565,7 +1584,9 @@ class CognitionStepMessage(Vertical):
         header/footer can show `recovered · prior N tools` after a same-thread
         recovery. Traceback-laden summaries are condensed once here so every
         downstream consumer (stored summary, footer reason suffix, error
-        detail body) sees the short crash form.
+        detail body) sees the short crash form. A `tool_budget_exhausted`
+        reason renders the dedicated budget badge and suppresses the
+        truncated execute prose.
         """
         summary = condense_error_text(summary)
         self._stop_animation()
@@ -1578,6 +1599,7 @@ class CognitionStepMessage(Vertical):
             self._prior_tool_calls = max(self._prior_tool_calls, int(prior_tool_calls))
         if prior_duration_ms is not None:
             self._prior_duration_ms = max(self._prior_duration_ms, int(prior_duration_ms))
+        self._completion_reason = str(reason or "").strip() or None
         self._refresh_header_title()
         self._last_success = success
         self._last_duration_ms = duration_ms
@@ -1593,6 +1615,7 @@ class CognitionStepMessage(Vertical):
                 recovered=self._recovered or None,
                 prior_tool_calls=self._prior_tool_calls or None,
                 prior_duration_ms=self._prior_duration_ms or None,
+                reason=self._completion_reason,
             )
             return
 
@@ -1610,13 +1633,19 @@ class CognitionStepMessage(Vertical):
             recovery_suffix = ""
             if self._retry_attempt > 1 and self._recovered:
                 recovery_suffix = f" · recovered · prior {self._prior_tool_calls} tools"
+            budget_suffix = self._budget_exhausted_badge() if self._tool_budget_exhausted else ""
             self._update_step_footer_status_line(
                 f"Completed ({dur_str})",
                 success=True,
-                suffix=f"{tool_part}{token_suffix}{recovery_suffix}",
+                suffix=f"{tool_part}{token_suffix}{recovery_suffix}{budget_suffix}",
             )
             self._sync_step_card_surface()
-            if prose and not self._suppress_execute_prose:
+            if self._tool_budget_exhausted:
+                # The budget cut the stream mid-hop: the buffered prose is a
+                # truncated artifact, not a step conclusion. Show the badge
+                # instead of rendering the partial text as the step result.
+                self._detail_widget.update("")
+            elif prose and not self._suppress_execute_prose:
                 self._detail_widget.update(self._step_markdown_execute_body(prose))
             elif self._detail_widget is not None:
                 # Clear stale running-display content (e.g. plan markdown in

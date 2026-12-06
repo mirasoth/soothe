@@ -81,6 +81,7 @@ from soothe.sloop.engine.execute.step_predecessor_context import (
 from soothe.sloop.engine.execute.step_wave_types import (
     _DELEGATE_FINAL_PER_TASK_CAP,
     _TUPLE_LEN,
+    TOOL_BUDGET_EXHAUSTED,
     StepCompletionReport,
     StepRetryNotice,
     StepWaveQueued,
@@ -1888,6 +1889,7 @@ class Executor:
                 step_messages=result.messages,
                 delegate_final=result.delegate_final,
                 output=result.output,
+                hit_tool_budget=bool(result.step_result and result.step_result.hit_tool_budget),
             )
             content = self._finalize_execute_step_ledger_ai_content(content)
 
@@ -1941,6 +1943,7 @@ class Executor:
         step_messages: list[BaseMessage],
         delegate_final: str | None,
         output: str | None = None,
+        hit_tool_budget: bool = False,
     ) -> str:
         """Resolve execute-step ledger AI content: final assistant response.
 
@@ -1954,15 +1957,94 @@ class Executor:
         Args:
             step_messages: Messages collected from stream (AIMessage, AIMessageChunk, ToolMessage).
             delegate_final: Ignored per (raw task tool output).
-            output: Accumulated text chunks from stream (fallback when messages have no AI text).
+            output: Accumulated text chunks from stream (fallback when messages have no
+                AI text; tool payload lines are stripped before returning).
+            hit_tool_budget: True when the per-step tool budget stopped the stream
+                mid-hop. There is no post-tool synthesis turn, so the ledger body
+                falls back to the last pre-ToolMessage AIMessage text instead of
+                the raw accumulated output buffer.
         """
         _ = delegate_final  # Ignored per
         ai_text = self._extract_final_assistant_text_from_step_messages(step_messages)
         if ai_text:
             return ai_text
+        if hit_tool_budget:
+            pre_tool_ai_text = self._pre_tool_budget_assistant_text(step_messages)
+            if pre_tool_ai_text:
+                return pre_tool_ai_text
         # Fallback: use accumulated output when messages have no AI text
-        # (e.g., synthesis came as dict chunks not AIMessage objects)
-        return (output or "").strip()
+        # (e.g., synthesis came as dict chunks not AIMessage objects). The
+        # buffer joins AI narration with tool payloads; strip the tool
+        # payload lines so only the assistant's own text is recorded.
+        return self._strip_tool_payloads_from_fallback_output(
+            output or "",
+            step_messages=step_messages,
+        )
+
+    def _pre_tool_budget_assistant_text(self, messages: list[BaseMessage]) -> str:
+        """Return assistant text from the hop preceding the final ToolMessage.
+
+        When the tool budget cuts the stream, the post-tool synthesis hop never
+        happens — the hop right before the budget-tripping ToolMessage carries
+        the last assistant narration. Truncating at that ToolMessage and
+        re-running the last-turn extraction keeps the same hop-delimiting rules
+        as the non-cut path instead of concatenating every hop's narration.
+        """
+        last_tool_idx = -1
+        for i, msg in enumerate(messages):
+            if isinstance(msg, ToolMessage):
+                last_tool_idx = i
+        if last_tool_idx <= 0:
+            return ""
+        return self._extract_final_assistant_text_from_step_messages(messages[:last_tool_idx])
+
+    def _strip_tool_payloads_from_fallback_output(
+        self,
+        output: str,
+        *,
+        step_messages: list[BaseMessage],
+    ) -> str:
+        """Drop tool payload lines from the fallback output buffer.
+
+        The accumulated buffer interleaves assistant narration with tool
+        payloads because the stream collector appends both. Tool payload lines
+        are exactly the non-empty lines of the ToolMessage contents collected
+        on the same step — exact-match stripping removes them without any
+        content-shape heuristics, and blank-line paragraph structure is
+        preserved.
+
+        Args:
+            output: Accumulated stream buffer (may be empty).
+            step_messages: Messages collected from the same step stream.
+
+        Returns:
+            Assistant narration lines in original order, or "" when the
+            buffer holds only tool payloads.
+        """
+        if not output:
+            return ""
+        payload_lines: set[str] = set()
+        for msg in step_messages:
+            if not isinstance(msg, ToolMessage):
+                continue
+            for line in extract_text_from_message_content(msg.content).splitlines():
+                if line.strip():
+                    payload_lines.add(line.strip())
+        if not payload_lines:
+            return output.strip()
+        kept: list[str] = []
+        pending_blank = False
+        for line in output.splitlines():
+            if not line.strip():
+                pending_blank = True
+                continue
+            if line.strip() in payload_lines:
+                continue
+            if kept and pending_blank:
+                kept.append("")
+            pending_blank = False
+            kept.append(line)
+        return "\n".join(kept).strip()
 
     @staticmethod
     def _finalize_execute_step_ledger_ai_content(content: str) -> str:
@@ -1987,6 +2069,7 @@ class Executor:
                 step_messages=result.messages,
                 delegate_final=result.delegate_final,
                 output=result.output,
+                hit_tool_budget=bool(result.step_result and result.step_result.hit_tool_budget),
             )
         )
         return human, ai
@@ -2001,18 +2084,21 @@ class Executor:
 
         Returns ``None`` when no summary line applies (eval steps, toolless
         direct replies, empty pairs). ``last_agent_message`` carries the
-        ledger-resolved final assistant text so the TUI can show the step's
-        last agent message verbatim under the summary line.
+        ledger-resolved final assistant text (clipped to the display cap) so
+        the TUI can show the step's last agent message under the summary line.
+        Text fields are clipped at construction (see `StepCompletionReport`).
         """
         summary = await self._summarize_step_completion_report(step, result, state)
         if summary is None:
             return None
         human, ai = self._build_step_report_pair_content(step, result, state)
+        hit_tool_budget = bool(result.step_result and result.step_result.hit_tool_budget)
         return StepCompletionReport(
             step_id=step.id,
             summary=summary,
             iteration=state.iteration,
             last_agent_message=ai,
+            reason=TOOL_BUDGET_EXHAUSTED if hit_tool_budget else None,
         )
 
     async def _summarize_step_completion_report(

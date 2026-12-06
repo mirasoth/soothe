@@ -80,3 +80,28 @@ def test_step_events_relay_context_percentage_consumed() -> None:
         context_percentage_consumed=0.52,
     )
     assert completed.to_dict()["context_percentage_consumed"] == 0.52
+
+
+def test_step_completed_carries_tool_budget_reason() -> None:
+    ev = StrangeLoopStepCompletedEvent(
+        step_id="s-4",
+        success=True,
+        summary="Done [75 tools]",
+        duration_ms=90_000,
+        tool_call_count=75,
+        reason="tool_budget_exhausted",
+    )
+    d = ev.to_dict()
+    assert d["reason"] == "tool_budget_exhausted"
+
+
+def test_step_completed_omits_empty_reason() -> None:
+    ev = StrangeLoopStepCompletedEvent(
+        step_id="s-5",
+        success=True,
+        summary="Done",
+        duration_ms=1000,
+    )
+    d = ev.to_dict()
+    # Default ``reason=""`` is dropped by ``model_dump(exclude_none=True)``.
+    assert "reason" not in d

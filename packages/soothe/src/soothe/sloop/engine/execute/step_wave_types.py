@@ -14,6 +14,16 @@ from soothe.sloop.state.schemas import StepAction, StepExecutionRecord
 # `task` tool return text cap per invocation before joining (delegate finals).
 _DELEGATE_FINAL_PER_TASK_CAP = 80_000
 
+# Hard content cap applied at `StepCompletionReport` construction: every text
+# field is clipped up front so the TUI, events, and summary consumers all
+# receive consistently bounded inputs.
+_CONTENT_CAP = 8000
+
+# Display cap for `StepCompletionReport.last_agent_message`: the field rides
+# a display-only event into the TUI cognition card, so an oversized final
+# assistant message is clipped to a sane preview length.
+_LAST_AGENT_MESSAGE_DISPLAY_CAP = 4000
+
 _TUPLE_LEN = 3
 
 # Type for stream events yielded during execution
@@ -131,19 +141,46 @@ class StepWaveQueued:
     steps: tuple[StepAction, ...]
 
 
+# Step completion reason code: the per-step tool call budget stopped the
+# stream before the step reached its natural end. Carried on
+# `StepCompletionReport.reason` and the station-emitted completion payloads;
+# also the outcome-dict flag key set by the executor for the same diagnostic.
+TOOL_BUDGET_EXHAUSTED = "tool_budget_exhausted"
+
+
 @dataclass(frozen=True, slots=True)
 class StepCompletionReport:
-    """Display-only step completion summary for TUI cognition cards (no ledger write)."""
+    """Display-only step completion summary for TUI cognition cards (no ledger write).
+
+    All text fields are clipped to `_CONTENT_CAP` at construction so every
+    downstream consumer (TUI, events, summaries) sees bounded content.
+    """
 
     step_id: str
     summary: str
     iteration: int = 0
     last_agent_message: str = ""
-    """Final assistant text recorded for the step (ledger AI content), verbatim.
+    """Final assistant text recorded for the step (ledger AI content), clipped
+    to `_LAST_AGENT_MESSAGE_DISPLAY_CAP` chars for display.
 
     Empty when the step produced no assistant text. Display-only; the ledger
     pair itself is written separately by `_append_parallel_wave_ledger`.
     """
+
+    reason: str | None = None
+    """Diagnostic reason code for the completion; `TOOL_BUDGET_EXHAUSTED` when
+    the per-step tool call budget cut the stream short, `None` otherwise.
+    """
+
+    def __post_init__(self) -> None:
+        if len(self.summary) > _CONTENT_CAP:
+            object.__setattr__(self, "summary", self.summary[:_CONTENT_CAP])
+        if len(self.last_agent_message) > _LAST_AGENT_MESSAGE_DISPLAY_CAP:
+            object.__setattr__(
+                self,
+                "last_agent_message",
+                self.last_agent_message[:_LAST_AGENT_MESSAGE_DISPLAY_CAP],
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,9 +285,12 @@ def wave_gather_failed(raw: Any) -> bool:
 __all__ = [
     "_ActStreamBudget",
     "_DELEGATE_FINAL_PER_TASK_CAP",
+    "_CONTENT_CAP",
+    "_LAST_AGENT_MESSAGE_DISPLAY_CAP",
     "_ExecuteStepResult",
     "_StreamCollectChunk",
     "_first_tool_error_message",
+    "TOOL_BUDGET_EXHAUSTED",
     "all_tool_outcomes_failed",
     "_PendingInterruptFetch",
     "_ParallelStepDone",

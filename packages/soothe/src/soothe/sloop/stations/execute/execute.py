@@ -29,7 +29,11 @@ from soothe.sloop.clarification.protocol import (
 from soothe.sloop.clarification.tool_approval_pipeline import approval_record
 from soothe.sloop.engine.execute.context_window_manager import ContextWindowManager
 from soothe.sloop.engine.execute.executor import Executor, StepWaveQueued, StepWaveStart
-from soothe.sloop.engine.execute.step_wave_types import StepCompletionReport, StepRetryNotice
+from soothe.sloop.engine.execute.step_wave_types import (
+    TOOL_BUDGET_EXHAUSTED,
+    StepCompletionReport,
+    StepRetryNotice,
+)
 from soothe.sloop.orchestrator.node_base import _maybe_await
 from soothe.sloop.orchestrator.runtime_context import LoopRuntimeContext
 from soothe.sloop.relay.inbox import RelayInbox
@@ -401,6 +405,11 @@ async def _record_and_emit_step_completed(
         "prior_attempts_tool_calls": result.prior_attempts_tool_calls,
         "prior_attempts_duration_ms": result.prior_attempts_duration_ms,
     }
+    # Diagnostic reason code: `tool_budget_exhausted` when the per-step tool
+    # call budget cut the stream short. Consumed by the display layer to render
+    # the dedicated budget-exhausted badge instead of the truncated artifact.
+    if result.hit_tool_budget:
+        payload["reason"] = TOOL_BUDGET_EXHAUSTED
     # Surface ask_user Q&A on the event so the TUI can render the resolved
     # question/answer pair on the step card.
     if isinstance(result.outcome, dict) and result.outcome.get("kind") == "ask_user":
@@ -1092,15 +1101,15 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
                 continue
             await ctx.emit("stream_event", item)
         elif isinstance(item, StepCompletionReport):
-            await ctx.emit(
-                "step_completion_report",
-                {
-                    "step_id": item.step_id,
-                    "summary": item.summary,
-                    "iteration": item.iteration,
-                    "last_agent_message": item.last_agent_message,
-                },
-            )
+            report_payload: dict[str, Any] = {
+                "step_id": item.step_id,
+                "summary": item.summary,
+                "iteration": item.iteration,
+                "last_agent_message": item.last_agent_message,
+            }
+            if item.reason is not None:
+                report_payload["reason"] = item.reason
+            await ctx.emit("step_completion_report", report_payload)
         elif isinstance(item, StepRetryNotice):
             # Live in-execution retry: the step card stays `running`; the
             # binder patches retry meta onto the existing card.

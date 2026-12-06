@@ -474,6 +474,12 @@ class StrangeLoopStepCompletedEvent(LifecycleEvent):
     prior_attempts_tool_calls: int = 0
     prior_attempts_duration_ms: int = 0
     context_percentage_consumed: float = 0.0
+    reason: str | None = None
+    """Diagnostic reason code; `tool_budget_exhausted` when the per-step tool
+    call budget cut the stream short, `None` otherwise (dropped from the wire
+    dict by ``model_dump(exclude_none=True)``). Display layers render a
+    dedicated budget-exhausted badge from it instead of the truncated artifact.
+    """
 
 
 class StrangeLoopContextCompactionEvent(LifecycleEvent):

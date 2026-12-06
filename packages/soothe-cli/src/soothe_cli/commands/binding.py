@@ -116,6 +116,7 @@ def message_to_widget(data: MessageData) -> Widget:
                     int(data.step_duration_ms or 0),
                     int(data.step_tool_call_count or 0),
                     str(data.step_summary or ""),
+                    reason=data.step_reason or "",
                 )
             return w
 
@@ -392,6 +393,7 @@ def message_from_widget(widget: Widget) -> MessageData:
             ),
             step_tool_calls_json=json.dumps(widget.snapshot_tool_rows()),
             step_context_pct=widget._context_pct,
+            step_reason=widget._completion_reason,
         )
 
     if isinstance(widget, SkillMessage):

@@ -561,7 +561,9 @@ async def _handle_step_completed(ctx: TurnEventContext) -> None:
             h._log_step_completion_stats(
                 h.logger, step_id, widget, success, duration_ms, tool_call_count
             )
-            widget.set_complete(success, duration_ms, tool_call_count, summary)
+            widget.set_complete(
+                success, duration_ms, tool_call_count, summary, reason=str(data.get("reason") or "")
+            )
             if not ctx.ns_key and adapter._goal_tree_message is not None:
                 adapter._goal_tree_message.complete_step(
                     step_id,

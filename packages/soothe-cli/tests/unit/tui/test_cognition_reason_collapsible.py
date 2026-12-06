@@ -94,20 +94,34 @@ async def test_click_title_toggles_expand_then_collapse() -> None:
 
 
 @pytest.mark.asyncio
-async def test_click_on_branch_body_does_not_toggle() -> None:
-    """Clicks on the expanded branch body never toggle the state."""
+async def test_click_on_branch_body_collapses() -> None:
+    """Clicks on the expanded branch body collapse it — long agent messages hide with one click."""
     async with _ReasonCardHarnessApp(**_REPORT_KWARGS).run_test() as pilot:
         card = pilot.app.card
         await pilot.pause()
 
+        # Expand via the title row.
         await pilot.click("#cognition-plan-header")
         await pilot.pause()
         assert card._branch_expanded is True
 
-        # Click on the branch body itself — state unchanged.
+        # Click on the branch body itself — collapses back.
         await pilot.click("#cognition-plan-branch")
         await pilot.pause()
+        assert card._branch_expanded is False
+        assert card._branch_widget is not None
+        assert card._branch_widget.display is False
+
+        # Clicking the branch region while collapsed toggles it open again
+        # (the click lands on the card container within the collapsed
+        # branch's region only when visible; use the title row to re-expand
+        # and verify the body click toggles repeatedly).
+        await pilot.click("#cognition-plan-header")
+        await pilot.pause()
         assert card._branch_expanded is True
+        await pilot.click("#cognition-plan-branch")
+        await pilot.pause()
+        assert card._branch_expanded is False
 
 
 @pytest.mark.asyncio

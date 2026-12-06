@@ -43,6 +43,7 @@ UPDATABLE_FIELDS: frozenset[str] = frozenset(
         "step_prior_tool_calls",
         "step_prior_duration_ms",
         "step_context_pct",
+        "step_reason",
         "cognition_plan_status",
         "cognition_plan_iteration",
         "cognition_plan_action",
@@ -209,6 +210,14 @@ class MessageData:
     None when unknown (older events / not yet accounted).
     """
 
+    step_reason: str | None = None
+    """Diagnostic reason code for the completion (STEP_PROGRESS only).
+
+    `tool_budget_exhausted` when the per-step tool call budget cut the stream
+    short; None otherwise. The TUI renders a dedicated budget-exhausted badge
+    from it and suppresses the truncated artifact.
+    """
+
     cognition_plan_status: str | None = None
     """Plan status: continue, replan, done (COGNITION_REASON only)."""
 
@@ -225,10 +234,11 @@ class MessageData:
     """Phase-2 plan reasoning (COGNITION_REASON only)."""
 
     cognition_plan_last_message: str | None = None
-    """Step-completion cards: the step's last agent message, verbatim (COGNITION_REASON only).
+    """Step-completion cards: the step's last agent message, clipped for display (COGNITION_REASON only).
 
-    Ledger-resolved final assistant text for the completed step; the TUI renders
-    it as a collapsible branch under the summary line (default collapsed).
+    Ledger-resolved final assistant text for the completed step, capped at the
+    display length enforced by `StepCompletionReport`; the TUI renders it as a
+    collapsible branch under the summary line (default collapsed).
     """
 
     cognition_goal_snapshot_json: str | None = None
