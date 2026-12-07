@@ -7,13 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.12] - 2026-12-07
+
 ### Changed
 
-- Step-card thinking panes now hard-wrap reasoning lines wider than the card instead of cutting them off with an ellipsis, and the pane window grows to the latest 15 rendered rows with wrapped continuations counting toward that window.
+- Step-card thinking panes hard-wrap reasoning lines wider than the card instead of cutting them off with an ellipsis, and the pane window grows to the latest 15 rendered rows.
 
 ### Fixed
 
-- The step card's `ctx N%` now shows each step's own context occupancy against the model's real context window, so parallel steps no longer display one shared, ever-climbing percentage that saturated at 100%.
+- Step cards show each step's own context usage in `ctx N%`, measured against the model's real context window, so parallel steps no longer share one percentage that climbs to 100%.
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.4.11...v1.4.12
 
 ## [1.4.11] - 2026-12-06
 
