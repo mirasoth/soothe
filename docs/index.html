@@ -5,20 +5,21 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Soothe — Goal-Driven Orchestration for 24/7 Autonomous Agents</title>
 <meta name="description" content="Soothe is an agentic OS that pushes humans out of the execution loop. Built on LangChain / DeepAgents with a persistent agentic loop and goal engine.">
-<link rel="icon" type="image/png" href="assets/soothe-logo.png">
+<link rel="icon" type="image/svg+xml" href="assets/soothe-favicon.svg">
+<link rel="icon" type="image/png" sizes="512x512" href="assets/soothe-logo.png">
 <style>
-  /* ===== Soothe Dark-Mode Palette =====
-     teal   : primary brand + links
-     mint   : accents, success, highlights
+  /* ===== Soothe Dark-Mode Palette (nebula brand) =====
+     blue   : primary brand + links (nebula cyan → indigo)
+     violet : accents, success, highlights
      warm   : amber/rose for CTAs and energy
      base   : deep slate backgrounds
   */
   :root {
-    --teal-500: #14b8a6;
-    --teal-400: #2dd4bf;
-    --teal-300: #5eead4;
-    --mint-400: #34d399;
-    --mint-300: #6ee7b7;
+    --blue-500: #4c86f4;
+    --blue-400: #5ad8ff;
+    --blue-300: #a8e4ff;
+    --violet-400: #a26cf1;
+    --violet-300: #cc7afc;
     --warm-400: #fbbf24;
     --warm-500: #f59e0b;
     --rose-400: #fb7185;
@@ -32,7 +33,7 @@
     --text-mute: #64748b;
     --maxw: 1140px;
     --radius: 14px;
-    --glow: 0 0 0 1px rgba(45,212,191,.18), 0 10px 40px -12px rgba(20,184,166,.28);
+    --glow: 0 0 0 1px rgba(90,216,255,.18), 0 10px 40px -12px rgba(76,134,244,.28);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html { scroll-behavior: smooth; }
@@ -44,8 +45,8 @@
     overflow-x: hidden;
     -webkit-font-smoothing: antialiased;
   }
-  a { color: var(--teal-400); text-decoration: none; transition: color .2s ease; }
-  a:hover { color: var(--mint-300); }
+  a { color: var(--blue-400); text-decoration: none; transition: color .2s ease; }
+  a:hover { color: var(--violet-300); }
   code, pre { font-family: "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace; }
   .wrap { max-width: var(--maxw); margin: 0 auto; padding: 0 24px; }
 
@@ -53,16 +54,16 @@
   .ambient {
     position: fixed; inset: 0; z-index: -1; pointer-events: none;
     background:
-      radial-gradient(60% 50% at 15% 0%, rgba(20,184,166,.10), transparent 60%),
-      radial-gradient(50% 40% at 85% 10%, rgba(251,191,36,.06), transparent 60%),
-      radial-gradient(40% 30% at 50% 100%, rgba(52,211,153,.07), transparent 60%),
+      radial-gradient(60% 50% at 15% 0%, rgba(90,216,255,.10), transparent 60%),
+      radial-gradient(50% 40% at 85% 10%, rgba(204,122,252,.07), transparent 60%),
+      radial-gradient(40% 30% at 50% 100%, rgba(162,108,241,.08), transparent 60%),
       var(--bg-900);
   }
   .grid-overlay {
     position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: .35;
     background-image:
-      linear-gradient(rgba(45,212,191,.04) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(45,212,191,.04) 1px, transparent 1px);
+      linear-gradient(rgba(90,216,255,.04) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(90,216,255,.04) 1px, transparent 1px);
     background-size: 44px 44px;
     mask-image: radial-gradient(70% 60% at 50% 30%, #000 40%, transparent 100%);
   }
@@ -77,17 +78,17 @@
   .nav-inner { display: flex; align-items: center; justify-content: space-between; height: 64px; }
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .2px; }
   .brand img { width: 30px; height: 30px; object-fit: contain; border-radius: 8px; }
-  .brand span { background: linear-gradient(90deg, var(--teal-300), var(--mint-300)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .brand span { background: linear-gradient(90deg, var(--blue-300), var(--violet-300)); -webkit-background-clip: text; background-clip: text; color: transparent; }
   .nav-links { display: flex; align-items: center; gap: 26px; }
   .nav-links a {
     color: var(--text-dim); font-size: .92rem; font-weight: 500; position: relative;
     padding: 6px 0;
   }
-  .nav-links a:hover { color: var(--teal-300); }
-  .nav-links a.active { color: var(--teal-300); }
+  .nav-links a:hover { color: var(--blue-300); }
+  .nav-links a.active { color: var(--blue-300); }
   .nav-links a.active::after {
     content: ""; position: absolute; left: 0; right: 0; bottom: -22px; height: 2px;
-    background: linear-gradient(90deg, var(--teal-400), var(--mint-300)); border-radius: 2px;
+    background: linear-gradient(90deg, var(--blue-400), var(--violet-300)); border-radius: 2px;
   }
   /* nav-cta removed */
 
@@ -97,10 +98,10 @@
   .badge {
     display: inline-flex; align-items: center; gap: 8px;
     padding: 6px 14px; border-radius: 999px; font-size: .82rem; font-weight: 600;
-    color: var(--teal-300); background: rgba(45,212,191,.08);
-    border: 1px solid rgba(45,212,191,.22);
+    color: var(--blue-300); background: rgba(90,216,255,.08);
+    border: 1px solid rgba(90,216,255,.22);
   }
-  .badge .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mint-400); box-shadow: 0 0 10px var(--mint-400); animation: pulse 2s infinite; }
+  .badge .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--violet-400); box-shadow: 0 0 10px var(--violet-400); animation: pulse 2s infinite; }
   @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
   .hero h1 {
     font-size: clamp(2.4rem, 5.5vw, 4.2rem); line-height: 1.05; font-weight: 800;
@@ -109,7 +110,7 @@
     -webkit-background-clip: text; background-clip: text; color: transparent;
   }
   .hero h1 .accent {
-    background: linear-gradient(90deg, var(--teal-400), var(--mint-300), var(--warm-400));
+    background: linear-gradient(90deg, var(--blue-400), var(--violet-300), var(--warm-400));
     -webkit-background-clip: text; background-clip: text; color: transparent;
   }
   .hero p.lead { font-size: 1.18rem; color: var(--text-dim); max-width: 660px; }
@@ -120,18 +121,18 @@
     transition: transform .15s ease, box-shadow .2s ease; cursor: pointer; border: 0;
   }
   .btn:hover { transform: translateY(-2px); }
-  .btn-primary { background: linear-gradient(135deg, var(--teal-500), var(--mint-400)); color: #02160f; box-shadow: 0 10px 30px -10px rgba(20,184,166,.6); }
+  .btn-primary { background: linear-gradient(135deg, var(--blue-500), var(--violet-400)); color: #f4f7ff; box-shadow: 0 10px 30px -10px rgba(76,134,244,.6); }
   .btn-warm { background: linear-gradient(135deg, var(--warm-400), var(--rose-400)); color: #1a0a02; box-shadow: 0 10px 30px -10px rgba(251,113,133,.5); }
   .btn-ghost { background: rgba(255,255,255,.04); color: var(--text); border: 1px solid var(--border); }
   .hero-stats { display: flex; gap: 40px; margin-top: 40px; flex-wrap: wrap; justify-content: center; }
   .stat { text-align: center; }
-  .stat .num { font-size: 1.7rem; font-weight: 800; color: var(--mint-300); }
+  .stat .num { font-size: 1.7rem; font-weight: 800; color: var(--violet-300); }
   .stat .lbl { font-size: .8rem; color: var(--text-mute); text-transform: uppercase; letter-spacing: .08em; }
 
   /* ===== Sections ===== */
   section.block { padding: 80px 0; }
   .section-head { text-align: center; max-width: 720px; margin: 0 auto 56px; }
-  .eyebrow { color: var(--teal-400); font-weight: 700; font-size: .85rem; letter-spacing: .14em; text-transform: uppercase; }
+  .eyebrow { color: var(--blue-400); font-weight: 700; font-size: .85rem; letter-spacing: .14em; text-transform: uppercase; }
   .section-head h2 { font-size: clamp(1.9rem, 3.5vw, 2.7rem); font-weight: 800; margin: 10px 0 14px; letter-spacing: -.02em; }
   .section-head p { color: var(--text-dim); font-size: 1.08rem; }
 
@@ -143,8 +144,8 @@
     padding: 28px; position: relative; overflow: hidden;
     transition: transform .2s ease, border-color .2s ease, box-shadow .2s ease;
   }
-  .pillar:hover { transform: translateY(-4px); border-color: rgba(45,212,191,.4); box-shadow: var(--glow); }
-  .pillar::before { content:""; position:absolute; top:0; left:0; right:0; height:3px; background: linear-gradient(90deg, var(--teal-400), var(--mint-300)); opacity:.7; }
+  .pillar:hover { transform: translateY(-4px); border-color: rgba(90,216,255,.4); box-shadow: var(--glow); }
+  .pillar::before { content:""; position:absolute; top:0; left:0; right:0; height:3px; background: linear-gradient(90deg, var(--blue-400), var(--violet-300)); opacity:.7; }
   .pillar .icon { font-size: 1.8rem; margin-bottom: 14px; }
   .pillar h3 { font-size: 1.22rem; margin-bottom: 8px; }
   .pillar p { color: var(--text-dim); font-size: .96rem; }
@@ -157,11 +158,11 @@
     border-radius: 12px; padding: 20px 22px;
     transition: border-color .2s ease, background .2s ease;
   }
-  .cap:hover { border-color: rgba(52,211,153,.4); background: rgba(52,211,153,.04); }
+  .cap:hover { border-color: rgba(162,108,241,.4); background: rgba(162,108,241,.04); }
   .cap .ico {
     flex: 0 0 38px; height: 38px; border-radius: 10px;
     display: grid; place-items: center; font-size: 1.1rem;
-    background: rgba(45,212,191,.12); color: var(--teal-300);
+    background: rgba(90,216,255,.12); color: var(--blue-300);
   }
   .cap h4 { font-size: 1.04rem; margin-bottom: 4px; }
   .cap p { color: var(--text-dim); font-size: .9rem; }
@@ -176,7 +177,7 @@
   .flow-step .step-num {
     width: 36px; height: 36px; border-radius: 50%; margin: 0 auto 14px;
     display: grid; place-items: center; font-weight: 800;
-    background: linear-gradient(135deg, var(--teal-500), var(--mint-400)); color: #02160f;
+    background: linear-gradient(135deg, var(--blue-500), var(--violet-400)); color: #f4f7ff;
   }
   .flow-step h4 { font-size: 1.02rem; margin-bottom: 6px; }
   .flow-step p { color: var(--text-dim); font-size: .88rem; }
@@ -192,7 +193,7 @@
   .term-bar .dot.r { background: #ff5f57; } .term-bar .dot.y { background: #febc2e; } .term-bar .dot.g { background: #28c840; }
   .term-bar .title { margin-left: 8px; font-size: .82rem; color: var(--text-mute); }
   .term-body { padding: 20px 22px; font-size: .9rem; line-height: 1.7; }
-  .term-body .cmd { color: var(--mint-300); }
+  .term-body .cmd { color: var(--blue-300); }
   .term-body .out { color: var(--text-dim); }
   .term-body .prm { color: var(--warm-400); }
   .term-body .cmt { color: var(--text-mute); }
@@ -201,14 +202,14 @@
     padding: 4px 10px; border-radius: 8px; font-size: .78rem; cursor: pointer; margin-left: auto;
     transition: all .15s ease;
   }
-  .copy-btn:hover { color: var(--teal-300); border-color: rgba(45,212,191,.4); }
-  .copy-btn.copied { color: var(--mint-300); border-color: rgba(52,211,153,.5); }
+  .copy-btn:hover { color: var(--blue-300); border-color: rgba(90,216,255,.4); }
+  .copy-btn.copied { color: var(--violet-300); border-color: rgba(162,108,241,.5); }
   .gs-notes { display: flex; flex-direction: column; gap: 14px; }
   .note {
-    background: var(--bg-card); border: 1px solid var(--border); border-left: 3px solid var(--teal-400);
+    background: var(--bg-card); border: 1px solid var(--border); border-left: 3px solid var(--blue-400);
     border-radius: 10px; padding: 16px 18px;
   }
-  .note h5 { font-size: .95rem; margin-bottom: 4px; color: var(--teal-300); }
+  .note h5 { font-size: .95rem; margin-bottom: 4px; color: var(--blue-300); }
   .note p { color: var(--text-dim); font-size: .9rem; }
   .note a { font-weight: 600; }
 
@@ -217,7 +218,7 @@
   .foot-inner { display: flex; flex-direction: column; gap: 22px; align-items: center; text-align: center; }
   .foot-links { display: flex; flex-wrap: wrap; gap: 14px 22px; justify-content: center; }
   .foot-links a { color: var(--text-dim); font-size: .9rem; }
-  .foot-links a:hover { color: var(--teal-300); }
+  .foot-links a:hover { color: var(--blue-300); }
   .foot-meta { color: var(--text-mute); font-size: .85rem; }
 
   /* Reveal animation */
@@ -257,7 +258,7 @@
 <header class="nav">
   <div class="wrap nav-inner">
     <a href="#top" class="brand">
-      <img src="assets/soothe-logo.png" alt="Soothe logo">
+      <img src="assets/soothe-logo.svg" alt="Soothe logo" width="30" height="30">
       <span>Soothe</span>
     </a>
     <a class="nav-toggle" id="navToggle" aria-label="Toggle navigation">
@@ -450,7 +451,7 @@ soothe -p &quot;List all Python files in the current directory and count lines o
 <footer class="foot">
   <div class="wrap foot-inner">
     <div class="brand">
-      <img src="assets/soothe-logo.png" alt="Soothe logo">
+      <img src="assets/soothe-logo.svg" alt="Soothe logo" width="30" height="30">
       <span>Soothe</span>
     </div>
     <div class="foot-links">
