@@ -10,50 +10,58 @@
   🎥 [Watch the demo video on Vimeo](https://player.vimeo.com/video/1185023866?h=72febe1ed2) · 📖 [Documentation Wiki](https://mirasoth.github.io/soothe/)
 </div>
 
-> **Define intent. Let Soothe handle the rest.**
+# Soothe
 
-Soothe is a **goal-driven orchestration framework** for 24/7 autonomous agents. It keeps humans out of the execution loop: you describe *what* you want, and Soothe plans, executes, and steers the work to completion — across sessions, across goals, across time.
+**The durable runtime for autonomous agents.**
 
-Built on [soothe-nano](https://github.com/mirasoth/soothe-nano) and an [enhanced deepagents](https://github.com/mirasoth/soothe-deepagents), it adds a persistent **agentic loop** and **goal engine**: context carries across sessions, long-running goals keep moving, and interdependent objectives coordinate through a typed dependency graph. Move from *human-in-the-loop* to **agent-in-the-loop**.
+> From individual agent executions to continuously evolving autonomous systems.
 
----
+Most agent frameworks focus on executing a task within a single interaction. Soothe addresses a different problem: **how to make agents operate reliably over time.** You describe *what* you want; Soothe plans, executes, verifies, and steers the work to completion — across sessions, across goals, across time.
 
-## ✨ Vision
+It provides the infrastructure for agents to:
 
-We believe autonomous agents should work the way great teams do: given a clear objective, they plan, act, remember, and adapt — without someone watching every step.
+- **Pursue goals** — persistent objectives with lifecycles, dependencies, and execution plans, not strings in a prompt.
+- **Maintain context** — memory, decisions, and working state preserved across sessions.
+- **Execute continuously** — background workflows that recover from interruptions and resume unfinished work.
+- **Verify outcomes** — steps bound to evidence, so progress is measured against results, not narration.
+- **Coordinate capabilities** — models, tools, skills, subagents, and remote agents composed through one runtime.
 
-Soothe is built on five ideas:
+Soothe does not replace your model or agent stack — it orchestrates them. Built on [soothe-nano](https://github.com/mirasoth/soothe-nano) (the Coding CoreAgent) and [soothe-deepagents](https://github.com/mirasoth/soothe-deepagents) (a deepagents fork with memory extensions), it adds the durable orchestration layer around agent execution.
 
-- 🎯 **Goals, not prompts** — A goal is a first-class, persisted entity with its own lifecycle, not a string in a prompt. Soothe tracks dependencies between goals, coordinates them, and keeps each one moving.
-- 🔁 **A loop that thinks** — StrangeLoop is a compiled plan → assess → execute graph that actively pulls the next ready goal and reports back. Two-phase planning keeps it frugal; evidence-bound steps keep it honest.
-- 🧠 **One memory, one truth** — A single DAG is the source of truth for goals, steps, and the message ledger. Every record stores the reasoning that created it, so projections show *why*, not just *what*.
-- 🔄 **Always-on, never-loses** — A persistent daemon owns 24/7 state. `soothe loop detach` keeps a loop running while your client exits; crash recovery bounds re-execution loss to one bundle of work per goal.
-- 🌐 **One wire contract** — A published [AsyncAPI 3.0 spec](.platonic/specs/asyncapi.yaml) is the single source of truth for the WebSocket protocol. Schema validation at the transport boundary, capability negotiation, full `subscribe → next → complete` lifecycle. No compatibility shims.
-
----
-
-## What Can Soothe Do?
-
-| Capability | Features |
-|------------|----------|
-| **Autonomous Execution** | Multi-step workflows, file ops, code execution, shell commands, web research, browser-use |
-| **Long-Running Ops** | Background daemon, loop management, persistent state, `soothe loop detach` / `attach` |
-| **Rail-Guided Workflows** | Built-in LoopRails (`feature-dev`, `hotfix`, `greenfield-system`, `spike`, `pr-review`, `maker-checker`) — declarative job-scoped pipelines for plan → implement → review → QA |
-| **Custom Plugins** | `@tool`, `@subagent`, `@plugin` decorators, MCP server integration, semantic skill discovery |
-| **Multi-Provider** | OpenAI, OpenAI-compatible endpoints, vLLM; configurable router profiles (default / fast / think) |
-| **Durable Memory** | SQLite (dev) or PostgreSQL + pgvector (prod); thread checkpoints, vector stores, semantic memory |
-
-## Milestones
-
-| Status | Milestone |
-|--------|-----------|
-| ✅ | **Single-Session Autonomy** — End-to-end goal execution |
-| ✅ | **Cross-Thread Continuity** — Persistent context across threads |
-| ✅ | **Multi-Goal Orchestration** — Interdependent long-horizon workflows |
-| ✅ | **LoopRails** — Declarative rail-governed pipelines (merged into `soothe` core) |
-| ⏳ | **Benchmark Reproduction** — [Compiler experiment](https://github.com/anthropics/claudes-c-compiler) |
+**Build agents that don't just respond. Build agents that keep working.**
 
 ---
+
+## Why Soothe?
+
+An agent that can complete a task is useful. An agent that can reliably pursue an objective over hours, days, or longer is much more powerful. Soothe is designed around four capabilities:
+
+| Capability | What it enables |
+|------------|-----------------|
+| **Goal-oriented autonomy** | Goals are first-class persisted entities — dependency DAGs, planning, decomposition, and progress tracking |
+| **Continuous context** | Cross-session memory, working state, and execution history; context is not limited to the current model window |
+| **Durable execution** | A persistent daemon, `soothe loop detach`, checkpoints, and crash recovery that bounds re-execution loss to one bundle of work per goal |
+| **Governed execution** | Policy-controlled tools, least-privilege delegation, and evidence-bound steps |
+
+Autonomy is configurable, not assumed: unattended execution is an explicit mode you opt into, with human-supervised autonomy as the default posture.
+
+## Architecture
+
+Soothe separates autonomous work into three execution levels, each delegating downward:
+
+<p align="center">
+  <img src="assets/soothe-arch.png" alt="Soothe system architecture" width="880" />
+</p>
+
+| Level | Question it answers | Scope | Loop pattern |
+|-------|---------------------|-------|--------------|
+| **01 · ContextEngine** | *What needs to be accomplished?* | Many goals as a DAG — priorities, dependencies, decomposition | Plan → Perform → Reflect |
+| **02 · StrangeLoop** | *How should the goal be accomplished?* | One goal, refined step by step, backed by evidence | Plan → Execute |
+| **03 · CoreAgent** | *How does the agent perform work?* | Pure execution runtime — prompts and tools, no goal awareness | Model → Tools → Model |
+
+This separation lets the orchestration layer manage long-running objectives without coupling goal management to a particular model or tool implementation. One-way dependencies: each layer builds only on what is beneath it — soothe-nano ships independently, with no host coupling.
+
+📖 **[Architecture guide](docs/wiki/architecture/index.md)** — module map, protocol hierarchy, data flow.
 
 ## Quick Start
 
@@ -115,7 +123,29 @@ htop-style dashboard ported from the classic `top` view (toggle views with
 
 ---
 
-## 🌐 Ecosystem
+## Built for Developers
+
+Soothe is an extensible runtime, not a closed agent application:
+
+- **Model agnostic** — OpenAI, OpenAI-compatible endpoints, and vLLM, with configurable router profiles (default / fast / think).
+- **Tool extensibility** — native tools, skills, MCP servers, and plugins (`@tool`, `@subagent`, `@plugin`).
+- **Agent composition** — built-in subagents (planner, deep_research, browser_use, veritas) and remote agents via the ACP channel.
+- **Multiple clients** — Python, TypeScript, Go, and Rust over one schema-validated WebSocket protocol.
+- **Flexible persistence** — SQLite for development; PostgreSQL with pgvector for production.
+- **Rail-guided workflows** — declarative LoopRails pipelines for plan → implement → review → QA.
+
+| Category | Supported integrations |
+|----------|------------------------|
+| Model providers | OpenAI, OpenAI-compatible endpoints (OpenRouter, vLLM, local), Ollama |
+| Agent foundation | soothe-nano / deepagents / LangChain / LangGraph |
+| Tools & skills | Native tools, MCP servers, semantic skill discovery |
+| Remote agents | ACP (native channel) · A2A, LangGraph remote graphs (planned) |
+| Persistence | SQLite (dev), PostgreSQL + pgvector (prod) |
+| Interfaces | CLI, TUI, HTTP, WebSocket, ACP · chat channels (Slack, Telegram, Discord, and more) |
+| SDKs | Python, TypeScript, Go, Rust |
+| Deployment | Local daemon, Docker / Kubernetes via Helm |
+
+## Ecosystem
 
 Soothe is the center of a small, focused ecosystem. Each project has one job:
 
@@ -135,26 +165,26 @@ Soothe is the center of a small, focused ecosystem. Each project has one job:
 | `soothe-cli` | [`soothe-cli`](https://pypi.org/project/soothe-cli/) | `soothe` command — Typer CLI + Textual TUI |
 | `soothe-daemon` | [`soothe-daemon`](https://pypi.org/project/soothe-daemon/) | `soothed` command — WebSocket/HTTP server, cron, Autopilot dispatch |
 
+## Roadmap & Benchmarks
 
----
+| Status | Milestone |
+|--------|-----------|
+| ✅ | **Single-Session Autonomy** — end-to-end goal execution |
+| ✅ | **Cross-Thread Continuity** — persistent context across threads |
+| ✅ | **Multi-Goal Orchestration** — interdependent long-horizon workflows |
+| ✅ | **LoopRails** — declarative rail-governed pipelines (merged into `soothe` core) |
+| ⏳ | **Remote agent interop** — A2A peers and LangGraph remote graphs over the uniform delegation envelope |
+| ⏳ | **Benchmark reproduction** — [compiler experiment](https://github.com/anthropics/claudes-c-compiler) |
+
+Reproducible behavior and performance benchmarks live in [`benchmarks/`](benchmarks/README.md) — workspace injection, subagent selection, daemon endpoints, security verification, and alert-pipeline latency SLOs.
 
 ## Documentation
 
-| Resource | Description |
-|----------|-------------|
-| [Wiki](https://mirasoth.github.io/soothe/) | User, operator, and developer guides |
-| [Quick Start](docs/wiki/getting-started/Quick-Start.md) | Install, daemon, first prompt, Helm, production |
-| [Installation](docs/wiki/getting-started/Installation.md) | Package overview, methods, troubleshooting |
-| [CLI Reference](docs/wiki/cli-reference.md) | All `soothe` and `soothed` commands |
-| [TUI Guide](docs/wiki/tui-guide.md) | Slash commands, keyboard shortcuts, `/context` dashboard |
-| [Autonomous Mode](docs/wiki/autonomous-mode.md) | `/autopilot` rails, progress events, configuration |
-| [Language clients](docs/wiki/clients.md) | Python / TypeScript / Go / Rust WebSocket SDKs |
-| [Configuration guide](docs/wiki/configuration-guide/) | YAML, env vars, providers, common patterns |
-| [Architecture](docs/wiki/architecture/index.md) | System design, module map, protocol hierarchy |
-| [LoopRails](packages/soothe/src/soothe/rails/builtin_rails/README.md) | Built-in rails catalog and custom rail authoring |
-| [RFCs](.platonic/specs/) | Architecture specs and the AsyncAPI 3.0 wire contract |
-| [CHANGELOG](CHANGELOG.md) | Release notes |
-| [AGENTS.md](AGENTS.md) | AI agent development guide |
+The full wiki lives at **[mirasoth.github.io/soothe](https://mirasoth.github.io/soothe/)** — start there, or jump straight to a topic:
+
+- **Get started** — [Quick Start](docs/wiki/getting-started/Quick-Start.md) · [Installation](docs/wiki/getting-started/Installation.md) · [Configuration](docs/wiki/configuration-guide/) · [CLI Reference](docs/wiki/cli-reference.md) · [TUI Guide](docs/wiki/tui-guide.md)
+- **Go autonomous** — [Autonomous Mode](docs/wiki/autonomous-mode.md) · [LoopRails catalog](packages/soothe/src/soothe/rails/builtin_rails/README.md) · [Language clients](docs/wiki/clients.md)
+- **Go deep** — [Architecture](docs/wiki/architecture/index.md) · [RFCs](.platonic/specs/) · [CHANGELOG](CHANGELOG.md) · [AGENTS.md](AGENTS.md)
 
 ## License
 
