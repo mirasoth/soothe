@@ -407,10 +407,6 @@ class StrangeLoopStepStartedEvent(LifecycleEvent):
     )
     step_id: str
     description: str
-    # Thread context-window usage fraction (0..1) at emit time, from
-    # `LoopState.context_percentage_consumed`. UIs render it as a percentage
-    # on the step title; 0 means unknown/not yet accounted.
-    context_percentage_consumed: float = 0.0
 
 
 class StrangeLoopStepQueuedEvent(LifecycleEvent):
@@ -444,6 +440,8 @@ class StrangeLoopStepRetryEvent(LifecycleEvent):
     prior_duration_ms: int = 0
     next_backoff_ms: int = 0
     context_percentage_consumed: float = 0.0
+    """Fraction (0..1) of the context window occupied by the failed attempt's
+    own step context; 0 when not measured."""
 
 
 class StrangeLoopStepCompletedEvent(LifecycleEvent):
@@ -474,6 +472,8 @@ class StrangeLoopStepCompletedEvent(LifecycleEvent):
     prior_attempts_tool_calls: int = 0
     prior_attempts_duration_ms: int = 0
     context_percentage_consumed: float = 0.0
+    """Fraction (0..1) of the context window occupied by this step's own
+    context at completion; 0 when not measured."""
     reason: str | None = None
     """Diagnostic reason code; `tool_budget_exhausted` when the per-step tool
     call budget cut the stream short, `None` otherwise (dropped from the wire

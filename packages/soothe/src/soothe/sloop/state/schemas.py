@@ -542,6 +542,10 @@ class StepExecutionRecord(BaseModel):
         prior_attempts_tool_calls: Summed tool calls across the failed attempts that
             preceded this record.
         prior_attempts_duration_ms: Summed duration across those failed attempts.
+        context_occupancy_tokens: Tokens occupying this step's own context window at
+            completion (last hop's prompt + completion, or an estimate).
+        context_percentage_consumed: Fraction (0..1) of the context window occupied
+            by this step's own context; 0 when not measured.
     """
 
     step_id: str
@@ -562,6 +566,8 @@ class StepExecutionRecord(BaseModel):
     recovered_by_retry: bool = False
     prior_attempts_tool_calls: int = 0
     prior_attempts_duration_ms: int = 0
+    context_occupancy_tokens: int = 0
+    context_percentage_consumed: float = 0.0
 
     def to_evidence_string(self, *, truncate: bool = True) -> str:
         """Convert to evidence string for judgment.
@@ -816,7 +822,6 @@ class LoopState(BaseModel):
     # provider usage (absent usage_metadata). Consumers render such totals as
     # approximate (e.g. "N+ tokens") instead of exact counts.
     token_usage_estimated: bool = False
-    context_percentage_consumed: float = 0.0
 
     # Action history for progressive specificity tracking (RFC-603)
     action_history: list[str] = Field(
@@ -895,8 +900,18 @@ class LoopState(BaseModel):
     step_dispatch_counts: dict[str, int] = Field(
         default_factory=dict,
         description=(
-            "Per-step dispatch count for circuit-breaker detection. "
-            "Persists across graph re-entries within a goal run."
+            "Per-step consecutive unproductive dispatch count for circuit-breaker "
+            "detection. Reset by a successful dispatch or a pause that made tool "
+            "progress. Persists across graph re-entries within a goal run."
+        ),
+    )
+    # Per-step tool calls already spent across dispatches. Makes the per-step
+    # tool budget cumulative over a goal run instead of re-granted per dispatch.
+    step_tool_calls_spent: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            "Per-step tool calls consumed across all dispatches in a goal run, "
+            "for cumulative tool-budget enforcement."
         ),
     )
     # Consecutive empty-completion counter per step_id. An "empty completion"
@@ -1312,6 +1327,7 @@ class LoopState(BaseModel):
         # path that reuses the LoopState object across goals (e.g. interrupt
         # resume) gets a clean slate.
         self.step_dispatch_counts.clear()
+        self.step_tool_calls_spent.clear()
         self.step_consecutive_empty.clear()
         self.step_failure_modes.clear()
         self.step_guided_retry_done.clear()

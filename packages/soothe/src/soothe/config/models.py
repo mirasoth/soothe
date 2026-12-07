@@ -77,11 +77,14 @@ from soothe.config.constants import (
     DEFAULT_LOOKUP_CONVERGENCE_THRESHOLD,
     DEFAULT_LOOKUP_SERIAL_WAVE_STREAK,
     DEFAULT_MAX_ITERATIONS,
+    DEFAULT_MAX_REDISPATCH_PER_STEP,
     DEFAULT_MAX_TOOL_CALLS_PER_STEP,
+    DEFAULT_TOOL_BUDGET_SCOPE,
     DEFAULT_TOOL_CALL_BUDGET_BY_COMPLEXITY,
     GOAL_COMPLETION_REPORT_MAX_CHARS,
     GOAL_COMPLETION_REPORT_MAX_MESSAGES,
     GOAL_COMPLETION_REPORT_MAX_PER_MESSAGE_CHARS,
+    TOOL_BUDGET_SCOPES,
 )
 
 ExecuteDeliverableAssessMode = Literal["auto", "always", "never"]
@@ -1106,6 +1109,35 @@ class StrangeLoopConfig(BaseModel):
             if not 0 <= cap <= 10_000:
                 msg = f"tool_call_budget_by_complexity[{key!r}] must be 0..10000; got {cap}"
                 raise ValueError(msg)
+        return folded
+
+    max_redispatch_per_step: int = Field(
+        default=DEFAULT_MAX_REDISPATCH_PER_STEP,
+        description=(
+            "Max dispatches one step may receive within a goal run before the "
+            "re-dispatch breaker trips. Counts every dispatch, including ones "
+            "that reported success without being consumed by the plan DAG."
+        ),
+        ge=1,
+        le=100,
+    )
+
+    tool_budget_scope: str = Field(
+        default=DEFAULT_TOOL_BUDGET_SCOPE,
+        description=(
+            "Scope of the per-step tool-call budget. `per_goal` spends the cap "
+            "across every dispatch of a step in a goal run; `per_dispatch` "
+            "re-grants the full cap to each dispatch."
+        ),
+    )
+
+    @field_validator("tool_budget_scope")
+    @classmethod
+    def _validate_tool_budget_scope(cls, value: str) -> str:
+        folded = value.strip().lower()
+        if folded not in TOOL_BUDGET_SCOPES:
+            msg = f"tool_budget_scope must be one of {list(TOOL_BUDGET_SCOPES)}; got {value!r}"
+            raise ValueError(msg)
         return folded
 
     lookup_convergence_threshold: int = Field(

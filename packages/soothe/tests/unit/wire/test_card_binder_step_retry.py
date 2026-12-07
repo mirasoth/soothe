@@ -118,15 +118,6 @@ def test_merge_keeps_latest_retry_attempt_and_recovery() -> None:
 
 
 def test_step_events_relay_context_percentage() -> None:
-    started = convert_event_to_message_data(
-        _event_row(
-            "soothe.cognition.strange_loop.step.started",
-            {"step_id": "s2", "description": "step", "context_percentage_consumed": 0.37},
-        )
-    )
-    assert started is not None
-    assert started.step_context_pct == 0.37
-
     completed = convert_event_to_message_data(
         _event_row(
             "soothe.cognition.strange_loop.step.completed",
@@ -154,6 +145,17 @@ def test_step_events_relay_context_percentage() -> None:
     )
     assert retry is not None
     assert retry.step_context_pct == 0.6
+
+
+def test_step_started_carries_no_context_percentage() -> None:
+    started = convert_event_to_message_data(
+        _event_row(
+            "soothe.cognition.strange_loop.step.started",
+            {"step_id": "s2", "description": "step", "context_percentage_consumed": 0.37},
+        )
+    )
+    assert started is not None
+    assert started.step_context_pct is None
 
 
 def test_step_events_without_context_percentage_leave_field_none() -> None:

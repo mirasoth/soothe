@@ -15,7 +15,6 @@ from soothe.sloop.engine.execute.context_window_manager import (
     ContextCompactionResult,
     ContextWindowManager,
 )
-from soothe.sloop.state.schemas import LoopState
 
 
 class MockCheckpoint:
@@ -200,18 +199,16 @@ class TestCheckAndCompactIfNeeded:
         checkpoint_tuple.checkpoint = checkpoint
         mock_checkpointer.aget_tuple = AsyncMock(return_value=checkpoint_tuple)
         manager = ContextWindowManager(mock_checkpointer, config)
-        state = LoopState(thread_id="thread1", goal="test goal")
 
-        result = await manager.check_and_compact_if_needed("thread1", state)
+        result = await manager.check_and_compact_if_needed("thread1")
         assert result is None
 
     @pytest.mark.asyncio
     async def test_empty_checkpoint_returns_none(self) -> None:
         """Empty checkpoint → None."""
         manager = ContextWindowManager(None, None)
-        state = LoopState(thread_id="thread1", goal="test goal")
 
-        result = await manager.check_and_compact_if_needed("thread1", state)
+        result = await manager.check_and_compact_if_needed("thread1")
         assert result is None
 
     @pytest.mark.asyncio
@@ -231,9 +228,8 @@ class TestCheckAndCompactIfNeeded:
         checkpoint_tuple.checkpoint = checkpoint
         mock_checkpointer.aget_tuple = AsyncMock(return_value=checkpoint_tuple)
         manager = ContextWindowManager(mock_checkpointer, config)
-        state = LoopState(thread_id="thread1", goal="test goal")
 
-        result = await manager.check_and_compact_if_needed("thread1", state)
+        result = await manager.check_and_compact_if_needed("thread1")
         # Compaction placeholder returns None
         assert result is None
 
@@ -245,9 +241,8 @@ class TestCompactCheckpointInplace:
     async def test_no_checkpointer_returns_none(self) -> None:
         """No checkpointer → None."""
         manager = ContextWindowManager(None, None)
-        state = LoopState(thread_id="thread1", goal="test goal")
 
-        result = await manager.compact_checkpoint_inplace("thread1", state)
+        result = await manager.compact_checkpoint_inplace("thread1")
         assert result is None
 
     @pytest.mark.asyncio
@@ -256,9 +251,8 @@ class TestCompactCheckpointInplace:
         mock_checkpointer = AsyncMock()
         mock_checkpointer.aget_tuple = AsyncMock(return_value=None)
         manager = ContextWindowManager(mock_checkpointer, None)
-        state = LoopState(thread_id="thread1", goal="test goal")
 
-        result = await manager.compact_checkpoint_inplace("thread1", state)
+        result = await manager.compact_checkpoint_inplace("thread1")
         assert result is None
 
     @pytest.mark.asyncio
@@ -270,9 +264,8 @@ class TestCompactCheckpointInplace:
         checkpoint_tuple.checkpoint = checkpoint
         mock_checkpointer.aget_tuple = AsyncMock(return_value=checkpoint_tuple)
         manager = ContextWindowManager(mock_checkpointer, None)
-        state = LoopState(thread_id="thread1", goal="test goal")
 
-        result = await manager.compact_checkpoint_inplace("thread1", state)
+        result = await manager.compact_checkpoint_inplace("thread1")
         assert result is None
 
 
@@ -320,10 +313,10 @@ class TestContextCompactionResult:
 
 
 class TestEstimateCheckpointTokensUnifiedAPI:
-    """estimate_checkpoint_tokens_sync uses the unified estimate_token_usage API."""
+    """estimate_checkpoint_tokens_sync measures context occupancy."""
 
     def test_uses_actual_usage_metadata_when_present(self) -> None:
-        """When AI messages carry usage_metadata, the real total is used (no estimation)."""
+        """The last hop's reported usage wins (no prompt re-estimation)."""
         from langchain_core.messages import AIMessage, HumanMessage
 
         manager = ContextWindowManager(None, None)
@@ -339,6 +332,25 @@ class TestEstimateCheckpointTokensUnifiedAPI:
         result = manager.estimate_checkpoint_tokens_sync(checkpoint)
         # Actual-first: 1050, not the much larger estimated prompt.
         assert result == 1050
+
+    def test_last_hop_wins_over_cumulative_usage(self) -> None:
+        """Occupancy is what the next hop re-sends, not summed per-hop usage."""
+        from langchain_core.messages import AIMessage
+
+        manager = ContextWindowManager(None, None)
+        messages = [
+            AIMessage(
+                content="a",
+                usage_metadata={"input_tokens": 8000, "output_tokens": 100, "total_tokens": 8100},
+            ),
+            AIMessage(
+                content="b",
+                usage_metadata={"input_tokens": 8100, "output_tokens": 360, "total_tokens": 8460},
+            ),
+        ]
+        checkpoint = MockCheckpoint(messages=messages)
+
+        assert manager.estimate_checkpoint_tokens_sync(checkpoint) == 8460
 
     def test_estimates_prompt_tokens_on_fallback(self) -> None:
         """Without usage_metadata, prompt tokens are estimated (not just output)."""
@@ -360,7 +372,7 @@ class TestEstimateCheckpointTokensUnifiedAPI:
         assert result > 0
 
     def test_passes_model_hint_from_config(self) -> None:
-        """When config is present, the model hint is threaded to the estimator."""
+        """When config is present, the model hint is threaded to the tokenizer."""
         from unittest.mock import patch
 
         from langchain_core.messages import HumanMessage
@@ -375,10 +387,10 @@ class TestEstimateCheckpointTokensUnifiedAPI:
         checkpoint = MockCheckpoint(messages=messages)
 
         with patch(
-            "soothe_nano.utils.token_usage.estimate_token_usage",
+            "soothe_nano.utils.token_counting.count_tokens",
             wraps=__import__(
-                "soothe_nano.utils.token_usage", fromlist=["estimate_token_usage"]
-            ).estimate_token_usage,
+                "soothe_nano.utils.token_counting", fromlist=["count_tokens"]
+            ).count_tokens,
         ) as spy:
             result = manager.estimate_checkpoint_tokens_sync(checkpoint)
             assert spy.called
@@ -414,9 +426,8 @@ class TestCompactCircuitBreaker:
         checkpoint_tuple.checkpoint = checkpoint
         mock_checkpointer.aget_tuple = AsyncMock(return_value=checkpoint_tuple)
         manager = ContextWindowManager(mock_checkpointer, config)
-        state = LoopState(thread_id="thread1", goal="test goal")
 
-        await manager.check_and_compact_if_needed("thread1", state)
+        await manager.check_and_compact_if_needed("thread1")
         assert manager._consecutive_failures == 1
 
     @pytest.mark.asyncio
@@ -426,9 +437,8 @@ class TestCompactCircuitBreaker:
         mock_checkpointer = AsyncMock()
         mock_checkpointer.aget_tuple = AsyncMock(side_effect=RuntimeError("checkpoint unavailable"))
         manager = ContextWindowManager(mock_checkpointer, config)
-        state = LoopState(thread_id="thread1", goal="test goal")
 
-        result = await manager.check_and_compact_if_needed("thread1", state)
+        result = await manager.check_and_compact_if_needed("thread1")
         assert result is None
         assert manager._consecutive_failures == 1
 
@@ -448,24 +458,23 @@ class TestCompactCircuitBreaker:
         checkpoint_tuple.checkpoint = checkpoint
         mock_checkpointer.aget_tuple = AsyncMock(return_value=checkpoint_tuple)
         manager = ContextWindowManager(mock_checkpointer, config)
-        state = LoopState(thread_id="thread1", goal="test goal")
 
         # Two failures: counter reaches 2 (< threshold 3)
-        await manager.check_and_compact_if_needed("thread1", state)
+        await manager.check_and_compact_if_needed("thread1")
         assert manager._consecutive_failures == 1
-        await manager.check_and_compact_if_needed("thread1", state)
+        await manager.check_and_compact_if_needed("thread1")
         assert manager._consecutive_failures == 2
 
         # compact_checkpoint_inplace should still be invoked while below threshold
         assert mock_checkpointer.aget_tuple.await_count > 0
 
         # Third failure reaches threshold
-        await manager.check_and_compact_if_needed("thread1", state)
+        await manager.check_and_compact_if_needed("thread1")
         assert manager._consecutive_failures == 3
 
         # Fourth call: circuit breaker trips — no compaction attempted
         aget_count_before = mock_checkpointer.aget_tuple.await_count
-        result = await manager.check_and_compact_if_needed("thread1", state)
+        result = await manager.check_and_compact_if_needed("thread1")
         assert result is None
         # No additional checkpoint fetches (breaker returned early)
         assert mock_checkpointer.aget_tuple.await_count == aget_count_before
@@ -486,7 +495,6 @@ class TestCompactCircuitBreaker:
         checkpoint_tuple.checkpoint = checkpoint
         mock_checkpointer.aget_tuple = AsyncMock(return_value=checkpoint_tuple)
         manager = ContextWindowManager(mock_checkpointer, config)
-        state = LoopState(thread_id="thread1", goal="test goal")
 
         # Simulate one prior failure
         manager._consecutive_failures = 1
@@ -500,7 +508,7 @@ class TestCompactCircuitBreaker:
         )
         manager.compact_checkpoint_inplace = AsyncMock(return_value=success_result)
 
-        result = await manager.check_and_compact_if_needed("thread1", state)
+        result = await manager.check_and_compact_if_needed("thread1")
         assert result is success_result
         assert manager._consecutive_failures == 0
 
@@ -526,15 +534,14 @@ class TestCompactCircuitBreaker:
         checkpoint_tuple.checkpoint = checkpoint
         mock_checkpointer.aget_tuple = AsyncMock(return_value=checkpoint_tuple)
         manager = ContextWindowManager(mock_checkpointer, config)
-        state = LoopState(thread_id="thread1", goal="test goal")
 
         # First call: failure increments to 1 (== threshold 1)
-        await manager.check_and_compact_if_needed("thread1", state)
+        await manager.check_and_compact_if_needed("thread1")
         assert manager._consecutive_failures == 1
 
         # Second call: breaker already tripped, no attempt
         aget_count_before = mock_checkpointer.aget_tuple.await_count
-        result = await manager.check_and_compact_if_needed("thread1", state)
+        result = await manager.check_and_compact_if_needed("thread1")
         assert result is None
         assert mock_checkpointer.aget_tuple.await_count == aget_count_before
 
@@ -549,11 +556,10 @@ class TestCompactCircuitBreaker:
         checkpoint_tuple.checkpoint = checkpoint
         mock_checkpointer.aget_tuple = AsyncMock(return_value=checkpoint_tuple)
         manager = ContextWindowManager(mock_checkpointer, config)
-        state = LoopState(thread_id="thread1", goal="test goal")
 
         # Pre-set a failure count to ensure it's not reset by a no-op call
         manager._consecutive_failures = 2
-        result = await manager.check_and_compact_if_needed("thread1", state)
+        result = await manager.check_and_compact_if_needed("thread1")
         assert result is None
         # Counter unchanged — below-threshold is not a failure nor a recovery
         assert manager._consecutive_failures == 2

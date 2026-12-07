@@ -472,9 +472,6 @@ async def _handle_step_started(ctx: TurnEventContext) -> None:
         elif description:
             step_widget.set_description(description)
         step_widget.set_running()
-        context_pct = data.get("context_percentage_consumed")
-        if isinstance(context_pct, (int, float)) and context_pct > 0:
-            step_widget.set_context_pct(float(context_pct))
         if not ctx.ns_key:
             h._sync_goal_tree_step_phase(adapter, step_id, "running", description=description)
         adapter._step_by_namespace[ctx.ns_key] = step_widget
@@ -561,6 +558,9 @@ async def _handle_step_completed(ctx: TurnEventContext) -> None:
             h._log_step_completion_stats(
                 h.logger, step_id, widget, success, duration_ms, tool_call_count
             )
+            context_pct = data.get("context_percentage_consumed")
+            if isinstance(context_pct, (int, float)) and context_pct > 0:
+                widget.set_context_pct(float(context_pct))
             widget.set_complete(
                 success, duration_ms, tool_call_count, summary, reason=str(data.get("reason") or "")
             )

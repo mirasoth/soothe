@@ -141,6 +141,19 @@ class StepWaveQueued:
     steps: tuple[StepAction, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class StepClarificationPause:
+    """A step paused on a clarification interrupt and awaits the user.
+
+    Yielded instead of the step's `StepExecutionRecord` so the drain loops can
+    stop scheduling: a paused step is not consumed by the DAG, so re-dispatching
+    it would replay the same unanswered interrupt forever. The station routes to
+    `await_clarification` once `execute()` returns.
+    """
+
+    step_id: str
+
+
 # Step completion reason code: the per-step tool call budget stopped the
 # stream before the step reached its natural end. Carried on
 # `StepCompletionReport.reason` and the station-emitted completion payloads;
@@ -213,6 +226,9 @@ class StepRetryNotice:
     prior_tool_calls: int = 0
     prior_duration_ms: int = 0
     next_backoff_ms: int = 0
+    context_percentage_consumed: float = 0.0
+    """Fraction (0..1) of the context window occupied by the failed attempt's
+    own context; 0 when not measured."""
 
 
 @dataclass(slots=True)
@@ -298,6 +314,7 @@ __all__ = [
     "_TUPLE_LEN",
     "StreamEvent",
     "StepCompletionReport",
+    "StepClarificationPause",
     "StepRetryNotice",
     "StepWaveQueued",
     "StepWaveStart",

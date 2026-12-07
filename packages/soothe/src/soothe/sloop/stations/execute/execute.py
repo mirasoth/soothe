@@ -399,7 +399,7 @@ async def _record_and_emit_step_completed(
         "subgraph_tool_call_count": result.subgraph_tool_call_count,
         "total_tokens_used": state.total_tokens_used,
         "token_usage_source": state.token_usage_source(),
-        "context_percentage_consumed": float(state.context_percentage_consumed or 0.0),
+        "context_percentage_consumed": float(result.context_percentage_consumed or 0.0),
         "retry_attempt": result.retry_attempt,
         "recovered_by_retry": result.recovered_by_retry,
         "prior_attempts_tool_calls": result.prior_attempts_tool_calls,
@@ -946,7 +946,6 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
                 {
                     "step_id": step.id,
                     "description": step.description,
-                    "context_percentage_consumed": float(state.context_percentage_consumed or 0.0),
                 },
             )
 
@@ -1123,7 +1122,7 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
                     "prior_tool_calls": item.prior_tool_calls,
                     "prior_duration_ms": item.prior_duration_ms,
                     "next_backoff_ms": item.next_backoff_ms,
-                    "context_percentage_consumed": float(state.context_percentage_consumed or 0.0),
+                    "context_percentage_consumed": float(item.context_percentage_consumed or 0.0),
                 },
             )
         elif isinstance(item, StepExecutionRecord):
@@ -1222,7 +1221,6 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
             context_manager = ContextWindowManager(checkpointer, strange_loop.config)
             compaction_result = await context_manager.check_and_compact_if_needed(
                 state.thread_id,
-                state,
             )
             if compaction_result is not None:
                 await ctx.emit(

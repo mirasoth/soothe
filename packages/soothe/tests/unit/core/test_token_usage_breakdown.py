@@ -185,7 +185,6 @@ async def test_compaction_does_not_reset_cumulative_total(monkeypatch) -> None:
     )
 
     state = LoopState(goal="g", thread_id="thread-1", total_tokens_used=9999)
-    await manager.compact_checkpoint_inplace("thread-1", state)
+    await manager.compact_checkpoint_inplace("thread-1")
 
     assert state.total_tokens_used == 9999
-    assert state.context_percentage_consumed > 0

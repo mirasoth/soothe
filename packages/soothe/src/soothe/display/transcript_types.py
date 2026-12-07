@@ -204,10 +204,10 @@ class MessageData:
     """Duration summed across failed attempts preceding the final one (STEP_PROGRESS only)."""
 
     step_context_pct: float | None = None
-    """Thread context-window usage fraction, 0..1 (STEP_PROGRESS only).
+    """Context-window usage fraction of the step's own context, 0..1 (STEP_PROGRESS only).
 
-    Relay of `LoopState.context_percentage_consumed` on step lifecycle events;
-    None when unknown (older events / not yet accounted).
+    Relay of the per-step `context_percentage_consumed` on step completion and
+    retry events; None when unknown (older events / not yet measured).
     """
 
     step_reason: str | None = None

@@ -175,7 +175,6 @@ def test_aggregate_metrics_context_window_estimation(mock_core_agent, config, st
     # overhead. Total must exceed the output-only count (500) of the old
     # behavior, proving input tokens are now counted.
     assert state.total_tokens_used > 500
-    assert state.context_percentage_consumed > 0
 
 
 def test_aggregate_metrics_cumulative_tokens(mock_core_agent, config, state):
@@ -228,7 +227,6 @@ def test_aggregate_metrics_cumulative_tokens(mock_core_agent, config, state):
     # count of 2000.
     delta = state.total_tokens_used - first_total
     assert delta > 2000
-    assert state.context_percentage_consumed > 0
 
 
 def test_aggregate_metrics_sums_multi_hop_ai_usage(mock_core_agent, config, state):

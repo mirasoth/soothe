@@ -12,7 +12,6 @@ if TYPE_CHECKING:
     from langgraph.checkpoint.base import BaseCheckpointSaver
 
     from soothe.config import SootheConfig
-    from soothe.sloop.state.schemas import LoopState
 
 logger = logging.getLogger(__name__)
 
@@ -124,10 +123,10 @@ class ContextWindowManager:
         return self._config.agent.loop.max_consecutive_compact_failures
 
     def _context_limit(self) -> int:
-        """Get context_window_limit from config."""
-        if self._config is None:
-            return 200_000  # Default fallback
-        return self._config.agent.loop.context_window_limit
+        """Get the resolved context window limit from config."""
+        from soothe.sloop.utils.context_window import resolve_context_window_limit
+
+        return resolve_context_window_limit(self._config)
 
     def _threshold_pct(self) -> float:
         """Get overflow threshold percentage from config."""
@@ -161,27 +160,24 @@ class ContextWindowManager:
         return self.estimate_checkpoint_tokens_sync(checkpoint)
 
     def estimate_checkpoint_tokens_sync(self, checkpoint: Any) -> int:
-        """Estimate token count from pre-loaded checkpoint (sync helper).
+        """Measure context occupancy of pre-loaded checkpoint messages (sync helper).
 
         Used internally when checkpoint is already loaded, avoiding
         redundant async call.
 
-        Delegates to the unified `estimate_token_usage` API so
-        context-window estimation stays consistent with the executor's token
-        accounting. The unified API prefers real `usage_metadata` on AI
-        messages (no double-estimation of turns the provider already
-        counted) and estimates the remaining prompt tokens with the
-        model-aware tokenizer, including per-message structural overhead
-        (role tags + separators) so the estimate reflects real context
-        consumption rather than raw text length alone.
+        Delegates to the shared occupancy measurement so compaction
+        decisions use the same notion of "context size" as the step cards:
+        the last hop's reported prompt + completion when the provider
+        supplied usage, otherwise a model-aware tokenizer estimate of the
+        whole message list including per-message structural overhead.
 
         Args:
             checkpoint: Pre-loaded checkpoint with channel_values.
 
         Returns:
-            Estimated token count in checkpoint messages.
+            Tokens occupying the checkpoint's context window.
         """
-        from soothe_nano.utils.token_usage import estimate_token_usage
+        from soothe.sloop.utils.context_window import measure_context_occupancy
 
         # Get messages from checkpoint channel_values
         channel_values = getattr(checkpoint, "channel_values", None)
@@ -197,8 +193,7 @@ class ContextWindowManager:
         if self._config is not None:
             model_hint = getattr(getattr(self._config, "router", None), "default", None)
 
-        usage = estimate_token_usage(messages, model=model_hint)
-        return usage["total_tokens"]
+        return measure_context_occupancy(messages, model=model_hint)
 
     def should_compact(self, estimated_tokens: int) -> bool:
         """Check if estimated tokens exceed threshold percentage.
@@ -215,7 +210,6 @@ class ContextWindowManager:
     async def compact_checkpoint_inplace(
         self,
         thread_id: str,
-        state: LoopState,
     ) -> ContextCompactionResult | None:
         """Trigger in-place compaction via LLM summarization.
 
@@ -225,11 +219,9 @@ class ContextWindowManager:
         3. Calls LLM to generate summary of old messages
         4. Replaces old messages with summary + recent messages
         5. Updates checkpoint in-place
-        6. Updates LoopState metrics
 
         Args:
             thread_id: Thread to compact.
-            state: LoopState to update with new metrics.
 
         Returns:
             Compaction result with before/after metrics, or None on failure.
@@ -324,13 +316,6 @@ class ContextWindowManager:
             # Estimate new token count
             new_tokens = await self.estimate_checkpoint_tokens(thread_id)
 
-            # Context-window percentage uses post-compaction size; cumulative
-            # total_tokens_used is monotonic and must not be overwritten here.
-            state.context_percentage_consumed = min(
-                1.0,
-                new_tokens / self._context_limit(),
-            )
-
             messages_removed = len(messages) - len(compacted_messages)
 
             logger.info(
@@ -360,7 +345,6 @@ class ContextWindowManager:
     async def check_and_compact_if_needed(
         self,
         thread_id: str,
-        state: LoopState,
     ) -> ContextCompactionResult | None:
         """Full flow: estimate → check → compact if needed.
 
@@ -371,7 +355,6 @@ class ContextWindowManager:
 
         Args:
             thread_id: Thread to check.
-            state: LoopState to update.
 
         Returns:
             Compaction result if triggered, None otherwise.
@@ -413,7 +396,7 @@ class ContextWindowManager:
                 int(self._context_limit() * self._threshold_pct()),
             )
 
-            result = await self.compact_checkpoint_inplace(thread_id, state)
+            result = await self.compact_checkpoint_inplace(thread_id)
 
             # Compaction insufficient (still above threshold): retry once with
             # the same policy so the freshly written summary is re-summarized.
@@ -422,7 +405,7 @@ class ContextWindowManager:
                     "[ContextWindow] Compaction insufficient (%d > threshold); retrying once",
                     result.tokens_after,
                 )
-                result = await self.compact_checkpoint_inplace(thread_id, state)
+                result = await self.compact_checkpoint_inplace(thread_id)
 
             # Circuit-breaker accounting: reset on success, increment on failure.
             if result is not None:

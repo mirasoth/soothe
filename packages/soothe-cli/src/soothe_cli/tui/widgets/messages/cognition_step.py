@@ -261,10 +261,10 @@ class CognitionStepMessage(Vertical):
             self._sync_step_card_surface()
 
     def set_context_pct(self, pct: float) -> None:
-        """Record the thread context-window usage fraction (0..1).
+        """Record the step's own context-window usage fraction (0..1).
 
-        Relay of `LoopState.context_percentage_consumed` from CoreAgent step
-        lifecycle events. Non-positive values are ignored (unknown). The
+        Relay of the per-step `context_percentage_consumed` from CoreAgent step
+        completion events. Non-positive values are ignored (unknown). The
         running title repaints so the `ctx N%` meta segment stays live.
         """
         if not isinstance(pct, (int, float)) or isinstance(pct, bool):

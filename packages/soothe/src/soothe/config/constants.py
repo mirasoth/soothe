@@ -35,6 +35,17 @@ DEFAULT_TOOL_CALL_BUDGET_BY_COMPLEXITY: dict[str, int] = {
     "complex": 300,
 }
 
+# Max dispatches one step may receive within a goal run before the re-dispatch
+# breaker trips. Counts every dispatch, including successful ones the DAG never
+# consumed, so a livelock cannot hide behind repeated cheap successes.
+DEFAULT_MAX_REDISPATCH_PER_STEP = 3
+
+# Scope of the per-step tool-call budget: "per_goal" spends it across every
+# dispatch of a step in a goal run; "per_dispatch" re-grants the full cap to
+# each dispatch.
+DEFAULT_TOOL_BUDGET_SCOPE = "per_goal"
+TOOL_BUDGET_SCOPES = ("per_goal", "per_dispatch")
+
 # Soft lookup guidance per execute step: a convergence hint when read-only
 # lookup calls cross each multiple of the threshold, and a batching hint after
 # this many consecutive single-lookup model waves with the same tool.

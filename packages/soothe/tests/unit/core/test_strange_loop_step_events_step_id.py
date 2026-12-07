@@ -64,14 +64,6 @@ def test_strange_loop_step_completed_carries_clarification_when_set() -> None:
 
 
 def test_step_events_relay_context_percentage_consumed() -> None:
-    started = StrangeLoopStepStartedEvent(
-        step_id="s-3",
-        description="Do work",
-        context_percentage_consumed=0.37,
-    )
-    d = started.to_dict()
-    assert d["context_percentage_consumed"] == 0.37
-
     completed = StrangeLoopStepCompletedEvent(
         step_id="s-3",
         success=True,
@@ -80,6 +72,12 @@ def test_step_events_relay_context_percentage_consumed() -> None:
         context_percentage_consumed=0.52,
     )
     assert completed.to_dict()["context_percentage_consumed"] == 0.52
+
+
+def test_step_started_has_no_context_percentage() -> None:
+    """A step has no own context before it runs."""
+    started = StrangeLoopStepStartedEvent(step_id="s-3", description="Do work")
+    assert "context_percentage_consumed" not in started.to_dict()
 
 
 def test_step_completed_carries_tool_budget_reason() -> None:

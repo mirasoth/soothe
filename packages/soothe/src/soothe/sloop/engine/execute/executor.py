@@ -31,6 +31,7 @@ from soothe.config.constants import (
     DEFAULT_CODE_EXEC_MAX_OUTPUT_CHARS,
     DEFAULT_IDENTICAL_TOOL_CALL_THRESHOLD,
     DEFAULT_MAX_TOOL_CALLS_PER_STEP,
+    DEFAULT_TOOL_BUDGET_SCOPE,
     DEFAULT_TOOL_CALL_BUDGET_BY_COMPLEXITY,
     DEFAULT_TOOL_OUTPUT_CHARS,
 )
@@ -82,6 +83,7 @@ from soothe.sloop.engine.execute.step_wave_types import (
     _DELEGATE_FINAL_PER_TASK_CAP,
     _TUPLE_LEN,
     TOOL_BUDGET_EXHAUSTED,
+    StepClarificationPause,
     StepCompletionReport,
     StepRetryNotice,
     StepWaveQueued,
@@ -618,7 +620,13 @@ class Executor:
     def _max_tool_calls_per_step(
         self, step: StepAction, loop_state: LoopState | None = None
     ) -> int:
-        """Tool-result cap for one dispatch of `step` (0 = unlimited)."""
+        """Tool-result cap for the next dispatch of `step` (0 = unlimited).
+
+        Under `per_goal` scope the tier cap is spent across dispatches: what the
+        step already consumed in this goal run is subtracted, so a re-dispatch
+        cannot refill the budget. A re-dispatch always keeps at least one call
+        so it can report rather than silently no-op.
+        """
         complexity = _step_complexity(step, loop_state)
         tiers: dict[str, int] = DEFAULT_TOOL_CALL_BUDGET_BY_COMPLEXITY
         fallback = DEFAULT_MAX_TOOL_CALLS_PER_STEP
@@ -628,9 +636,20 @@ class Executor:
             if isinstance(configured, dict):
                 tiers = configured
             fallback = max(0, int(loop_config.max_tool_calls_per_step))
+        cap = fallback
         if complexity is not None and complexity in tiers:
-            return max(0, int(tiers[complexity]))
-        return fallback
+            cap = max(0, int(tiers[complexity]))
+        if cap == 0 or loop_state is None or not self._tool_budget_is_cumulative():
+            return cap
+        spent = loop_state.step_tool_calls_spent.get(step.id, 0)
+        return max(1, cap - spent)
+
+    def _tool_budget_is_cumulative(self) -> bool:
+        """Whether the per-step tool budget is spent across dispatches."""
+        if self._config is None:
+            return True
+        scope = getattr(self._config.agent.loop, "tool_budget_scope", DEFAULT_TOOL_BUDGET_SCOPE)
+        return str(scope).strip().lower() != "per_dispatch"
 
     def _dispatch_idle_seconds(self) -> float:
         """Deadlock detector: max inactivity when no root tool is pending."""
@@ -720,6 +739,48 @@ class Executor:
                 )
             ),
         )
+
+    def _apply_redispatch_breaker(
+        self, ready: list[StepAction], state: LoopState
+    ) -> list[StepAction]:
+        """Count dispatches and return the steps whose breaker tripped.
+
+        Only unproductive dispatches accumulate: a successful dispatch, or a
+        pause that made tool progress, resets the count — an approval round-trip
+        is a hand-off to the user, not a retry.
+        """
+        max_redispatch = self._max_redispatch()
+        tripped: list[StepAction] = []
+        for s in ready:
+            count = state.step_dispatch_counts.get(s.id, 0) + 1
+            state.step_dispatch_counts[s.id] = count
+            if count <= max_redispatch:
+                continue
+            prior_mode = state.step_failure_modes.get(s.id)
+            guided_done = state.step_guided_retry_done.get(s.id, False)
+            if prior_mode is not None and not guided_done:
+                state.step_guided_retry_messages[s.id] = self._guided_retry_message(s, prior_mode)
+                state.step_guided_retry_done[s.id] = True
+                # One more dispatch with guidance injected at step entry.
+                state.step_dispatch_counts[s.id] = 1
+                logger.warning(
+                    "[Execute] step %s stalled deterministically "
+                    "(mode=%s); injecting guided retry instead of "
+                    "tripping circuit breaker",
+                    s.id,
+                    prior_mode,
+                )
+                continue
+            logger.error(
+                "[Execute] step %s re-dispatched %d times without "
+                "completion; tripping circuit breaker (max=%d, mode=%s)",
+                s.id,
+                count - 1,
+                max_redispatch,
+                state.step_failure_modes.get(s.id, "unknown"),
+            )
+            tripped.append(s)
+        return tripped
 
     def _max_consecutive_empty(self) -> int:
         """Max consecutive empty completions before force-failing a step."""
@@ -1606,17 +1667,40 @@ class Executor:
                 "yes" if usage.get("source") == "actual" else "estimated",
             )
 
-        # Use configurable context limit
+    def _step_context_metrics(self, messages: list[BaseMessage]) -> tuple[int, float]:
+        """Return one step's context occupancy tokens and window fraction.
+
+        Args:
+            messages: Messages collected from the step's own stream.
+
+        Returns:
+            Tuple of occupied tokens and the fraction (0..1) of the resolved
+            context window.
+        """
+        from soothe.sloop.utils.context_window import (
+            context_percentage,
+            measure_context_occupancy,
+            resolve_context_window_limit,
+        )
+
+        model_hint = None
         if self._config is not None:
-            context_limit = self._config.agent.loop.context_window_limit
-            state.context_percentage_consumed = min(1.0, state.total_tokens_used / context_limit)
+            model_hint = getattr(self._config.router, "default", None)
+
+        occupancy = measure_context_occupancy(messages, model=model_hint)
+        return occupancy, context_percentage(occupancy, resolve_context_window_limit(self._config))
 
     async def execute(
         self,
         decision: AgentDecision,
         state: LoopState,
     ) -> AsyncGenerator[
-        StreamEvent | StepExecutionRecord | StepWaveQueued | StepWaveStart | StepCompletionReport,
+        StreamEvent
+        | StepExecutionRecord
+        | StepWaveQueued
+        | StepWaveStart
+        | StepClarificationPause
+        | StepCompletionReport,
         None,
     ]:
         """Execute steps based on execution mode, yielding events and results.
@@ -1646,40 +1730,7 @@ class Executor:
         # stall (same failure-mode signature) and attempt a guided retry
         # that steers the model off the stuck approach. A second identical
         # stall after guidance trips the breaker for real.
-        max_redispatch = self._max_redispatch()
-        tripped: list[StepAction] = []
-        for s in ready_steps:
-            count = state.step_dispatch_counts.get(s.id, 0) + 1
-            state.step_dispatch_counts[s.id] = count
-            if count > max_redispatch:
-                # Guided retry viable when a prior failure mode is recorded
-                # and no guided retry has been attempted yet.
-                prior_mode = state.step_failure_modes.get(s.id)
-                guided_done = state.step_guided_retry_done.get(s.id, False)
-                if prior_mode is not None and not guided_done:
-                    guidance = self._guided_retry_message(s, prior_mode)
-                    state.step_guided_retry_messages[s.id] = guidance
-                    state.step_guided_retry_done[s.id] = True
-                    # Reset count so the step gets one more dispatch with
-                    # guidance injected at step entry.
-                    state.step_dispatch_counts[s.id] = 1
-                    logger.warning(
-                        "[Execute] step %s stalled deterministically "
-                        "(mode=%s); injecting guided retry instead of "
-                        "tripping circuit breaker",
-                        s.id,
-                        prior_mode,
-                    )
-                    continue
-                logger.error(
-                    "[Execute] step %s re-dispatched %d times without "
-                    "completion; tripping circuit breaker (max=%d, mode=%s)",
-                    s.id,
-                    count - 1,
-                    max_redispatch,
-                    state.step_failure_modes.get(s.id, "unknown"),
-                )
-                tripped.append(s)
+        tripped = self._apply_redispatch_breaker(ready_steps, state)
         for s in tripped:
             yield StepExecutionRecord(
                 step_id=s.id,
@@ -1810,7 +1861,12 @@ class Executor:
         ready_steps: list,
         state: LoopState,
     ) -> AsyncGenerator[
-        StreamEvent | StepExecutionRecord | StepWaveQueued | StepWaveStart | StepCompletionReport,
+        StreamEvent
+        | StepExecutionRecord
+        | StepWaveQueued
+        | StepWaveStart
+        | StepClarificationPause
+        | StepCompletionReport,
         None,
     ]:
         """Run parallel mode in waves bounded by `max_parallel_steps`."""
@@ -1826,8 +1882,17 @@ class Executor:
                     yield StepWaveQueued(steps=queued)
             idx += w
             yield StepWaveStart(steps=tuple(chunk))
+            paused = False
             async for item in self._execute_parallel(chunk, state):
                 yield item
+                if isinstance(item, StepClarificationPause):
+                    paused = True
+            if paused:
+                logger.info(
+                    "[Execute] clarification pause in wave; not scheduling "
+                    "further waves so the station can route to await_clarification"
+                )
+                break
 
     def _append_parallel_wave_ledger(
         self,
@@ -2327,7 +2392,9 @@ class Executor:
         self,
         steps: list,
         state: LoopState,
-    ) -> AsyncGenerator[StreamEvent | StepExecutionRecord | StepCompletionReport, None]:
+    ) -> AsyncGenerator[
+        StreamEvent | StepExecutionRecord | StepClarificationPause | StepCompletionReport, None
+    ]:
         """Execute steps in parallel with isolated threads.
 
         Stream events are merged onto a shared queue and yielded as they arrive so
@@ -2359,6 +2426,7 @@ class Executor:
             prior_duration_ms = 0
             while True:
                 error_preview = "Step execution failed"
+                attempt_context_pct = 0.0
                 try:
                     # Per-step thread isolation; predecessor context flows via
                     # message injection (no checkpoint fork — see RFC-223 revised).
@@ -2430,6 +2498,7 @@ class Executor:
                     error_preview = (record.error or "Step failed").strip()[:200]
                     prior_tool_calls += record.tool_call_count
                     prior_duration_ms += record.duration_ms
+                    attempt_context_pct = record.context_percentage_consumed
                 # Retry path: emit a live notice, then back off before the
                 # next attempt (the LLM stream semaphore is re-acquired by the
                 # next execution pass, so retries never bypass model
@@ -2444,6 +2513,7 @@ class Executor:
                         prior_tool_calls=prior_tool_calls,
                         prior_duration_ms=prior_duration_ms,
                         next_backoff_ms=delay_ms,
+                        context_percentage_consumed=attempt_context_pct,
                     )
                 )
                 logger.warning(
@@ -2561,7 +2631,13 @@ class Executor:
                             # same step_id would then create a duplicate card.
                             # Instead, keep the card in its running state so
                             # the resume path re-attaches to the existing card.
-                            if not res.paused_by_clarification:
+                            # The pause event is what stops the drain loops: a
+                            # paused step is not consumed by the DAG, so
+                            # re-dispatching it would replay the unanswered
+                            # interrupt forever.
+                            if res.paused_by_clarification:
+                                yield StepClarificationPause(step_id=sid)
+                            else:
                                 yield res.step_result
                 else:
                     yield item
@@ -2617,7 +2693,12 @@ class Executor:
         decision: AgentDecision,
         state: LoopState,
     ) -> AsyncGenerator[
-        StreamEvent | StepExecutionRecord | StepWaveQueued | StepWaveStart | StepCompletionReport,
+        StreamEvent
+        | StepExecutionRecord
+        | StepWaveQueued
+        | StepWaveStart
+        | StepClarificationPause
+        | StepCompletionReport,
         None,
     ]:
         """Execute steps respecting dependency DAG.
@@ -2632,46 +2713,14 @@ class Executor:
         local_done = set(state.dependency_completion_ids())
         failed_sticky: set[str] = set()
         queued_emitted: set[str] = set()
-        max_redispatch = self._max_redispatch()
 
         while True:
             ready_all = decision.get_ready_steps(local_done)
             ready = [s for s in ready_all if s.id not in failed_sticky]
             if not ready:
                 break
-            # Circuit breaker: same progress-aware logic as the parallel path
-            # (see above). Attempt a guided retry for deterministic stalls
-            # before tripping fatally.
-            tripped: list[StepAction] = []
-            for s in ready:
-                count = state.step_dispatch_counts.get(s.id, 0) + 1
-                state.step_dispatch_counts[s.id] = count
-                if count > max_redispatch:
-                    prior_mode = state.step_failure_modes.get(s.id)
-                    guided_done = state.step_guided_retry_done.get(s.id, False)
-                    if prior_mode is not None and not guided_done:
-                        guidance = self._guided_retry_message(s, prior_mode)
-                        state.step_guided_retry_messages[s.id] = guidance
-                        state.step_guided_retry_done[s.id] = True
-                        state.step_dispatch_counts[s.id] = 1
-                        logger.warning(
-                            "[Execute] step %s stalled deterministically "
-                            "(mode=%s); injecting guided retry instead of "
-                            "tripping circuit breaker",
-                            s.id,
-                            prior_mode,
-                        )
-                        continue
-                    logger.error(
-                        "[Execute] step %s re-dispatched %d times without "
-                        "completion; tripping circuit breaker (max=%d, mode=%s)",
-                        s.id,
-                        count - 1,
-                        max_redispatch,
-                        state.step_failure_modes.get(s.id, "unknown"),
-                    )
-                    failed_sticky.add(s.id)
-                    tripped.append(s)
+            tripped = self._apply_redispatch_breaker(ready, state)
+            failed_sticky.update(s.id for s in tripped)
             for s in tripped:
                 result = StepExecutionRecord(
                     step_id=s.id,
@@ -2702,6 +2751,7 @@ class Executor:
             if queued:
                 yield StepWaveQueued(steps=queued)
             yield StepWaveStart(steps=tuple(chunk))
+            paused_step_ids: set[str] = set()
             async for item in self._execute_parallel(chunk, state):
                 yield item
                 if isinstance(item, StepExecutionRecord):
@@ -2709,6 +2759,15 @@ class Executor:
                         local_done.add(item.step_id)
                     else:
                         failed_sticky.add(item.step_id)
+                elif isinstance(item, StepClarificationPause):
+                    paused_step_ids.add(item.step_id)
+            if paused_step_ids:
+                logger.info(
+                    "[Execute] step(s) %s paused on clarification; ending wave "
+                    "drain so the station can route to await_clarification",
+                    sorted(paused_step_ids),
+                )
+                break
 
         _log_dependency_execution_residual(
             decision, local_done=local_done, failed_sticky=failed_sticky
@@ -3587,6 +3646,11 @@ class Executor:
             # after an approval/ask interrupt is not a retry); unproductive
             # pauses and failures record a failure mode for guided retry.
             if loop_state is not None:
+                # Tool spend is cumulative over the goal run, so a re-dispatch
+                # draws down the step's budget instead of refilling it.
+                loop_state.step_tool_calls_spent[step.id] = (
+                    loop_state.step_tool_calls_spent.get(step.id, 0) + main_tool_call_count
+                )
                 if step_success and not captured_clarification:
                     loop_state.step_dispatch_counts.pop(step.id, None)
                     loop_state.step_failure_modes.pop(step.id, None)
@@ -3631,6 +3695,8 @@ class Executor:
                     )
                     loop_state.step_failure_modes[step.id] = fm
 
+            step_occupancy_tokens, step_context_pct = self._step_context_metrics(messages)
+
             return _ExecuteStepResult(
                 events=events,
                 step_result=StepExecutionRecord(
@@ -3648,6 +3714,8 @@ class Executor:
                     hit_tool_budget=budget.hit_tool_budget,
                     hit_identical_repeat=budget.hit_identical_repeat,
                     had_recoverable_tool_errors=bool(has_tool_error and step_success),
+                    context_occupancy_tokens=step_occupancy_tokens,
+                    context_percentage_consumed=step_context_pct,
                 ),
                 messages=messages,
                 delegate_final=delegate_final,
@@ -3738,6 +3806,8 @@ class Executor:
                     outcome={"type": "error", "error": error_msg},
                 )
 
+            step_occupancy_tokens, step_context_pct = self._step_context_metrics(messages)
+
             return _ExecuteStepResult(
                 events=events,
                 step_result=StepExecutionRecord(
@@ -3752,6 +3822,8 @@ class Executor:
                     hit_subagent_cap=False,
                     hit_tool_budget=False,
                     hit_identical_repeat=False,
+                    context_occupancy_tokens=step_occupancy_tokens,
+                    context_percentage_consumed=step_context_pct,
                 ),
                 messages=messages,
                 delegate_final=delegate_final,

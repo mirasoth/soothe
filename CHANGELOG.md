@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Step-card thinking panes now hard-wrap reasoning lines wider than the card instead of cutting them off with an ellipsis, and the pane window grows to the latest 15 rendered rows with wrapped continuations counting toward that window.
 
+### Fixed
+
+- The step card's `ctx N%` now shows each step's own context occupancy against the model's real context window, so parallel steps no longer display one shared, ever-climbing percentage that saturated at 100%.
+
 ## [1.4.11] - 2026-12-06
 
 ### Added

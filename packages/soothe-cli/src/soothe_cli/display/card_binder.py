@@ -455,7 +455,6 @@ def convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
                     step_progress_id=step_id,
                     step_progress_description=str(event_data.get("description") or "(step)"),
                     step_progress_phase="running",
-                    step_context_pct=_event_context_pct(event_data),
                 )
             if event_type == "soothe.cognition.strange_loop.step.completed":
                 step_id = str(event_data.get("step_id") or "").strip()
@@ -636,9 +635,8 @@ def merge_step_progress(prior: MessageData, later: MessageData) -> MessageData:
         else prior.step_recovered,
         step_prior_tool_calls=later.step_prior_tool_calls or prior.step_prior_tool_calls,
         step_prior_duration_ms=later.step_prior_duration_ms or prior.step_prior_duration_ms,
-        # Thread context percentage: the later value wins when present; it is
-        # monotonic within a step and drops after compaction, so never merge
-        # a stale prior value over a fresh one.
+        # Step context percentage: the later value wins when present; it is
+        # measured per step, so never merge a stale prior value over a fresh one.
         step_context_pct=(
             later.step_context_pct if later.step_context_pct is not None else prior.step_context_pct
         ),
@@ -646,9 +644,9 @@ def merge_step_progress(prior: MessageData, later: MessageData) -> MessageData:
 
 
 def _event_context_pct(event_data: dict[str, Any]) -> float | None:
-    """Extract the thread context-window fraction (0..1) from a step event.
+    """Extract the step context-window fraction (0..1) from a step event.
 
-    Returns None when absent or not positive (0 means "not yet accounted").
+    Returns None when absent or not positive (0 means "not measured").
     """
     raw = event_data.get("context_percentage_consumed")
     if not isinstance(raw, (int, float)) or isinstance(raw, bool):
