@@ -26,13 +26,14 @@ DEFAULT_MAX_ITERATIONS = 99
 # complexity take their cap from DEFAULT_TOOL_CALL_BUDGET_BY_COMPLEXITY instead.
 DEFAULT_MAX_TOOL_CALLS_PER_STEP = 500
 
-# Per-complexity caps on tool results per execute step. A complex step is
-# expected to decompose rather than run long; its cap only leaves headroom for
-# a complex step that does not.
+# Per-complexity caps on tool results per execute step. Tiers scale with the
+# expected work: minimal steps need few lookups, complex steps may legitimately
+# run long tool chains, so the complex tier keeps the flat 500 cap that
+# DEFAULT_MAX_TOOL_CALLS_PER_STEP grants to unknown-complexity steps.
 DEFAULT_TOOL_CALL_BUDGET_BY_COMPLEXITY: dict[str, int] = {
-    "minimal": 25,
-    "simple": 75,
-    "complex": 300,
+    "minimal": 100,
+    "simple": 300,
+    "complex": 500,
 }
 
 # Max dispatches one step may receive within a goal run before the re-dispatch

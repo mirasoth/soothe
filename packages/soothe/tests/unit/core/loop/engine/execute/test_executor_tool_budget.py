@@ -106,7 +106,7 @@ def _tiered_config(**tiers: int) -> SootheConfig:
 
 @pytest.mark.parametrize(
     ("complexity", "expected"),
-    [("minimal", 25), ("simple", 75), ("complex", 300)],
+    [("minimal", 100), ("simple", 300), ("complex", 500)],
 )
 def test_tool_budget_follows_step_complexity(complexity: str, expected: int) -> None:
     step = StepAction(id="s0", description="Run tools", task_complexity=complexity)
@@ -122,7 +122,7 @@ def test_tool_budget_falls_back_to_goal_level_complexity() -> None:
         routing_hint="forced_scope",
     )
     ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
-    assert ex._max_tool_calls_per_step(_make_step(), state) == 300
+    assert ex._max_tool_calls_per_step(_make_step(), state) == 500
     assert ex._max_tool_calls_per_step(_make_step(), None) == 500
 
 
@@ -131,7 +131,7 @@ def test_step_complexity_overrides_goal_level_complexity() -> None:
     state.routing_classification = {"task_complexity": TaskComplexity.MINIMAL}
     step = StepAction(id="s0", description="Run tools", task_complexity="simple")
     ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
-    assert ex._max_tool_calls_per_step(step, state) == 75
+    assert ex._max_tool_calls_per_step(step, state) == 300
 
 
 def test_tool_budget_partial_tiers_keep_defaults() -> None:
@@ -146,7 +146,7 @@ def test_tool_budget_partial_tiers_keep_defaults() -> None:
     minimal = StepAction(id="s2", description="Run tools", task_complexity="minimal")
     assert ex._max_tool_calls_per_step(simple) == 0
     assert ex._max_tool_calls_per_step(complex_step) == 120
-    assert ex._max_tool_calls_per_step(minimal) == 25
+    assert ex._max_tool_calls_per_step(minimal) == 100
 
 
 def test_unknown_complexity_uses_scalar_budget() -> None:

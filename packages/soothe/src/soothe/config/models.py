@@ -1091,7 +1091,9 @@ class StrangeLoopConfig(BaseModel):
         default_factory=lambda: dict(DEFAULT_TOOL_CALL_BUDGET_BY_COMPLEXITY),
         description=(
             "Per-complexity override of max_tool_calls_per_step, keyed by task "
-            "complexity (minimal, simple, complex). Omitted keys keep their defaults; "
+            "complexity (minimal, simple, complex). Defaults scale with expected "
+            "work: minimal 100, simple 300, complex 500 (matching the flat "
+            "max_tool_calls_per_step fallback). Omitted keys keep their defaults; "
             "0 = unlimited for that complexity."
         ),
     )

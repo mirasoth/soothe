@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Per-complexity tool budget tiers (`agent.loop.tool_call_budget_by_complexity`) now scale with expected work — minimal 100 / simple 300 / complex 500 — instead of the flat 500 across all tiers. The complex tier keeps the full 500 headroom of `agent.loop.max_tool_calls_per_step` (still the fallback for unknown-complexity steps), so long-running complex steps are unaffected, while trivial and moderate steps stop earlier.
+
 ## [1.4.12] - 2026-12-07
 
 ### Changed

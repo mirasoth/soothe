@@ -52,9 +52,9 @@ class TestSootheConfig:
         assert cfg.agent.loop.max_iterations == 99
         assert cfg.agent.loop.max_tool_calls_per_step == 500
         assert cfg.agent.loop.tool_call_budget_by_complexity == {
-            "minimal": 25,
-            "simple": 75,
-            "complex": 300,
+            "minimal": 100,
+            "simple": 300,
+            "complex": 500,
         }
         assert cfg.agent.loop.dispatch_idle_seconds == 240.0
         assert cfg.agent.loop.dispatch_idle_backoff_factor == 1.25
@@ -77,7 +77,7 @@ class TestSootheConfig:
         assert cfg.agent.loop.tool_call_budget_by_complexity == {
             "minimal": 0,
             "simple": 40,
-            "complex": 300,
+            "complex": 500,
         }
 
     @pytest.mark.parametrize(
