@@ -32,6 +32,7 @@ from soothe_cli.display.tool_display import (
     format_step_tool_activity_command,
     format_step_tool_activity_line,
     truncate_to_width,
+    wrap_to_width,
 )
 from soothe_cli.runtime.presentation.duration_format import (
     format_duration_ms,
@@ -1111,12 +1112,13 @@ class StepActivityTree:
         longer align to a card header glyph because rows are flat.
 
         The thinking pane is a text window (not bullet items): it shows the
-        *latest* ``reasoning_preview_lines`` lines of reasoning (captured
-        thinking tokens from ``additional_kwargs["reasoning_content"]`` plus
-        untagged CoreAgent step text) rendered verbatim — no per-line bullet
-        prefix and no per-line character cap. Older lines scroll off as
-        reasoning grows while the step runs. Lines wider than the pane still
-        clip at the pane width (the shared layout bound, like every pane).
+        *latest* ``reasoning_preview_lines`` rendered rows of reasoning
+        (captured thinking tokens from ``additional_kwargs["reasoning_content"]``
+        plus untagged CoreAgent step text) rendered verbatim — no per-line
+        bullet prefix and no per-line character cap. The budget counts rows
+        after width-aware wrapping, so a long wrapped line consumes more of
+        the window than a short one. Older rows scroll off as reasoning grows
+        while the step runs.
         """
         colors = _safe_colors(colors)
         todo_items = list(todos or [])
@@ -1354,24 +1356,29 @@ class StepActivityTree:
         if reasoning_text:
             # Plain text window (no bullets, no per-line cap): the pane shows
             # the latest lines verbatim so reasoning reads as a contiguous
-            # draft. The pane-width bound in _assemble_pane_line still applies
-            # as the physical limit, like every other pane.
+            # draft. Lines wider than the pane hard-wrap across rows instead
+            # of truncating, so reasoning content is never dropped.
             shown_lines: list[str] = []
             for ln in reasoning_text.splitlines():
                 stripped = ln.strip()
                 if not stripped:
                     continue
                 shown_lines.append(stripped)
-            tail_lines = (
-                shown_lines[-reasoning_preview_lines:] if reasoning_preview_lines > 0 else []
-            )
             tone = _thinking_tone(colors)
-            for ln in tail_lines:
+            pane_width = max_cols if max_cols and max_cols > 0 else 100
+            body_width = pane_width - 2  # "  " indent prefix
+            # Wrap every source line first, then keep the tail by rendered
+            # rows so wrapped continuations count against the window budget.
+            rendered: list[str] = []
+            for ln in shown_lines:
+                rendered.extend(wrap_to_width(ln, body_width))
+            tail_chunks = rendered[-reasoning_preview_lines:] if reasoning_preview_lines > 0 else []
+            for chunk in tail_chunks:
                 thinking_lines.append(
                     PaneLine(
                         segs=[
                             ("  ", theme.SECONDARY_TEXT_STYLE),
-                            (ln, tone),
+                            (chunk, tone),
                         ]
                     )
                 )

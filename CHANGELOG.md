@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Step-card thinking panes now hard-wrap reasoning lines wider than the card instead of cutting them off with an ellipsis, and the pane window grows to the latest 15 rendered rows with wrapped continuations counting toward that window.
+
 ## [1.4.11] - 2026-12-06
 
 ### Added

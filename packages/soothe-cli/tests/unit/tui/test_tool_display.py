@@ -6,10 +6,41 @@ from soothe_client.wire.protocol import preview_first
 
 from soothe_cli.display.tool_display import (
     abbreviate_tool_error_message,
+    display_width,
     format_step_tool_activity_command,
     format_step_tool_activity_line,
     format_step_tool_activity_status_tail,
+    wrap_to_width,
 )
+
+
+def test_wrap_to_width_short_text_single_chunk() -> None:
+    """Text within the budget returns as one unchanged chunk."""
+    assert wrap_to_width("hello", 10) == ["hello"]
+
+
+def test_wrap_to_width_splits_long_text() -> None:
+    """A line wider than the budget splits into width-bounded chunks."""
+    text = "x" * 25
+    chunks = wrap_to_width(text, 10)
+    assert "".join(chunks) == text
+    assert all(display_width(c) <= 10 for c in chunks)
+    assert len(chunks) == 3
+
+
+def test_wrap_to_width_never_splits_wide_chars() -> None:
+    """East-Asian wide chars (2 columns) are never split mid-cell."""
+    text = "你" * 7  # 14 columns
+    chunks = wrap_to_width(text, 5)
+    assert "".join(chunks) == text
+    assert all(display_width(c) <= 5 for c in chunks)
+    assert all(set(c) <= {"你"} for c in chunks)
+
+
+def test_wrap_to_width_non_positive_budget_returns_whole() -> None:
+    """Non-positive budget returns the text unchanged (caller handles bound)."""
+    assert wrap_to_width("abc", 0) == ["abc"]
+    assert wrap_to_width("abc", -1) == ["abc"]
 
 
 def test_format_command_shows_all_present_args() -> None:

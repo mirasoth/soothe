@@ -91,9 +91,9 @@ def test_render_reasoning_section_content_shown() -> None:
 def test_render_reasoning_long_lines_not_capped() -> None:
     """Long reasoning lines render verbatim — no per-line character cap.
 
-    The thinking pane is a text window, not bullet items: lines are shown
-    without an ellipsis as long as they fit the pane width. Only the shared
-    pane-width bound (layout) clips, which needs a line wider than max_cols.
+    The thinking pane is a text window, not bullet items: lines wider than
+    the pane hard-wrap across rows instead of truncating, so no content is
+    dropped as long as the chunks fit the pane width.
     """
     long_line = "HEAD" + "x" * 200 + "TAIL"
     content = StepActivityTree.render(
@@ -106,11 +106,53 @@ def test_render_reasoning_long_lines_not_capped() -> None:
         colors=None,
         g=get_glyphs(),
         reasoning=long_line,
-        max_cols=400,  # wider than the line: the pane bound never fires
+        max_cols=400,  # wider than the line: single chunk, no wrap needed
     )
     text = str(content)
     assert long_line in text
     assert "…" not in text
+
+
+def test_render_reasoning_long_line_wraps_instead_of_truncating() -> None:
+    """A line wider than the pane wraps across rows — full content, no ellipsis."""
+    long_line = "HEAD" + "x" * 100 + "TAIL"
+    content = StepActivityTree.render(
+        step_id="s1",
+        step_status="running",
+        index=_empty_index(),
+        subagent_notes=[],
+        subagent_notes_by_task={},
+        spinner_position=0,
+        colors=None,
+        g=get_glyphs(),
+        reasoning=long_line,
+        max_cols=40,
+    )
+    text = str(content)
+    assert "…" not in text
+    # Dropping the per-row indent and row separators restores the full line.
+    flattened = text.replace("\n", "").replace("  ", "")
+    assert long_line in flattened
+
+
+def test_render_reasoning_long_line_wraps_at_default_width() -> None:
+    """Without max_cols the 100-column layout budget still wraps, not truncates."""
+    long_line = "A" * 250
+    content = StepActivityTree.render(
+        step_id="s1",
+        step_status="running",
+        index=_empty_index(),
+        subagent_notes=[],
+        subagent_notes_by_task={},
+        spinner_position=0,
+        colors=None,
+        g=get_glyphs(),
+        reasoning=long_line,
+    )
+    text = str(content)
+    assert "…" not in text
+    flattened = text.replace("\n", "").replace("  ", "")
+    assert long_line in flattened
 
 
 def test_render_reasoning_lines_have_no_bullet_prefix() -> None:
@@ -181,6 +223,33 @@ def test_render_reasoning_keeps_latest_lines() -> None:
     first_shown = total - STEP_CARD_REASONING_PREVIEW_LINES
     assert text.index(f"L{first_shown:02d}") < text.index(f"L{total - 1:02d}")
     assert "more line" not in text
+
+
+def test_render_reasoning_preview_counts_rendered_rows() -> None:
+    """The thinking window budget counts rows after wrapping, not source lines.
+
+    Two 100-char lines wrap into 4 rows at the default 100-column budget
+    (98 body columns each); a 3-row window keeps only the tail rows, so the
+    first row of "A" scrolls off while its continuation and all of "B" show.
+    """
+    reasoning = "A" * 100 + "\n" + "B" * 100
+    content = StepActivityTree.render(
+        step_id="s1",
+        step_status="running",
+        index=_empty_index(),
+        subagent_notes=[],
+        subagent_notes_by_task={},
+        spinner_position=0,
+        colors=None,
+        g=get_glyphs(),
+        reasoning=reasoning,
+        reasoning_preview_lines=3,
+    )
+    text = str(content)
+    flattened = text.replace("\n", "").replace("  ", "")
+    assert "A" * 98 not in flattened  # first rendered row dropped
+    assert "AA" in flattened  # tail continuation of the wrapped "A" line
+    assert "B" * 98 in flattened  # both "B" rows fit in the window
 
 
 def test_render_reasoning_short_input_shows_all_lines() -> None:

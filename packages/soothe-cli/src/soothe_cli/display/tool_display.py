@@ -76,6 +76,33 @@ def truncate_to_width(text: str, max_cols: int, *, ellipsis: str = "…") -> str
     return "".join(out) + ellipsis
 
 
+def wrap_to_width(text: str, max_cols: int) -> list[str]:
+    """Split *text* into chunks each within `max_cols` terminal columns.
+
+    Width-aware hard wrap: East-Asian wide / emoji characters (2 columns
+    each) are never split mid-cell. Unlike `truncate_to_width`, no content
+    is dropped — a line wider than the budget yields multiple chunks.
+    Returns [*text*] unchanged when it already fits or `max_cols` is
+    non-positive.
+    """
+    if max_cols <= 0 or display_width(text) <= max_cols:
+        return [text]
+    chunks: list[str] = []
+    cur: list[str] = []
+    width = 0
+    for ch in text:
+        w = _char_width(ch)
+        if cur and width + w > max_cols:
+            chunks.append("".join(cur))
+            cur = []
+            width = 0
+        cur.append(ch)
+        width += w
+    if cur:
+        chunks.append("".join(cur))
+    return chunks
+
+
 def compact_arg_text(text: str) -> str:
     """Collapse whitespace/newlines so activity lines stay on one row."""
     return " ".join(text.split())
