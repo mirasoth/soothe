@@ -363,3 +363,100 @@ async def test_stream_and_collect_no_suppression_without_checkpoint_ids() -> Non
     ]
 
     assert len(wire_events) > 0
+
+
+# ── Streamed-token newline assembly (loop 080c) ───────────────
+
+
+@pytest.mark.asyncio
+async def test_stream_and_collect_concatenates_token_deltas_without_newlines() -> None:
+    """AIMessageChunk token deltas join into one part — no per-delta newline.
+
+    Loop 080c rendered "the L\\nLM" because token deltas were joined as
+    content blocks with newline separators. Deltas of one streaming hop
+    must concatenate directly.
+    """
+    from langchain_core.messages import AIMessageChunk
+
+    async def fake_stream() -> AsyncIterator[StreamEvent]:
+        for delta in ("I'll", " start by", " exploring the", " LLM summary"):
+            yield ((), "messages", (AIMessageChunk(content=delta), {}))
+
+    executor = Executor(MagicMock())
+    final = [
+        row async for row in executor._stream_and_collect(fake_stream()) if row.output is not None
+    ]
+
+    assert final
+    assert final[-1].output == "I'll start by exploring the LLM summary"
+
+
+@pytest.mark.asyncio
+async def test_stream_and_collect_separates_ai_text_from_tool_output() -> None:
+    """AI narration and tool payload stay newline-separated parts."""
+    from langchain_core.messages import AIMessageChunk, ToolMessage
+
+    async def fake_stream() -> AsyncIterator[StreamEvent]:
+        yield ((), "messages", (AIMessageChunk(content="Reading the file now."), {}))
+        yield (
+            (),
+            "messages",
+            (ToolMessage(content="file body", tool_call_id="t1", name="read_file"), {}),
+        )
+
+    executor = Executor(MagicMock())
+    final = [
+        row async for row in executor._stream_and_collect(fake_stream()) if row.output is not None
+    ]
+
+    assert final
+    assert final[-1].output == "Reading the file now.\nfile body"
+
+
+@pytest.mark.asyncio
+async def test_stream_and_collect_separates_ai_deltas_across_tool_boundary() -> None:
+    """AI deltas after a tool result start a new part, not appended to the prior hop."""
+    from langchain_core.messages import AIMessageChunk, ToolMessage
+
+    async def fake_stream() -> AsyncIterator[StreamEvent]:
+        yield ((), "messages", (AIMessageChunk(content="First hop narration."), {}))
+        yield ((), "messages", (ToolMessage(content="result", tool_call_id="t1", name="grep"), {}))
+        yield ((), "messages", (AIMessageChunk(content="Second hop"), {}))
+        yield ((), "messages", (AIMessageChunk(content=" narration."), {}))
+
+    executor = Executor(MagicMock())
+    final = [
+        row async for row in executor._stream_and_collect(fake_stream()) if row.output is not None
+    ]
+
+    assert final
+    assert final[-1].output == "First hop narration.\nresult\nSecond hop narration."
+
+
+def test_assemble_assistant_text_concatenates_chunks_within_hop() -> None:
+    """Chunk deltas within one hop concatenate; hops separate with a paragraph."""
+    from langchain_core.messages import AIMessageChunk, ToolMessage
+
+    executor = Executor(MagicMock())
+    messages = [
+        AIMessageChunk(content="Processed "),
+        AIMessageChunk(content="the input."),
+        ToolMessage(content="ok", tool_call_id="t1", name="run_command"),
+        AIMessageChunk(content="Now let me"),
+        AIMessageChunk(content=" continue."),
+    ]
+    text = executor._assemble_assistant_text_from_stream_messages(messages)
+    assert text == "Processed the input.\n\nNow let me continue."
+
+
+def test_assemble_assistant_text_prefers_longer_final_ai_message() -> None:
+    """A longer trailing non-chunk AIMessage still wins over accumulated chunks."""
+    from langchain_core.messages import AIMessage, AIMessageChunk
+
+    executor = Executor(MagicMock())
+    messages = [
+        AIMessageChunk(content="short"),
+        AIMessage(content="The full final answer with complete detail."),
+    ]
+    text = executor._assemble_assistant_text_from_stream_messages(messages)
+    assert text == "The full final answer with complete detail."

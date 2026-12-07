@@ -1538,6 +1538,12 @@ class Executor:
         Matches the selection rules used for StrangeLoop final-report streaming: prefer
         concatenated `AIMessageChunk` text over a trailing non-chunk `AIMessage`.
 
+        AIMessageChunks are token deltas of one streaming hop: they concatenate
+        directly (no separator), so a word split across deltas never renders
+        with a mid-word break. ToolMessages delimit CoreAgent hops, so a
+        paragraph separator is inserted between hops' chunk text (loop 080c:
+        hop tails rendered as "processed.Now let me").
+
         Args:
             messages: Messages collected from `_stream_and_collect` (AI entries only).
 
@@ -1547,6 +1553,11 @@ class Executor:
         accumulated_chunks = ""
         final_ai_message_text = ""
         for msg in messages:
+            if isinstance(msg, ToolMessage):
+                # Hop boundary: the next AI text starts a new paragraph.
+                if accumulated_chunks and not accumulated_chunks.endswith("\n\n"):
+                    accumulated_chunks += "\n\n"
+                continue
             if not isinstance(msg, (AIMessage, AIMessageChunk)):
                 continue
             content = msg.content
@@ -3892,6 +3903,31 @@ class Executor:
         )
 
         chunks: list[str] = []
+        # AI stream deltas are token fragments of one streaming hop, not
+        # content blocks: they must concatenate onto the same source's part
+        # instead of taking the newline separator below (loop 080c rendered
+        # "the L\nLM" when deltas were joined as blocks). Every other fragment
+        # — tool output, full message, dict frame — finalizes pending delta
+        # parts and starts a new newline-separated part. Sources are stream
+        # namespaces (root graph = `()`), so interleaved subgraph streams keep
+        # their own parts.
+        delta_part_index: dict[tuple[str, ...], int] = {}
+
+        def _append_ai_delta(text: str, source_ns: tuple[str, ...]) -> None:
+            if not text:
+                return
+            idx = delta_part_index.get(source_ns)
+            if idx is not None:
+                chunks[idx] += text
+            else:
+                chunks.append(text)
+                delta_part_index[source_ns] = len(chunks) - 1
+
+        def _append_block(text: str) -> None:
+            delta_part_index.clear()
+            if text:
+                chunks.append(text)
+
         tool_call_count = 0
         subgraph_tool_call_count = 0
         search_calls_total = 0
@@ -3998,9 +4034,9 @@ class Executor:
                         first=max_tool_output_chars // 2,
                         last=max_tool_output_chars // 2,
                     )
-                    chunks.append(truncated)
+                    _append_block(truncated)
                 else:
-                    chunks.append(text_out)
+                    _append_block(text_out)
 
             outcome = generate_outcome_metadata(
                 tool_name,
@@ -4181,7 +4217,7 @@ class Executor:
                             messages.append(rewritten_msg)
                             t = extract_text_from_message_content(rewritten_msg.content)
                             if t:
-                                chunks.append(t)
+                                _append_ai_delta(t, tuple(str(x) for x in _ns_chunk))
                                 last_progress_at = time.perf_counter()
                     elif isinstance(msg0, ToolMessage):
                         modified_msg, tool_update_events = tool_args.promote_tool_message(
@@ -4225,7 +4261,7 @@ class Executor:
                         messages.append(msg)  # Collect chunks for assistant text extraction
                         t = extract_text_from_message_content(msg.content)
                         if t:
-                            chunks.append(t)
+                            _append_ai_delta(t, stream_ns)
                             last_progress_at = time.perf_counter()
                     elif isinstance(msg, AIMessage):
                         if not step_id:
@@ -4243,7 +4279,7 @@ class Executor:
                         messages.append(msg)
                         t = extract_text_from_message_content(msg.content)
                         if t:
-                            chunks.append(t)
+                            _append_ai_delta(t, stream_ns)
                             last_progress_at = time.perf_counter()
                             logger.debug("[AI Message] %s", log_preview(t, chars=150))
 
@@ -4271,7 +4307,7 @@ class Executor:
                             else DEFAULT_TOOL_OUTPUT_CHARS
                         )
                     if len(text_out) > max_tool_output_chars:
-                        chunks.append(
+                        _append_block(
                             preview(
                                 text_out,
                                 mode="chars",
@@ -4280,7 +4316,7 @@ class Executor:
                             )
                         )
                     else:
-                        chunks.append(text_out)
+                        _append_block(text_out)
                     last_progress_at = time.perf_counter()
                 body_preview = log_preview(
                     extract_text_from_message_content(getattr(tm, "content", "")),
@@ -4355,16 +4391,16 @@ class Executor:
 
             if isinstance(chunk, dict) and "model" not in chunk:
                 if "content" in chunk:
-                    chunks.append(str(chunk["content"]))
+                    _append_block(str(chunk["content"]))
                     last_progress_at = time.perf_counter()
                 elif "output" in chunk:
-                    chunks.append(str(chunk["output"]))
+                    _append_block(str(chunk["output"]))
                     last_progress_at = time.perf_counter()
                 elif "text" in chunk:
-                    chunks.append(str(chunk["text"]))
+                    _append_block(str(chunk["text"]))
                     last_progress_at = time.perf_counter()
             elif hasattr(chunk, "content") and not isinstance(chunk, (tuple, dict)):
-                chunks.append(str(chunk.content))
+                _append_block(str(chunk.content))
                 last_progress_at = time.perf_counter()
 
         delegate_final_text = ""

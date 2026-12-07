@@ -142,7 +142,9 @@ async def test_branch_renders_plain_indented_lines() -> None:
         plain = rendered.plain
         g = get_glyphs()
         indent = _card_item_indent()
-        lines = plain.splitlines()
+        # The first row is the blank separator below the title; the message
+        # lines follow it.
+        lines = plain.splitlines()[1:]
         assert len(lines) == 2
         for ln in lines:
             assert ln.startswith(indent)
@@ -151,6 +153,25 @@ async def test_branch_renders_plain_indented_lines() -> None:
             assert g.circle_empty not in ln
         assert lines[0].endswith("First line of the agent message.")
         assert lines[1].endswith("Second line follows.")
+
+
+@pytest.mark.asyncio
+async def test_branch_leads_with_blank_line_below_title() -> None:
+    """A blank line separates the title summary from the agent message branch.
+
+    The branch is expanded below the title row; without the leading blank
+    line the first message line visually merges into the title summary.
+    """
+    async with _ReasonCardHarnessApp(**_REPORT_KWARGS).run_test() as pilot:
+        card = pilot.app.card
+        await pilot.pause()
+
+        rendered = _branch_content(card)
+        plain = rendered.plain
+        # The rendered branch starts with a newline so the first visible row
+        # under the title is blank; the message text starts on the next row.
+        assert plain.startswith("\n")
+        assert plain.splitlines()[1].endswith("The grep found 3 matches in binding.py.")
 
 
 @pytest.mark.asyncio

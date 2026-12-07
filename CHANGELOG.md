@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Per-complexity tool budget tiers (`agent.loop.tool_call_budget_by_complexity`) now scale with expected work — minimal 100 / simple 300 / complex 500 — instead of the flat 500 across all tiers. The complex tier keeps the full 500 headroom of `agent.loop.max_tool_calls_per_step` (still the fallback for unknown-complexity steps), so long-running complex steps are unaffected, while trivial and moderate steps stop earlier.
 
+### Fixed
+
+- Execute-step streamed assistant text no longer renders with mid-word line breaks: the executor's stream collector concatenated AI token deltas with newline separators (as if they were content blocks), so a word split across deltas (e.g. `the L\nLM`) broke mid-word, and hop tails merged without any separator (`processed.Now let me`). Deltas from the same stream source now concatenate directly; tool outputs and dict frames keep newline separation, and CoreAgent hop boundaries (ToolMessages) insert a paragraph separator.
+- Step-completion cognition cards and step-card detail panels now separate the title summary from the associated agent message with a blank line: the reason-card's last-agent-message branch renders one leading blank row below the title, and the step card's detail panel gains a one-row top margin, so the message body no longer visually merges into the title line.
+
 ## [1.4.12] - 2026-12-07
 
 ### Changed

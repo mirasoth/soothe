@@ -248,6 +248,8 @@ class CognitionReasonMessage(Vertical):
         long-form text (the same gray secondary tone as before) indented to
         the card body column — no per-line tree gutter and no circle glyph
         markers. Blank lines are preserved so paragraph structure survives.
+        One leading blank line separates the message from the title summary
+        row above so the two read as distinct blocks.
         """
         text = self._last_agent_message
         if not text:
@@ -262,14 +264,14 @@ class CognitionReasonMessage(Vertical):
         and styled with the muted gray tone used by the step-completed
         footer line, so the expanded content reads as one continuous
         secondary text block, distinct from the foreground title summary.
+        A leading blank line separates the branch from the title row.
         """
         indent = _card_item_indent()
-        parts: list[object] = []
-        for i, ln in enumerate(self._last_agent_message.splitlines()):
-            if i:
-                parts.append("\n")
+        parts: list[object] = [Content.styled("", theme.SECONDARY_TEXT_STYLE)]
+        for ln in self._last_agent_message.splitlines():
+            parts.append("\n")
             parts.append(Content.styled(f"{indent}{ln}", theme.SECONDARY_TEXT_STYLE))
-        return Content.assemble(*parts) if parts else Content("")
+        return Content.assemble(*parts) if len(parts) > 1 else Content("")
 
     def _refresh_dot(self) -> None:
         if self._dot_widget is None:

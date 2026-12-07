@@ -113,7 +113,7 @@ class CognitionStepMessage(Vertical):
     }
 
     CognitionStepMessage .step-detail {
-        margin-top: 0;
+        margin-top: 1;
         color: $text-muted;
         height: auto;
         overflow-x: hidden;
