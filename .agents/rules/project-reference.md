@@ -23,7 +23,7 @@ packages/
 > package has been removed. Rails (LoopRail + Rail Exec) live under
 > `packages/soothe/src/soothe/rails/`; the report-commit judgment pattern
 > and `LoopRailService` runtime are normative in RFC-231. See
-> [IG-779](../../.platonic/impl/IG-779-rfc-autopilot-cleansing-and-mode-alignment.md)
+> [IG-779](../../.platonic/archive/impl/IG-779-rfc-autopilot-cleansing-and-mode-alignment.md)
 > for the full migration mapping.
 
 Do **not** run monorepo format/lint/test/publish against submodule trees. Bump submodule pins / PyPI floors when consuming new upstream versions; release those packages from their repositories.
