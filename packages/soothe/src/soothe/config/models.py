@@ -1142,6 +1142,15 @@ class StrangeLoopConfig(BaseModel):
             raise ValueError(msg)
         return folded
 
+    tool_budget_count_subgraph: bool = Field(
+        default=True,
+        description=(
+            "Whether tool calls executed inside subagents and compiled "
+            "subgraphs draw down the per-step tool budget. Disable to "
+            "budget only root-graph tool calls."
+        ),
+    )
+
     lookup_convergence_threshold: int = Field(
         default=DEFAULT_LOOKUP_CONVERGENCE_THRESHOLD,
         description=(
@@ -1280,6 +1289,12 @@ class StrangeLoopConfig(BaseModel):
         description="Max characters for the detailed execute-step ledger report",
         ge=200,
         le=20000,
+    )
+
+    ledger_max_archived_entries: int = Field(
+        default=2000,
+        ge=0,
+        description="Compacted ledger entries retained in persistence snapshots (0 = unlimited)",
     )
 
     step_brief_hydration_enabled: bool = Field(

@@ -812,6 +812,9 @@ class StrangeLoop:
 
             exec_ledger_cfg = self.config.agent.loop.execute_prompt_ledger
             self._ce.execute_ai_ledger_max_tokens = exec_ledger_cfg.execute_ai_ledger_max_tokens
+            self._ce.ledger.max_archived_entries = (
+                self.config.agent.loop.ledger_max_archived_entries
+            )
 
             ce_instance = self._ce
 

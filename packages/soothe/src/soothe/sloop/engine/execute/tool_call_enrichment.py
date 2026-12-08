@@ -46,7 +46,7 @@ def _chunk_args_dict(chunk: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
-def _backfill_tool_calls_args_from_chunks(msg: BaseMessage) -> BaseMessage:
+def _backfill_args(msg: BaseMessage) -> BaseMessage:
     """Fill empty `tool_calls[].args` from `tool_call_chunks` on the same message.
 
     Some providers emit a terminal `AIMessage` whose `tool_calls` have `{}` while
@@ -132,7 +132,7 @@ def _patch_task_tool_call_dict(
     return patched, True
 
 
-def _enrich_execute_step_task_kwargs_on_message(
+def _enrich_task_kwargs(
     msg: BaseMessage,
     *,
     step_description: str,
@@ -189,7 +189,7 @@ def _enrich_execute_step_task_kwargs_on_message(
     return modified if changed else msg
 
 
-def _stringify_tool_call_chunk_args_on_message(msg: BaseMessage) -> BaseMessage:
+def _stringify_chunk_args(msg: BaseMessage) -> BaseMessage:
     """Ensure `tool_call_chunks[].args` are JSON strings (LangChain wire invariant)."""
     if not isinstance(msg, (AIMessage, AIMessageChunk)):
         return msg
@@ -218,12 +218,12 @@ def _stringify_tool_call_chunk_args_on_message(msg: BaseMessage) -> BaseMessage:
 
 
 __all__ = [
-    "_backfill_tool_calls_args_from_chunks",
+    "_backfill_args",
     "_chunk_args_dict",
     "_coerce_tool_call_args_mapping",
-    "_enrich_execute_step_task_kwargs_on_message",
+    "_enrich_task_kwargs",
     "_patch_task_tool_call_dict",
-    "_stringify_tool_call_chunk_args_on_message",
+    "_stringify_chunk_args",
     "_task_kwargs_have_description",
     "_TASK_KWARG_DESC_KEYS",
 ]

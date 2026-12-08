@@ -171,7 +171,7 @@ class TestAskUserInterruptCase:
             clarification_capture=capture,
             clarification_loop_state_view=_view(),
         )
-        stream = executor._core_agent_astream_with_interrupt_resume(
+        stream = executor._resumable_stream(
             {"messages": []},
             {},
             detector=executor._clarification_detector,
@@ -203,7 +203,7 @@ class TestAskUserInterruptCase:
             clarification_loop_state_view=_view(),
         )
         resume_payload = {"i1": {"answers": ["Option C"]}}
-        stream = executor._core_agent_astream_with_interrupt_resume(
+        stream = executor._resumable_stream(
             {"messages": []},
             {},
             detector=executor._clarification_detector,
@@ -285,7 +285,7 @@ class TestInterruptOnCase:
             clarification_capture=capture,
             clarification_loop_state_view=_view(),
         )
-        stream = executor._core_agent_astream_with_interrupt_resume(
+        stream = executor._resumable_stream(
             {"messages": []},
             {},
             detector=executor._clarification_detector,
@@ -374,7 +374,7 @@ class TestAskUserRoundTripCase:
         )
 
         # Wave 1: the interrupt is captured
-        stream = executor._core_agent_astream_with_interrupt_resume(
+        stream = executor._resumable_stream(
             {"messages": []},
             {},
             detector=executor._clarification_detector,
@@ -388,7 +388,7 @@ class TestAskUserRoundTripCase:
 
         # Simulate the policy answering + the graph re-entering with resume
         resume_payload = {"i1": {"answers": ["postgres"]}}
-        stream2 = executor._core_agent_astream_with_interrupt_resume(
+        stream2 = executor._resumable_stream(
             {"messages": []},
             {},
             detector=executor._clarification_detector,
@@ -429,7 +429,7 @@ class TestInterruptOnRoundTripCase:
         )
 
         # Wave 1: captured
-        stream = executor._core_agent_astream_with_interrupt_resume(
+        stream = executor._resumable_stream(
             {"messages": []},
             {},
             detector=executor._clarification_detector,
@@ -444,7 +444,7 @@ class TestInterruptOnRoundTripCase:
 
         # Simulate the policy approving + graph re-entering
         resume_payload = build_tool_approval_resume_payload("i1", decisions=[{"type": "approve"}])
-        stream2 = executor._core_agent_astream_with_interrupt_resume(
+        stream2 = executor._resumable_stream(
             {"messages": []},
             {},
             detector=executor._clarification_detector,
@@ -471,7 +471,7 @@ class TestInterruptOnRoundTripCase:
             clarification_loop_state_view=_view(),
         )
 
-        stream = executor._core_agent_astream_with_interrupt_resume(
+        stream = executor._resumable_stream(
             {"messages": []},
             {},
             detector=executor._clarification_detector,
@@ -484,7 +484,7 @@ class TestInterruptOnRoundTripCase:
 
         # Reject resume
         resume_payload = build_tool_approval_resume_payload("i2", decisions=[{"type": "reject"}])
-        stream2 = executor._core_agent_astream_with_interrupt_resume(
+        stream2 = executor._resumable_stream(
             {"messages": []},
             {},
             detector=executor._clarification_detector,
@@ -634,7 +634,7 @@ class TestStepIdentityCaptureCase:
             clarification_capture=capture,
             clarification_loop_state_view=_view(),
         )
-        stream = executor._core_agent_astream_with_interrupt_resume(
+        stream = executor._resumable_stream(
             {"messages": []},
             {"configurable": {"thread_id": "loop-1__abc"}},
             detector=executor._clarification_detector,
@@ -667,7 +667,7 @@ class TestStepIdentityCaptureCase:
             clarification_capture=capture,
             clarification_loop_state_view=_view(),
         )
-        stream = executor._core_agent_astream_with_interrupt_resume(
+        stream = executor._resumable_stream(
             {"messages": []},
             {"configurable": {"thread_id": "loop-1__def"}},
             detector=executor._clarification_detector,
@@ -700,7 +700,7 @@ class TestStepIdentityCaptureCase:
             clarification_capture=capture,
             clarification_loop_state_view=_view(),
         )
-        stream = executor._core_agent_astream_with_interrupt_resume(
+        stream = executor._resumable_stream(
             {"messages": []},
             {"configurable": {"thread_id": "t"}},
             detector=executor._clarification_detector,
@@ -788,8 +788,8 @@ class TestCapturedClarificationScoringCase:
 
         step = StepAction(id="step-ask", description="Propose a question using ask_user")
 
-        with patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect):
-            result = await executor._execute_step_collecting_events(step, "thread-1")
+        with patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect):
+            result = await executor._run_step(step, "thread-1")
 
         assert result.step_result is not None
         assert result.step_result.success is True
@@ -832,8 +832,8 @@ class TestCapturedClarificationScoringCase:
 
         step = StepAction(id="step-1", description="run the thing")
 
-        with patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect):
-            result = await executor._execute_step_collecting_events(step, "thread-1")
+        with patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect):
+            result = await executor._run_step(step, "thread-1")
 
         assert result.step_result is not None
         assert result.step_result.success is False
@@ -861,7 +861,7 @@ class TestResumeStreamConfigCase:
         executor = _make_executor(core)
         executor._clarification_resume_answer_payload = {"i1": {"answers": ["run tests"]}}
 
-        stream = executor._core_agent_astream_with_interrupt_resume(
+        stream = executor._resumable_stream(
             {"messages": ["EXECUTION TASK envelope"]},
             {},
             resume_answer_payload=executor._clarification_resume_answer_payload,

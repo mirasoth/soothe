@@ -17,7 +17,11 @@ from soothe.config.constants import DEFAULT_IDENTICAL_TOOL_CALL_THRESHOLD
 from soothe.context.engine import ContextEngine
 from soothe.context.models import GoalNode
 from soothe.context.store_sqlite import SqliteContextPersistence
-from soothe.sloop.engine.execute.executor import Executor, _ActStreamBudget
+from soothe.sloop.engine.execute.executor import (
+    Executor,
+    _ActStreamBudget,
+    _stable_tool_args_key,
+)
 from soothe.sloop.state.schemas import (
     AgentDecision,
     LoopState,
@@ -81,7 +85,7 @@ async def test_three_identical_read_file_calls_trip_breaker() -> None:
     ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
     rows = [
         r
-        async for r in ex._stream_and_collect(fake_stream(), budget=budget, step_id="s0")
+        async for r in ex._collect_stream(fake_stream(), budget=budget, step_id="s0")
         if r.output is not None
     ]
 
@@ -118,7 +122,7 @@ async def test_different_tool_calls_do_not_trip() -> None:
     ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
     rows = [
         r
-        async for r in ex._stream_and_collect(fake_stream(), budget=budget, step_id="s0")
+        async for r in ex._collect_stream(fake_stream(), budget=budget, step_id="s0")
         if r.output is not None
     ]
 
@@ -159,7 +163,7 @@ async def test_breaker_resets_after_different_call() -> None:
     ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
     rows = [
         r
-        async for r in ex._stream_and_collect(fake_stream(), budget=budget, step_id="s0")
+        async for r in ex._collect_stream(fake_stream(), budget=budget, step_id="s0")
         if r.output is not None
     ]
 
@@ -187,7 +191,7 @@ async def test_write_todos_is_exempt() -> None:
     ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
     rows = [
         r
-        async for r in ex._stream_and_collect(fake_stream(), budget=budget, step_id="s0")
+        async for r in ex._collect_stream(fake_stream(), budget=budget, step_id="s0")
         if r.output is not None
     ]
 
@@ -253,9 +257,92 @@ async def test_two_identical_calls_do_not_trip() -> None:
     ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
     rows = [
         r
-        async for r in ex._stream_and_collect(fake_stream(), budget=budget, step_id="s0")
+        async for r in ex._collect_stream(fake_stream(), budget=budget, step_id="s0")
         if r.output is not None
     ]
 
     assert budget.hit_identical_repeat is False
     assert rows[0].main_tool_count == 2
+
+
+@pytest.mark.asyncio
+async def test_three_identical_large_args_trip_breaker() -> None:
+    """Oversized (digest-collapsed) argument values still trip the breaker."""
+    big = "x" * 4096
+    _setup_args(_identical_args(["1", "2", "3", "4"], file_path="/a.ts", content=big))
+    budget = _ActStreamBudget(max_tool_calls_per_step=99)
+    chunks: list = [
+        _tool_msg("write_file", "1", "written"),
+        _tool_msg("write_file", "2", "written"),
+        _tool_msg("write_file", "3", "written"),
+        _tool_msg("write_file", "4", "should not appear"),
+    ]
+
+    async def fake_stream():
+        for c in chunks:
+            yield c
+
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    rows = [
+        r
+        async for r in ex._collect_stream(fake_stream(), budget=budget, step_id="s0")
+        if r.output is not None
+    ]
+
+    assert budget.hit_identical_repeat is True
+    assert rows[0].main_tool_count == DEFAULT_IDENTICAL_TOOL_CALL_THRESHOLD
+    assert "should not appear" not in (rows[0].output or "")
+
+
+@pytest.mark.asyncio
+async def test_large_args_with_different_content_do_not_trip() -> None:
+    """Large argument values that differ only in content are not identical."""
+    _setup_args(
+        {
+            "1": {"content": "a" * 300},
+            "2": {"content": "b" * 300},
+            "3": {"content": "c" * 300},
+        }
+    )
+    budget = _ActStreamBudget(max_tool_calls_per_step=99)
+    chunks: list = [
+        _tool_msg("write_file", "1", "written"),
+        _tool_msg("write_file", "2", "written"),
+        _tool_msg("write_file", "3", "written"),
+    ]
+
+    async def fake_stream():
+        for c in chunks:
+            yield c
+
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    rows = [
+        r
+        async for r in ex._collect_stream(fake_stream(), budget=budget, step_id="s0")
+        if r.output is not None
+    ]
+
+    assert budget.hit_identical_repeat is False
+    assert rows[0].main_tool_count == 3
+
+
+def test_stable_tool_args_key_is_order_independent() -> None:
+    """Key ordering must not affect the structural key."""
+    assert _stable_tool_args_key({"a": 1, "b": "x"}) == _stable_tool_args_key({"b": "x", "a": 1})
+
+
+def test_stable_tool_args_key_distinguishes_value_types() -> None:
+    """Distinct values must produce distinct keys."""
+    assert _stable_tool_args_key({"a": 1}) != _stable_tool_args_key({"a": "1"})
+    assert _stable_tool_args_key({"a": 1}) != _stable_tool_args_key({"a": 2})
+
+
+def test_stable_tool_args_key_collapses_oversized_values_to_digest() -> None:
+    """Values with reprs past the threshold collapse to a blake2b digest."""
+    large = {"v": "y" * 300}
+    key = _stable_tool_args_key(large)
+    assert key[0][1].startswith("#")
+    assert key[0][1] != repr(large["v"])
+    # Same value → same digest; different large value → different digest.
+    assert key == _stable_tool_args_key({"v": "y" * 300})
+    assert key != _stable_tool_args_key({"v": "z" * 300})

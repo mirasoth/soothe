@@ -86,12 +86,12 @@ def format_ssl_certificate_message(exc: BaseException) -> str:
     )
 
 
-def is_recoverable_tool_network_error(exc: BaseException) -> bool:
+def is_transient_error(exc: BaseException) -> bool:
     """True when a tool HTTP failure should be returned to the model, not abort the step."""
     return is_expected_connection_refusal(exc) or is_ssl_certificate_error(exc)
 
 
-def format_tool_network_error(exc: BaseException) -> str:
+def format_transient_error(exc: BaseException) -> str:
     """User-facing message for recoverable tool network errors."""
     if is_ssl_certificate_error(exc):
         return format_ssl_certificate_message(exc)

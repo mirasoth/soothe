@@ -7,7 +7,7 @@ input:
 
 1. ``evaluate_step_deliverable`` — deliverable-gate LLM assess (in retry loop)
 2. ``assess_step_close`` — structured close report for action steps
-3. ``_summarize_step_completion_report`` — cognition summary (parallel path)
+3. ``_summarize_step_report`` — cognition summary (parallel path)
 """
 
 from __future__ import annotations
@@ -129,13 +129,13 @@ class TestClarificationPauseSkipsCompletionLLMCalls:
         )
 
         with (
-            patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect),
+            patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect),
             patch(
                 "soothe.sloop.engine.execute.executor.evaluate_step_deliverable",
                 new=AsyncMock(),
             ) as mock_deliverable,
         ):
-            result = await executor._execute_step_collecting_events(step, "thread-1")
+            result = await executor._run_step(step, "thread-1")
 
         # Deliverable gate LLM call was skipped
         mock_deliverable.assert_not_called()
@@ -178,13 +178,13 @@ class TestClarificationPauseSkipsCompletionLLMCalls:
         )
 
         with (
-            patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect),
+            patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect),
             patch(
                 "soothe.sloop.eval.step_close_report.assess_step_close",
                 new=AsyncMock(),
             ) as mock_close,
         ):
-            result = await executor._execute_step_collecting_events(step, "thread-1")
+            result = await executor._run_step(step, "thread-1")
 
         mock_close.assert_not_called()
         assert result.paused_by_clarification is True
@@ -230,8 +230,8 @@ class TestClarificationPauseSkipsCompletionLLMCalls:
             kind="action",
         )
 
-        with patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect):
-            result = await executor._execute_step_collecting_events(step, "thread-1")
+        with patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect):
+            result = await executor._run_step(step, "thread-1")
 
         # Only one stream pass — the early break prevented a retry
         assert call_count == 1
@@ -239,9 +239,9 @@ class TestClarificationPauseSkipsCompletionLLMCalls:
 
     @pytest.mark.asyncio
     async def test_completion_report_task_skipped_when_paused(self) -> None:
-        """_summarize_step_completion_report is not scheduled when paused.
+        """_summarize_step_report is not scheduled when paused.
 
-        Tests the _execute_parallel path: when _execute_step_collecting_events
+        Tests the _run_wave path: when _run_step
         returns a result with paused_by_clarification=True, the completion-report
         LLM task must not be created.
         """
@@ -260,15 +260,13 @@ class TestClarificationPauseSkipsCompletionLLMCalls:
             paused_by_clarification=True,
         )
 
-        # Mock _execute_step_collecting_events to return the paused result
+        # Mock _run_step to return the paused result
         async def fake_collect(*_args: Any, **_kwargs: Any) -> _ExecuteStepResult:
             return paused_result
 
         with (
-            patch.object(executor, "_execute_step_collecting_events", side_effect=fake_collect),
-            patch.object(
-                executor, "_summarize_step_completion_report", new=AsyncMock()
-            ) as mock_summary,
+            patch.object(executor, "_run_step", side_effect=fake_collect),
+            patch.object(executor, "_summarize_step_report", new=AsyncMock()) as mock_summary,
         ):
             from soothe.sloop.state.schemas import LoopState
 
@@ -276,7 +274,7 @@ class TestClarificationPauseSkipsCompletionLLMCalls:
             state.current_decision = None  # skip thread selection
 
             results = []
-            async for item in executor._execute_parallel(
+            async for item in executor._run_wave(
                 [StepAction(id="step-paused", description="run a command")], state
             ):
                 results.append(item)
@@ -290,6 +288,12 @@ class TestClarificationPauseSkipsCompletionLLMCalls:
         # TUI to mark the card as done and remove it before the resume
         # re-attaches.
         assert not any(isinstance(r, StepExecutionRecord) for r in results)
+        # No ledger row either — the paused step has not finished; the resumed
+        # dispatch writes the single authoritative pair.
+        recorded = [
+            call.args[0] for call in executor._context_engine.ledger.record_message.call_args_list
+        ]
+        assert not any(getattr(m, "step_id", None) == "step-paused" for m in recorded)
 
     @pytest.mark.asyncio
     async def test_completion_report_task_runs_when_not_paused(self) -> None:
@@ -306,16 +310,17 @@ class TestClarificationPauseSkipsCompletionLLMCalls:
             ),
             messages=[AIMessage(content="Done.")],
             paused_by_clarification=False,
+            final_assistant_text="Done.",
         )
 
         async def fake_collect(*_args: Any, **_kwargs: Any) -> _ExecuteStepResult:
             return normal_result
 
         with (
-            patch.object(executor, "_execute_step_collecting_events", side_effect=fake_collect),
+            patch.object(executor, "_run_step", side_effect=fake_collect),
             patch.object(
                 executor,
-                "_summarize_step_completion_report",
+                "_summarize_step_report",
                 new=AsyncMock(
                     return_value=StepCompletionOutput(
                         summary="I did it.", report="Ran the command; output Done."
@@ -329,7 +334,7 @@ class TestClarificationPauseSkipsCompletionLLMCalls:
             state.current_decision = None
 
             results = []
-            async for item in executor._execute_parallel(
+            async for item in executor._run_wave(
                 [StepAction(id="step-ok", description="run a command")], state
             ):
                 results.append(item)
@@ -342,10 +347,15 @@ class TestClarificationPauseSkipsCompletionLLMCalls:
         # TUI can show the step's last agent message under the summary line.
         assert report.last_agent_message == "Done."
         # The detailed report rides only the ledger AI row, never the card.
+        # IG-831 P11: the pair is recorded first with step_report=None and
+        # the report is backfilled onto the row after the drain completes.
         recorded_ai = [
             call.args[0]
             for call in executor._context_engine.ledger.record_message.call_args_list
             if type(call.args[0]).__name__ == "LoopAIMessage"
         ]
         assert recorded_ai
-        assert recorded_ai[0].step_report == "Ran the command; output Done."
+        assert recorded_ai[0].step_report is None
+        executor._context_engine.ledger.set_step_report.assert_called_once_with(
+            "step-ok", "Ran the command; output Done."
+        )

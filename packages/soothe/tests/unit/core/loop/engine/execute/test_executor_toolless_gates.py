@@ -59,13 +59,13 @@ async def test_assess_step_close_skipped_for_toolless_success() -> None:
         )
 
     with (
-        patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect),
+        patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect),
         patch(
             "soothe.sloop.eval.step_close_report.assess_step_close",
             new=AsyncMock(),
         ) as mock_close,
     ):
-        result = await executor._execute_step_collecting_events(_plain_step(), "thread-1")
+        result = await executor._run_step(_plain_step(), "thread-1")
 
     mock_close.assert_not_called()
     assert result.step_result is not None
@@ -92,7 +92,7 @@ async def test_assess_step_close_runs_for_tool_step() -> None:
         )
 
     with (
-        patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect),
+        patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect),
         patch(
             "soothe.sloop.eval.step_close_report.assess_step_close",
             new=AsyncMock(
@@ -106,7 +106,7 @@ async def test_assess_step_close_runs_for_tool_step() -> None:
             ),
         ) as mock_close,
     ):
-        result = await executor._execute_step_collecting_events(_plain_step(), "thread-1")
+        result = await executor._run_step(_plain_step(), "thread-1")
 
     mock_close.assert_awaited_once()
     assert result.step_result is not None
@@ -132,7 +132,7 @@ async def test_assess_step_close_runs_for_failed_toolless_step() -> None:
         )
 
     with (
-        patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect),
+        patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect),
         patch(
             "soothe.sloop.eval.step_close_report.assess_step_close",
             new=AsyncMock(
@@ -146,7 +146,7 @@ async def test_assess_step_close_runs_for_failed_toolless_step() -> None:
             ),
         ) as mock_close,
     ):
-        result = await executor._execute_step_collecting_events(_plain_step(), "thread-1")
+        result = await executor._run_step(_plain_step(), "thread-1")
 
     mock_close.assert_awaited_once()
     assert result.step_result is not None
@@ -164,7 +164,7 @@ async def test_summarize_step_completion_report_skipped_for_toolless() -> None:
 
     result = _ExecuteStepResultForTest(success=True, tool_calls=0, subgraph=0)
 
-    summary = await executor._summarize_step_completion_report(
+    summary = await executor._summarize_step_report(
         _plain_step(), result, SimpleNamespace(thread_id="t1", workspace=None)
     )
 
@@ -194,7 +194,7 @@ async def test_summarize_step_completion_report_runs_for_tool_step() -> None:
         "soothe.sloop.engine.execute.step_completion_report.ainvoke_structured_traced",
         new=invoke,
     ):
-        output = await executor._summarize_step_completion_report(_plain_step(), result, state)
+        output = await executor._summarize_step_report(_plain_step(), result, state)
 
     assert output is not None
     assert output.summary == "I edited the file."
@@ -215,6 +215,7 @@ async def test_step_completion_report_carries_last_agent_message() -> None:
     final_text = "Final answer: the config lives in binding.py."
     result = _ExecuteStepResultForTest(success=True, tool_calls=1, subgraph=0)
     result.messages = [AIMessage(content=final_text)]
+    result.final_assistant_text = final_text
 
     from soothe.sloop.state.schemas import LoopState
 
@@ -225,7 +226,7 @@ async def test_step_completion_report_carries_last_agent_message() -> None:
             return_value={"summary": "I edited the file.", "report": "Edited binding.py."}
         ),
     ):
-        report, step_report = await executor._step_completion_report(_plain_step(), result, state)
+        report, step_report = await executor._step_report_card(_plain_step(), result, state)
 
     assert report is not None
     assert report.summary == "I edited the file."
@@ -248,6 +249,8 @@ class _ExecuteStepResultForTest:
         self.messages: list[Any] = []
         self.delegate_final = ""
         self.output = "done"
+        self.final_assistant_text = ""
+        self.envelope = ""
 
 
 def test_toolless_single_leaf_true_for_single_completed_toolless_node() -> None:

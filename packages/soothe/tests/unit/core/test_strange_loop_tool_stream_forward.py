@@ -20,7 +20,7 @@ from soothe.sloop.engine.execute.graph_interrupt import (
 )
 from soothe.sloop.utils.messages import (
     LoopAIMessageChunk,
-    loop_message_assistant_output_phase,
+    assistant_phase,
 )
 
 # ---------------------------------------------------------------------------
@@ -129,7 +129,7 @@ def test_loop_assistant_chunk_is_forwarded() -> None:
         iteration=1,
     )
     chunk: tuple[tuple[str, ...], str, tuple[object, dict]] = ((), "messages", (msg, {}))
-    assert loop_message_assistant_output_phase(msg) == "goal_completion"
+    assert assistant_phase(msg) == "goal_completion"
     assert _forward_messages_chunk(chunk) is True
 
 
@@ -141,7 +141,7 @@ def test_plan_direct_chunk_is_forwarded() -> None:
         iteration=0,
     )
     chunk: tuple[tuple[str, ...], str, tuple[object, dict]] = ((), "messages", (msg, {}))
-    assert loop_message_assistant_output_phase(msg) == "plan_direct"
+    assert assistant_phase(msg) == "plan_direct"
     assert _forward_messages_chunk(chunk) is True
 
 

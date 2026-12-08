@@ -49,6 +49,7 @@ def _ok_result(step_id: str) -> _ExecuteStepResult:
         ),
         messages=[AIMessage(content="a.md b.md")],
         output="a.md b.md",
+        final_assistant_text="a.md b.md",
     )
 
 
@@ -71,8 +72,8 @@ def test_step_report_survives_compaction_and_dump() -> None:
     assert dump["step_report"] == "Edited api.py; ran 3 tests, all passed."
 
 
-def test_append_parallel_wave_ledger_attaches_step_report() -> None:
-    """A wave report is attached only to its own successful AI row."""
+def test_append_step_ledger_pair_attaches_step_report() -> None:
+    """A step report is attached only to its own successful AI row."""
     ce = _make_ce()
     state = _bound_state(ce)
     ex = Executor(object(), max_parallel_steps=4, context_engine=ce)
@@ -82,9 +83,8 @@ def test_append_parallel_wave_ledger_attaches_step_report() -> None:
     ]
     report = "Listed a.md and b.md; no unresolved items."
 
-    ex._append_parallel_wave_ledger(
-        state, steps, [_ok_result("s1"), RuntimeError("disk full")], {"s1": report}
-    )
+    ex._append_step_ledger_pair(state, steps[0], _ok_result("s1"), step_report=report)
+    ex._append_step_ledger_pair(state, steps[1], RuntimeError("disk full"))
 
     ledger_msgs = ce.ledger.get_messages()
     assert len(ledger_msgs) == 4
@@ -95,15 +95,15 @@ def test_append_parallel_wave_ledger_attaches_step_report() -> None:
 
 
 def test_step_report_absent_without_wave_reports() -> None:
-    """Existing callers with no reports dict keep the old row shape."""
+    """Existing callers with no report keep the old row shape."""
     ce = _make_ce()
     state = _bound_state(ce)
     ex = Executor(object(), max_parallel_steps=4, context_engine=ce)
 
-    ex._append_parallel_wave_ledger(
+    ex._append_step_ledger_pair(
         state,
-        [StepAction(id="s1", description="glob READMEs")],
-        [_ok_result("s1")],
+        StepAction(id="s1", description="glob READMEs"),
+        _ok_result("s1"),
     )
 
     assert ce.ledger.get_messages()[1].step_report is None
@@ -131,7 +131,7 @@ async def test_failed_step_has_no_report() -> None:
 
     invoke = AsyncMock()
     with patch(_BOUNDARY, new=invoke):
-        report, step_report = await ex._step_completion_report(
+        report, step_report = await ex._step_report_card(
             StepAction(id="s1", description="Do the work", kind="action"), result, state
         )
 
@@ -153,7 +153,7 @@ async def test_excluded_steps_have_no_report() -> None:
 
     invoke = AsyncMock()
     with patch(_BOUNDARY, new=invoke):
-        eval_output = await ex._summarize_step_completion_report(
+        eval_output = await ex._summarize_step_report(
             StepAction(id="e1", description="audit", kind="eval"),
             _ok_result("e1"),
             state,
@@ -168,10 +168,10 @@ async def test_excluded_steps_have_no_report() -> None:
             ),
             messages=[AIMessage(content="direct answer")],
         )
-        toolless_output = await ex._summarize_step_completion_report(
+        toolless_output = await ex._summarize_step_report(
             StepAction(id="s1", description="answer", kind="action"), toolless, state
         )
-        display, step_report = await ex._step_completion_report(
+        display, step_report = await ex._step_report_card(
             StepAction(id="s1", description="answer", kind="action"), toolless, state
         )
 

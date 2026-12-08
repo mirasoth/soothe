@@ -32,7 +32,7 @@ async def test_stream_and_collect_namespaced_task_chunk_populates_delegate_final
         yield chunk_ns
 
     executor = Executor(mock_agent)
-    rows = [r async for r in executor._stream_and_collect(fake_stream(), budget=None)]
+    rows = [r async for r in executor._collect_stream(fake_stream(), budget=None)]
     final = rows[-1]
     assert final.output is not None
     assert final.delegate_final.strip() == "Namespaced explore answer."
@@ -61,7 +61,7 @@ async def test_stream_and_collect_joins_task_tool_returns_as_delegate_finals() -
 
     executor = Executor(mock_agent)
     results = []
-    async for row in executor._stream_and_collect(fake_stream(), budget=None):
+    async for row in executor._collect_stream(fake_stream(), budget=None):
         results.append(row)
     assert len(results) == 2  # tuple passthrough + final aggregate
     final = results[-1]
@@ -80,7 +80,7 @@ async def test_record_execute_wave_prefers_delegate_final_over_empty_root_ai() -
     mock_agent = MagicMock()
     executor = Executor(mock_agent)
     state = LoopState(goal="test", thread_id="tid")
-    executor._record_execute_wave_for_finalize(
+    executor._snapshot_wave(
         state,
         [],
         parallel_multi_step=False,
@@ -97,7 +97,7 @@ def test_record_execute_wave_parallel_multi_merges_delegate_finals() -> None:
     executor = Executor(mock_agent)
     state = LoopState(goal="test", thread_id="tid")
     merged = "First delegate.\n\n---\n\nSecond delegate."
-    executor._record_execute_wave_for_finalize(
+    executor._snapshot_wave(
         state,
         [],
         parallel_multi_step=True,
@@ -129,7 +129,7 @@ async def test_stream_and_collect_rewrites_tool_call_ids_to_unified() -> None:
 
     executor = Executor(mock_agent)
     rows: list = []
-    async for row in executor._stream_and_collect(
+    async for row in executor._collect_stream(
         fake_stream(),
         budget=None,
         step_id="GHT-01",
@@ -177,7 +177,7 @@ async def test_stream_and_collect_rewrites_subgraph_tool_ids_to_task_level() -> 
     executor = Executor(mock_agent)
     rows = [
         r
-        async for r in executor._stream_and_collect(
+        async for r in executor._collect_stream(
             fake_stream(),
             budget=None,
             step_id="GHT-01",
@@ -223,7 +223,7 @@ async def test_stream_and_collect_rewrites_tool_call_id_to_unified() -> None:
 
     executor = Executor(mock_agent)
     rewritten_msg: AIMessageChunk | None = None
-    async for chunk in executor._stream_and_collect(
+    async for chunk in executor._collect_stream(
         fake_stream(),
         budget=None,
         step_id="GHT-01",
@@ -253,7 +253,7 @@ async def test_backfill_tool_calls_args_from_chunks_by_index() -> None:
     """Chunks without ``id`` still backfill ``tool_calls`` via ``index``."""
     from langchain_core.messages import AIMessage
 
-    from soothe.sloop.engine.execute.executor import _backfill_tool_calls_args_from_chunks
+    from soothe.sloop.engine.execute.executor import _backfill_args
 
     msg = AIMessage(
         content="",
@@ -268,7 +268,7 @@ async def test_backfill_tool_calls_args_from_chunks_by_index() -> None:
             },
         ],
     )
-    out = _backfill_tool_calls_args_from_chunks(msg)
+    out = _backfill_args(msg)
     assert out.tool_calls[0]["args"]["description"] == "Indexed chunk args"
 
 
@@ -296,7 +296,7 @@ async def test_stream_injects_step_description_on_empty_task_args() -> None:
     executor = Executor(mock_agent)
     rows = [
         r
-        async for r in executor._stream_and_collect(
+        async for r in executor._collect_stream(
             fake_stream(),
             budget=None,
             step_id="JPV-01",
@@ -346,7 +346,7 @@ async def test_stream_preserves_model_task_description_over_step_brief() -> None
     executor = Executor(mock_agent)
     rows = [
         r
-        async for r in executor._stream_and_collect(
+        async for r in executor._collect_stream(
             fake_stream(),
             budget=None,
             step_id="JPV-02",
@@ -396,7 +396,7 @@ async def test_stream_emits_string_tool_call_chunk_args_after_enrich() -> None:
     executor = Executor(mock_agent)
     rows = [
         r
-        async for r in executor._stream_and_collect(
+        async for r in executor._collect_stream(
             fake_stream(),
             budget=None,
             step_id="WAA-04",
@@ -417,7 +417,7 @@ async def test_backfill_tool_calls_args_from_chunks_on_same_message() -> None:
     """Terminal AIMessage with empty tool_calls gets args from tool_call_chunks."""
     from langchain_core.messages import AIMessage
 
-    from soothe.sloop.engine.execute.executor import _backfill_tool_calls_args_from_chunks
+    from soothe.sloop.engine.execute.executor import _backfill_args
 
     msg = AIMessage(
         content="",
@@ -433,7 +433,7 @@ async def test_backfill_tool_calls_args_from_chunks_on_same_message() -> None:
             },
         ],
     )
-    out = _backfill_tool_calls_args_from_chunks(msg)
+    out = _backfill_args(msg)
     assert out.tool_calls[0]["args"]["description"] == "Explore the repo"
 
 
@@ -467,7 +467,7 @@ async def test_subgraph_rewrite_skips_already_unified_step_level_ids() -> None:
     executor = Executor(mock_agent)
     rows = [
         r
-        async for r in executor._stream_and_collect(
+        async for r in executor._collect_stream(
             fake_stream(),
             budget=None,
             step_id="EZJ-07",
@@ -501,7 +501,7 @@ async def test_stream_and_collect_rewrites_root_tool_message_to_unified_id() -> 
 
     executor = Executor(mock_agent)
     rows: list = []
-    async for row in executor._stream_and_collect(
+    async for row in executor._collect_stream(
         fake_stream(),
         budget=None,
         step_id="GHT-01",
@@ -547,7 +547,7 @@ async def test_stream_and_collect_logs_tool_call_args_from_index_chunk(
 
     executor = Executor(MagicMock())
     caplog.set_level(logging.DEBUG, logger="soothe.sloop.engine.execute.executor")
-    async for _row in executor._stream_and_collect(
+    async for _row in executor._collect_stream(
         fake_stream(),
         budget=None,
         step_id="STP-01",
@@ -589,7 +589,7 @@ async def test_stream_and_collect_emits_late_tool_call_update_on_tool_message() 
 
     executor = Executor(MagicMock())
     custom_payloads: list[dict] = []
-    async for chunk in executor._stream_and_collect(
+    async for chunk in executor._collect_stream(
         fake_stream(),
         budget=None,
         step_id="YJH-01",
@@ -637,7 +637,7 @@ async def test_stream_and_collect_counts_execute_namespace_tool_message() -> Non
     executor = Executor(MagicMock())
     custom_payloads: list[dict] = []
     final = None
-    async for chunk in executor._stream_and_collect(
+    async for chunk in executor._collect_stream(
         fake_stream(),
         budget=None,
         step_id="EMV-b4a35046",
@@ -701,7 +701,7 @@ async def test_stream_and_collect_logs_tool_call_args_from_invocation_registry(
 
     executor = Executor(MagicMock())
     caplog.set_level(logging.DEBUG, logger="soothe.sloop.engine.execute.executor")
-    async for _row in executor._stream_and_collect(
+    async for _row in executor._collect_stream(
         fake_stream(),
         budget=None,
         step_id="STP-01",
@@ -741,7 +741,7 @@ async def test_stream_and_collect_logs_tool_call_args(caplog: pytest.LogCaptureF
 
     executor = Executor(MagicMock())
     caplog.set_level(logging.DEBUG, logger="soothe.sloop.engine.execute.executor")
-    async for _row in executor._stream_and_collect(
+    async for _row in executor._collect_stream(
         fake_stream(),
         budget=None,
         step_id="STP-01",
@@ -784,7 +784,7 @@ async def test_stream_and_collect_logs_write_todos_update(caplog: pytest.LogCapt
 
     executor = Executor(MagicMock())
     caplog.set_level(logging.DEBUG, logger="soothe.sloop.engine.execute.executor")
-    async for _row in executor._stream_and_collect(
+    async for _row in executor._collect_stream(
         fake_stream(),
         budget=None,
         step_id="STP-01",
@@ -851,7 +851,7 @@ async def test_stream_and_collect_assigns_task_idx_per_subgraph_namespace() -> N
 
     executor = Executor(mock_agent)
     rewritten_ids: list[str] = []
-    async for chunk in executor._stream_and_collect(
+    async for chunk in executor._collect_stream(
         fake_stream(),
         budget=None,
         step_id="WAV-01",
@@ -895,7 +895,7 @@ async def test_stream_and_collect_emits_subgraph_placeholder_wire_update() -> No
 
     executor = Executor(mock_agent)
     wire_chunks: list[_StreamCollectChunk] = []
-    async for chunk_out in executor._stream_and_collect(
+    async for chunk_out in executor._collect_stream(
         fake_stream(),
         budget=None,
         step_id="JNA-02",
@@ -917,7 +917,7 @@ def test_record_execute_wave_parallel_multi_clears_when_no_delegate() -> None:
     mock_agent = MagicMock()
     executor = Executor(mock_agent)
     state = LoopState(goal="test", thread_id="tid")
-    executor._record_execute_wave_for_finalize(
+    executor._snapshot_wave(
         state,
         [],
         parallel_multi_step=True,

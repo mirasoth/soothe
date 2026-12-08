@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from soothe.sloop.engine.execute.step_predecessor_context import (
-    build_dependent_execution_hints,
     build_prior_step_evidence,
+    dependent_hints,
     step_needs_brief_hydration,
     template_hydrate_step_brief,
 )
@@ -125,7 +125,7 @@ def test_build_prior_steps_summaries_from_ledger_and_results() -> None:
 
 
 def test_build_dependent_execution_hints_includes_no_rediscovery_instruction() -> None:
-    hints = build_dependent_execution_hints(
+    hints = dependent_hints(
         StepAction(id="02", description="Fix failures", dependencies=["01"]),
         has_predecessor_evidence=True,
         expected_output="All checks pass",

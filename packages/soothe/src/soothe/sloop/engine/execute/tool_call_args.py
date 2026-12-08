@@ -116,10 +116,10 @@ def _record_from_ai_message(
         return
 
     from soothe.sloop.engine.execute.tool_call_enrichment import (
-        _backfill_tool_calls_args_from_chunks,
+        _backfill_args,
     )
 
-    filled = _backfill_tool_calls_args_from_chunks(msg)
+    filled = _backfill_args(msg)
     sid = str(step_id).strip()
     for tc in getattr(filled, "tool_calls", None) or []:
         if not isinstance(tc, dict):

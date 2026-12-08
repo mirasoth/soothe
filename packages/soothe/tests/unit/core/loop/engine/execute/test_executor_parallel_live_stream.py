@@ -55,7 +55,7 @@ async def test_execute_parallel_yields_stream_events_before_all_steps_finish() -
         return _ExecuteStepResult(events=[event], step_result=result)
 
     executor = Executor(MagicMock(), max_parallel_steps=4, context_engine=_make_ce())
-    executor._execute_step_collecting_events = fake_collect  # type: ignore[method-assign]
+    executor._run_step = fake_collect  # type: ignore[method-assign]
 
     state = LoopState(goal="g", thread_id="t-par", iteration=0, max_iterations=4)
     steps = [
@@ -69,7 +69,7 @@ async def test_execute_parallel_yields_stream_events_before_all_steps_finish() -
     loop = asyncio.get_running_loop()
     start = loop.time()
 
-    async for item in executor._execute_parallel(steps, state):
+    async for item in executor._run_wave(steps, state):
         seen.append(item)
         if first_tool_at is None and isinstance(item, tuple) and item[1] == "messages":
             first_tool_at = loop.time() - start
@@ -89,7 +89,11 @@ async def test_execute_parallel_yields_stream_events_before_all_steps_finish() -
 
 @pytest.mark.asyncio
 async def test_execute_parallel_ledger_uses_step_id_when_completion_order_differs() -> None:
-    """Ledger rows align to plan step order via step_id, not completion order."""
+    """Ledger rows carry the right step_id regardless of completion order.
+
+    Pairs append in completion order (per-step writes), so consumers must key
+    on `step_id`, not row position.
+    """
     order: list[str] = []
 
     async def fake_collect(
@@ -117,7 +121,7 @@ async def test_execute_parallel_ledger_uses_step_id_when_completion_order_differ
         return _ExecuteStepResult(step_result=result)
 
     executor = Executor(MagicMock(), max_parallel_steps=4, context_engine=_make_ce())
-    executor._execute_step_collecting_events = fake_collect  # type: ignore[method-assign]
+    executor._run_step = fake_collect  # type: ignore[method-assign]
 
     ce = _make_ce()
     from soothe.context.models import GoalNode
@@ -133,19 +137,26 @@ async def test_execute_parallel_ledger_uses_step_id_when_completion_order_differ
         StepAction(id="second", description="fast second in plan"),
     ]
 
-    async for _ in executor._execute_parallel(steps, state):
+    async for _ in executor._run_wave(steps, state):
         pass
 
     assert order[0] == "second"
-    # Check CE ledger directly
+    # Check CE ledger directly: pairs in completion order, tagged by step_id.
     ledger_msgs = ce.ledger.get_messages()
     assert len(ledger_msgs) == 4
-    assert ledger_msgs[0].content.startswith("EXECUTION TASK:\n")
-    assert "slow first in plan" in ledger_msgs[0].content
-    assert getattr(ledger_msgs[0], "step_id", None) == "first"
-    assert ledger_msgs[2].content.startswith("EXECUTION TASK:\n")
-    assert "fast second in plan" in ledger_msgs[2].content
-    assert getattr(ledger_msgs[2], "step_id", None) == "second"
+    assert [getattr(m, "step_id", None) for m in ledger_msgs] == [
+        "second",
+        "second",
+        "first",
+        "first",
+    ]
+    human_by_step = {
+        getattr(m, "step_id", None): m
+        for m in ledger_msgs
+        if getattr(m, "phase", None) == "execute_step" and m.content.startswith("EXECUTION TASK:\n")
+    }
+    assert "fast second in plan" in human_by_step["second"].content
+    assert "slow first in plan" in human_by_step["first"].content
 
 
 @pytest.mark.asyncio
@@ -176,7 +187,7 @@ async def test_execute_parallel_propagates_graph_interrupt_instead_of_hanging() 
         raise AssertionError("unreachable")
 
     executor = Executor(MagicMock(), max_parallel_steps=4, context_engine=_make_ce())
-    executor._execute_step_collecting_events = fake_collect  # type: ignore[method-assign]
+    executor._run_step = fake_collect  # type: ignore[method-assign]
 
     state = LoopState(goal="g", thread_id="t-int", iteration=0, max_iterations=4)
     steps = [
@@ -185,7 +196,7 @@ async def test_execute_parallel_propagates_graph_interrupt_instead_of_hanging() 
     ]
 
     with pytest.raises(GraphInterrupt):
-        async for _item in executor._execute_parallel(steps, state):
+        async for _item in executor._run_wave(steps, state):
             pass
 
 
@@ -208,7 +219,7 @@ async def test_execute_parallel_step_cancellation_ends_wave() -> None:
         raise AssertionError("unreachable")
 
     executor = Executor(MagicMock(), max_parallel_steps=4, context_engine=_make_ce())
-    executor._execute_step_collecting_events = fake_collect  # type: ignore[method-assign]
+    executor._run_step = fake_collect  # type: ignore[method-assign]
 
     state = LoopState(goal="g", thread_id="t-cancel", iteration=0, max_iterations=4)
     steps = [
@@ -217,5 +228,5 @@ async def test_execute_parallel_step_cancellation_ends_wave() -> None:
     ]
 
     with pytest.raises(asyncio.CancelledError):
-        async for _item in executor._execute_parallel(steps, state):
+        async for _item in executor._run_wave(steps, state):
             pass

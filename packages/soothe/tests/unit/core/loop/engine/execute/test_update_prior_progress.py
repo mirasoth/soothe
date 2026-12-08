@@ -1,6 +1,6 @@
 """Unit tests for Executor._update_prior_progress.
 
-Payloads mirror production: ``Executor._stream_and_collect`` returns a
+Payloads mirror production: ``Executor._collect_stream`` returns a
 ``_ExecuteStepResult`` dataclass containing ``messages`` list with
 ``AIMessage``/``AIMessageChunk`` only — ``ToolMessage`` instances are routed
 into outcome/budget accounting and intentionally excluded from the list.
@@ -526,22 +526,6 @@ def test_streamed_chunks_without_ids_fall_back_to_index() -> None:
     ex._update_prior_progress(state, steps, [payload])
     assert state.prior_progress.tool_calls[0].name == "read_file"
     assert state.prior_progress.tool_calls[0].head == "README.md"
-
-
-def test_called_from_append_parallel_wave_ledger() -> None:
-    ex = _executor()
-    state = LoopState(goal="g", thread_id="t1", iteration=0)
-    steps = [StepAction(id="s1", description="x", expected_output="y")]
-    payloads = [
-        _ok_payload(
-            final_text="found 1234",
-            tool_calls=[{"name": "run_command", "args": {"command": "x"}, "id": "a"}],
-        )
-    ]
-    ex._append_parallel_wave_ledger(state, steps, payloads)
-    assert state.prior_progress is not None
-    assert state.prior_progress.steps_completed == 1
-    assert state.prior_progress.tool_calls[0].name == "run_command"
 
 
 def test_step_summary_truncates_long_full_description() -> None:

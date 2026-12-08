@@ -9,7 +9,7 @@ from langchain_core.messages import AIMessage
 
 from soothe.sloop.engine.execute.executor import Executor
 from soothe.sloop.engine.execute.step_completion_report import (
-    summarize_step_completion_report,
+    summarize_step_report,
 )
 from soothe.sloop.engine.execute.step_wave_types import _ExecuteStepResult
 from soothe.sloop.state.schemas import StepAction, StepExecutionRecord
@@ -28,7 +28,7 @@ def _output(
 async def test_summarize_step_completion_report_returns_structured_output() -> None:
     invoke = AsyncMock(return_value=_output(report="Edited api.py; ran 3 tests, all passed."))
     with patch(_BOUNDARY, new=invoke):
-        result = await summarize_step_completion_report(
+        result = await summarize_step_report(
             human_content="EXECUTION TASK:\nReview API docs",
             ai_content="Here is the API summary.",
             outcome_content="tool calls: read_file(api.py)",
@@ -56,7 +56,7 @@ async def test_summarize_step_completion_report_returns_structured_output() -> N
 async def test_summarize_step_completion_report_does_not_truncate_summary() -> None:
     long_text = " ".join(f"word{i}" for i in range(60))
     with patch(_BOUNDARY, new=AsyncMock(return_value=_output(summary=long_text))):
-        result = await summarize_step_completion_report(
+        result = await summarize_step_report(
             human_content="EXECUTION TASK:\ndo work",
             ai_content="done",
             fast_model=MagicMock(),
@@ -72,7 +72,7 @@ async def test_summarize_step_completion_report_discards_runaway_reply() -> None
     """A reply far past the budget (model continued the step output) is dropped."""
     runaway = " ".join(f"word{i}" for i in range(400))
     with patch(_BOUNDARY, new=AsyncMock(return_value=_output(summary=runaway))):
-        result = await summarize_step_completion_report(
+        result = await summarize_step_report(
             human_content="EXECUTION TASK:\ndo work",
             ai_content="done",
             fast_model=MagicMock(),
@@ -86,7 +86,7 @@ async def test_summarize_step_completion_report_discards_runaway_reply() -> None
 async def test_summarize_step_completion_report_clips_report_at_char_limit() -> None:
     long_report = " ".join(f"word{i}" for i in range(600))
     with patch(_BOUNDARY, new=AsyncMock(return_value=_output(report=long_report))):
-        result = await summarize_step_completion_report(
+        result = await summarize_step_report(
             human_content="EXECUTION TASK:\ndo work",
             ai_content="done",
             fast_model=MagicMock(),
@@ -108,7 +108,7 @@ async def test_summarize_step_completion_report_uses_config_limits() -> None:
     config.agent.loop.step_completion_report_max_chars = 500
 
     with patch(_BOUNDARY, new=invoke):
-        await summarize_step_completion_report(
+        await summarize_step_report(
             human_content="EXECUTION TASK:\ndo work",
             ai_content="done",
             fast_model=MagicMock(),
@@ -123,7 +123,7 @@ async def test_summarize_step_completion_report_uses_config_limits() -> None:
 async def test_summarize_step_completion_report_defaults_to_10k_chars() -> None:
     invoke = AsyncMock(return_value=_output())
     with patch(_BOUNDARY, new=invoke):
-        await summarize_step_completion_report(
+        await summarize_step_report(
             human_content="EXECUTION TASK:\ndo work",
             ai_content="done",
             fast_model=MagicMock(),
@@ -136,7 +136,7 @@ async def test_summarize_step_completion_report_defaults_to_10k_chars() -> None:
 async def test_summarize_step_completion_report_empty_pair_returns_none() -> None:
     invoke = AsyncMock()
     with patch(_BOUNDARY, new=invoke):
-        result = await summarize_step_completion_report(
+        result = await summarize_step_report(
             human_content="",
             ai_content="",
             fast_model=MagicMock(),
@@ -150,7 +150,7 @@ async def test_summarize_step_completion_report_empty_pair_returns_none() -> Non
 @pytest.mark.asyncio
 async def test_summarize_step_completion_report_llm_failure_returns_none() -> None:
     with patch(_BOUNDARY, new=AsyncMock(side_effect=RuntimeError("boom"))):
-        result = await summarize_step_completion_report(
+        result = await summarize_step_report(
             human_content="EXECUTION TASK:\ndo work",
             ai_content="done",
             fast_model=MagicMock(),
@@ -197,9 +197,7 @@ async def test_executor_skips_summary_for_eval_steps() -> None:
 
     invoke = AsyncMock()
     with patch(_BOUNDARY, new=invoke):
-        output = await executor._summarize_step_completion_report(
-            step, _step_result("EVAL-01"), MagicMock()
-        )
+        output = await executor._summarize_step_report(step, _step_result("EVAL-01"), MagicMock())
 
     assert output is None
     invoke.assert_not_called()
@@ -219,9 +217,7 @@ async def test_executor_summarizes_action_steps_with_tools() -> None:
 
     invoke = AsyncMock(return_value=_output(report="Edited handler.py; verify_finally green."))
     with patch(_BOUNDARY, new=invoke):
-        output = await executor._summarize_step_completion_report(
-            step, _step_result("ACT-01"), MagicMock()
-        )
+        output = await executor._summarize_step_report(step, _step_result("ACT-01"), MagicMock())
 
     assert output is not None
     assert output.summary == "I finished reviewing the API docs."

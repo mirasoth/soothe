@@ -16,7 +16,7 @@ from soothe.sloop.engine.execute.graph_interrupt import (
 )
 from soothe.sloop.engine.execute.step_wave_types import (
     StreamEvent,
-    _append_parallel_stream_event,
+    _fan_out_event,
 )
 
 
@@ -26,7 +26,7 @@ def test_append_parallel_stream_event_skips_events_list_when_live_queue() -> Non
     queue: asyncio.Queue[StreamEvent] = asyncio.Queue()
     wire: StreamEvent = ((), "custom", {"type": "tool_call_update"})
 
-    _append_parallel_stream_event(events, wire, queue)
+    _fan_out_event(events, wire, queue)
 
     assert events == []
     assert queue.get_nowait() == wire
@@ -37,7 +37,7 @@ def test_append_parallel_stream_event_retains_events_without_live_queue() -> Non
     events: list[StreamEvent] = []
     wire: StreamEvent = ((), "custom", {"type": "tool_call_update"})
 
-    _append_parallel_stream_event(events, wire, None)
+    _fan_out_event(events, wire, None)
 
     assert events == [wire]
 
@@ -53,7 +53,7 @@ async def test_stream_and_collect_forwards_step_heartbeat_custom_event() -> None
     executor = Executor(MagicMock())
     wire_rows = [
         row
-        async for row in executor._stream_and_collect(fake_stream(), step_id="S1")
+        async for row in executor._collect_stream(fake_stream(), step_id="S1")
         if row.event is not None
     ]
 
@@ -99,7 +99,7 @@ async def test_stream_and_collect_stamps_step_id_into_message_metadata() -> None
     executor = Executor(MagicMock())
     wire_rows = [
         row
-        async for row in executor._stream_and_collect(fake_stream(), step_id="NMF-01")
+        async for row in executor._collect_stream(fake_stream(), step_id="NMF-01")
         if row.event is not None
     ]
 
@@ -117,7 +117,7 @@ async def test_stream_and_collect_stamps_step_id_into_message_metadata() -> None
 async def test_interrupt_resume_emits_raw_tuple_on_heartbeat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """heartbeat must be a LangGraph tuple for ``_stream_and_collect`` to wrap it."""
+    """heartbeat must be a LangGraph tuple for ``_collect_stream`` to wrap it."""
     monkeypatch.setattr(
         "soothe.sloop.engine.execute.graph_interrupt._STREAM_HEARTBEAT_INTERVAL_S",
         0.15,
@@ -132,7 +132,7 @@ async def test_interrupt_resume_emits_raw_tuple_on_heartbeat(
     mock_agent.execution_astream = MagicMock(return_value=blocking_stream())
     executor = Executor(mock_agent)
 
-    stream = executor._core_agent_astream_with_interrupt_resume(
+    stream = executor._resumable_stream(
         {"messages": []},
         {},
         step_id="HB-01",
@@ -193,7 +193,7 @@ async def test_interrupt_resume_dispatch_idle_disabled_without_config(
     mock_agent.can_read_graph_state = False
     executor = Executor(mock_agent)
 
-    stream = executor._core_agent_astream_with_interrupt_resume(
+    stream = executor._resumable_stream(
         {"messages": []},
         {},
         step_id="S-01",
@@ -251,7 +251,7 @@ async def test_interrupt_resume_uses_config_dispatch_idle(
     config.agent.loop.dispatch_idle_seconds = 120
     executor = Executor(mock_agent, config=config)
 
-    stream = executor._core_agent_astream_with_interrupt_resume(
+    stream = executor._resumable_stream(
         {"messages": []},
         {},
         step_id="S-01",
@@ -291,7 +291,7 @@ async def test_stream_and_collect_suppresses_wire_for_pre_streamed_ai_message() 
     executor = Executor(MagicMock())
     wire_events = [
         row
-        async for row in executor._stream_and_collect(
+        async for row in executor._collect_stream(
             fake_stream(),
             step_id="S1",
             pre_streamed_message_ids=frozenset({"ai-pre-interrupt"}),
@@ -323,7 +323,7 @@ async def test_stream_and_collect_emits_wire_when_not_pre_streamed() -> None:
     executor = Executor(MagicMock())
     wire_events = [
         row
-        async for row in executor._stream_and_collect(
+        async for row in executor._collect_stream(
             fake_stream(),
             step_id="S1",
             pre_streamed_message_ids=frozenset({"some-other-id"}),
@@ -355,7 +355,7 @@ async def test_stream_and_collect_no_suppression_without_checkpoint_ids() -> Non
     executor = Executor(MagicMock())
     wire_events = [
         row
-        async for row in executor._stream_and_collect(
+        async for row in executor._collect_stream(
             fake_stream(),
             step_id="S1",
         )
@@ -383,9 +383,7 @@ async def test_stream_and_collect_concatenates_token_deltas_without_newlines() -
             yield ((), "messages", (AIMessageChunk(content=delta), {}))
 
     executor = Executor(MagicMock())
-    final = [
-        row async for row in executor._stream_and_collect(fake_stream()) if row.output is not None
-    ]
+    final = [row async for row in executor._collect_stream(fake_stream()) if row.output is not None]
 
     assert final
     assert final[-1].output == "I'll start by exploring the LLM summary"
@@ -405,9 +403,7 @@ async def test_stream_and_collect_separates_ai_text_from_tool_output() -> None:
         )
 
     executor = Executor(MagicMock())
-    final = [
-        row async for row in executor._stream_and_collect(fake_stream()) if row.output is not None
-    ]
+    final = [row async for row in executor._collect_stream(fake_stream()) if row.output is not None]
 
     assert final
     assert final[-1].output == "Reading the file now.\nfile body"
@@ -425,9 +421,7 @@ async def test_stream_and_collect_separates_ai_deltas_across_tool_boundary() -> 
         yield ((), "messages", (AIMessageChunk(content=" narration."), {}))
 
     executor = Executor(MagicMock())
-    final = [
-        row async for row in executor._stream_and_collect(fake_stream()) if row.output is not None
-    ]
+    final = [row async for row in executor._collect_stream(fake_stream()) if row.output is not None]
 
     assert final
     assert final[-1].output == "First hop narration.\nresult\nSecond hop narration."
@@ -445,7 +439,7 @@ def test_assemble_assistant_text_concatenates_chunks_within_hop() -> None:
         AIMessageChunk(content="Now let me"),
         AIMessageChunk(content=" continue."),
     ]
-    text = executor._assemble_assistant_text_from_stream_messages(messages)
+    text = executor._assemble_assistant_text(messages)
     assert text == "Processed the input.\n\nNow let me continue."
 
 
@@ -458,5 +452,5 @@ def test_assemble_assistant_text_prefers_longer_final_ai_message() -> None:
         AIMessageChunk(content="short"),
         AIMessage(content="The full final answer with complete detail."),
     ]
-    text = executor._assemble_assistant_text_from_stream_messages(messages)
+    text = executor._assemble_assistant_text(messages)
     assert text == "The full final answer with complete detail."

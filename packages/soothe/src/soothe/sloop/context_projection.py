@@ -85,9 +85,9 @@ class LoopContextProjector:
             :class:`ProjectedContext` with ordered history messages and flags.
         """
         from soothe.prompts.plan_ledger_projection import (
-            project_execute_step_graph_input,
+            has_completion_unit,
+            project_execute_input,
             project_loop_messages_for_synthesis,
-            projected_ledger_has_goal_completion,
         )
 
         cfg = plan_cfg if plan_cfg is not None else self._plan_cfg()
@@ -98,7 +98,7 @@ class LoopContextProjector:
         )
 
         if spec.phase == "execute":
-            projected = project_execute_step_graph_input(
+            projected = project_execute_input(
                 loop_messages,
                 state=spec.state,
                 step=spec.step,
@@ -122,7 +122,7 @@ class LoopContextProjector:
         messages = [*preamble, *tail]
         return ProjectedContext(
             messages=messages,
-            completion_in_ledger=projected_ledger_has_goal_completion(messages),
+            completion_in_ledger=has_completion_unit(messages),
         )
 
     def _plan_cfg(self) -> Any:

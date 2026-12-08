@@ -41,8 +41,8 @@ from soothe.sloop.engine.execute.graph_interrupt import (
 )
 from soothe.sloop.utils.events import LoopAgentReasonEvent
 from soothe.sloop.utils.messages import (
+    assistant_phase,
     loop_assistant_messages_chunk,
-    loop_message_assistant_output_phase,
 )
 from soothe.sloop.utils.plan_action_text import resolve_plan_action_text
 from soothe.sloop.utils.routing_scope import build_routing_classification, parse_intake_scope
@@ -398,7 +398,7 @@ def _ai_chunk_has_actionable_payload(msg: object) -> bool:
     """True when an AI message should be forwarded (text, tools, usage, or loop phase)."""
     from langchain_core.messages import AIMessage, AIMessageChunk
 
-    if loop_message_assistant_output_phase(msg) is not None:
+    if assistant_phase(msg) is not None:
         return True
     if _message_has_tool_invocation_metadata(msg):
         return True
@@ -414,7 +414,7 @@ def _ai_chunk_has_actionable_payload(msg: object) -> bool:
         ak = getattr(msg, "additional_kwargs", None) or {}
         return bool(str(ak.get("reasoning_content") or "").strip())
     if isinstance(msg, dict):
-        if loop_message_assistant_output_phase(msg) is not None:
+        if assistant_phase(msg) is not None:
             return True
         if _message_has_tool_invocation_metadata(msg):
             return True

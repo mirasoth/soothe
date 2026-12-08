@@ -98,7 +98,7 @@ async def test_multi_dep_step_uses_ledger_projection() -> None:
     )
     executor = Executor(mock_agent, checkpointer=mock_checkpointer)
 
-    await executor._execute_step_collecting_events(
+    await executor._run_step(
         step_c,
         "logical-t",
         loop_state=state,
@@ -164,7 +164,7 @@ async def test_singleton_dependent_step_uses_fresh_thread_and_ledger_projection(
     )
     executor = Executor(mock_agent, checkpointer=mock_checkpointer)
 
-    await executor._execute_step_collecting_events(
+    await executor._run_step(
         step_b,
         "logical-t",
         loop_state=state,
@@ -206,7 +206,7 @@ async def test_no_dep_step_forks_from_main_thread() -> None:
     )
     executor = Executor(mock_agent, checkpointer=mock_checkpointer)
 
-    await executor._execute_step_collecting_events(
+    await executor._run_step(
         step,
         "logical-t",
         loop_state=state,
@@ -233,7 +233,7 @@ async def test_step_without_loop_state_uses_main_thread() -> None:
     )
     executor = Executor(mock_agent, checkpointer=mock_checkpointer)
 
-    await executor._execute_step_collecting_events(
+    await executor._run_step(
         step,
         "logical-t",
         loop_state=None,
@@ -276,7 +276,7 @@ async def test_multi_dep_replays_predecessor_ledger_rows() -> None:
     )
     executor = Executor(mock_agent, checkpointer=mock_checkpointer)
 
-    await executor._execute_step_collecting_events(
+    await executor._run_step(
         step_c,
         "logical-t",
         loop_state=state,
@@ -304,7 +304,7 @@ async def test_execute_envelope_uses_logical_thread_id() -> None:
     state = LoopState(goal="g", thread_id="logical-t", current_decision=decision, loop_messages=[])
     executor = Executor(mock_agent, checkpointer=mock_checkpointer)
 
-    await executor._execute_step_collecting_events(
+    await executor._run_step(
         step,
         "logical-t",
         loop_state=state,
@@ -337,7 +337,7 @@ async def test_step_without_current_decision_uses_main_thread() -> None:
     )
     executor = Executor(mock_agent, checkpointer=mock_checkpointer)
 
-    await executor._execute_step_collecting_events(
+    await executor._run_step(
         step_b,
         "logical-t",
         loop_state=state,
@@ -382,7 +382,7 @@ async def test_multi_dep_projects_predecessor_ledger_without_threadfork_log(
     )
     executor = Executor(mock_agent, checkpointer=mock_checkpointer)
 
-    await executor._execute_step_collecting_events(
+    await executor._run_step(
         step_c,
         "logical-t",
         loop_state=state,
@@ -424,7 +424,7 @@ async def test_hydrate_dependent_steps_skips_when_predecessor_ledger_projects() 
     )
     executor = Executor(_make_mock_agent())
 
-    await executor._hydrate_dependent_steps_before_wave([step_b], state, decision)
+    await executor._hydrate_dependents([step_b], state, decision)
 
     assert step_b.full_description is None
 
@@ -466,7 +466,7 @@ async def test_hydrate_dependent_steps_embeds_evidence_when_no_ledger() -> None:
     )
     executor = Executor(_make_mock_agent())
 
-    await executor._hydrate_dependent_steps_before_wave([step_b], state, decision)
+    await executor._hydrate_dependents([step_b], state, decision)
 
     assert step_b.full_description
     assert "F821" in step_b.full_description
@@ -503,7 +503,7 @@ async def test_hydrate_dependent_steps_skipped_when_disabled() -> None:
     )
     executor = Executor(_make_mock_agent(), config=cfg)
 
-    await executor._hydrate_dependent_steps_before_wave([step], state, decision)
+    await executor._hydrate_dependents([step], state, decision)
 
     assert step.full_description is None
 
@@ -550,7 +550,7 @@ async def test_continue_loop_bootstrap_projects_goal_completion_ledger() -> None
         iteration=0,
     )
 
-    await Executor._execute_step_collecting_events(
+    await Executor._run_step(
         Executor(mock_agent),
         step,
         "logical-t",

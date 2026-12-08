@@ -67,8 +67,8 @@ class TestExecutorActionRetry:
             requires_tool_use=True,
         )
 
-        with patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect):
-            result = await executor._execute_step_collecting_events(step, "thread-weather")
+        with patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect):
+            result = await executor._run_step(step, "thread-weather")
 
         assert call_count == 2
         assert result.step_result is not None
@@ -110,8 +110,8 @@ class TestExecutorActionRetry:
             requires_tool_use=True,
         )
 
-        with patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect):
-            result = await executor._execute_step_collecting_events(step, "thread-weather")
+        with patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect):
+            result = await executor._run_step(step, "thread-weather")
 
         assert call_count == 1
         assert result.step_result is not None
@@ -150,8 +150,8 @@ class TestExecutorActionRetry:
             requires_tool_use=False,
         )
 
-        with patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect):
-            result = await executor._execute_step_collecting_events(step, "thread-math")
+        with patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect):
+            result = await executor._run_step(step, "thread-math")
 
         assert call_count == 1
         assert result.step_result is not None
@@ -203,8 +203,8 @@ class TestExecutorActionRetry:
             requires_tool_use=True,
         )
 
-        with patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect):
-            result = await executor._execute_step_collecting_events(step, "thread-weather")
+        with patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect):
+            result = await executor._run_step(step, "thread-weather")
 
         assert result.output == "Shanghai: sunny"
         assert "Let me fetch" not in (result.output or "")

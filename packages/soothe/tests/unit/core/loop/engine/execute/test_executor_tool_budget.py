@@ -31,6 +31,17 @@ from soothe.sloop.relay.inbox import RelayInbox
 from soothe.sloop.state.schemas import AgentDecision, LoopState, StepAction, StepExecutionRecord
 
 
+def _payload_lines(messages: list) -> frozenset[str]:
+    """Tool payload lines a stream collector would record for these messages."""
+    lines: set[str] = set()
+    for m in messages:
+        if type(m).__name__ == "ToolMessage":
+            for line in str(m.content).splitlines():
+                if line.strip():
+                    lines.add(line.strip())
+    return frozenset(lines)
+
+
 def _make_ce() -> ContextEngine:
     """Create a ContextEngine with sqlite :memory: backend for tests."""
     return ContextEngine(
@@ -63,7 +74,7 @@ async def test_stream_stops_after_tool_budget_with_partial_outcomes() -> None:
     ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
     rows = [
         r
-        async for r in ex._stream_and_collect(fake_stream(), budget=budget, step_id="s0")
+        async for r in ex._collect_stream(fake_stream(), budget=budget, step_id="s0")
         if r.output is not None
     ]
 
@@ -276,7 +287,7 @@ async def test_stream_collect_exposes_execution_metrics() -> None:
     ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
     rows = [
         r
-        async for r in ex._stream_and_collect(fake_stream(), budget=budget, step_id="s0")
+        async for r in ex._collect_stream(fake_stream(), budget=budget, step_id="s0")
         if r.output is not None
     ]
     assert len(rows) == 1
@@ -298,7 +309,7 @@ async def test_stream_collect_no_progress_watchdog_raises_timeout() -> None:
 
     ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce(), config=config)
     with pytest.raises(DispatchTimeoutError):
-        async for _ in ex._stream_and_collect(
+        async for _ in ex._collect_stream(
             fake_stream(),
             budget=_ActStreamBudget(max_tool_calls_per_step=10),
             step_id="s_watchdog",
@@ -733,32 +744,33 @@ def test_resolve_ledger_ai_content_budget_cut_prefers_pre_tool_ai_text() -> None
     raw_buffer = "results-1\nresults-2"
 
     assert (
-        ex._resolve_execute_step_ledger_ai_content(
-            step_messages=messages,
-            delegate_final=None,
+        ex._resolve_final_assistant_text(
+            messages=messages,
             output=raw_buffer,
             hit_tool_budget=True,
+            tool_payload_lines=_payload_lines(messages),
         )
         == "Second hop: narrowing to the executor module."
     )
     # Without the flag the fallback strips the tool payload lines: the buffer
     # holds only tool results, so the stripped fallback is empty.
     assert (
-        ex._resolve_execute_step_ledger_ai_content(
-            step_messages=messages,
-            delegate_final=None,
+        ex._resolve_final_assistant_text(
+            messages=messages,
             output=raw_buffer,
+            hit_tool_budget=False,
+            tool_payload_lines=_payload_lines(messages),
         )
         == ""
     )
     # A trailing synthesis AIMessage still wins over the budget-cut branch.
     with_final = messages + [AIMessage(content="Final synthesis.")]
     assert (
-        ex._resolve_execute_step_ledger_ai_content(
-            step_messages=with_final,
-            delegate_final=None,
+        ex._resolve_final_assistant_text(
+            messages=with_final,
             output=raw_buffer,
             hit_tool_budget=True,
+            tool_payload_lines=_payload_lines(with_final),
         )
         == "Final synthesis."
     )
@@ -769,11 +781,11 @@ def test_resolve_ledger_ai_content_budget_cut_uses_last_hop_only() -> None:
 
     ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
     messages = _budget_cut_messages()
-    content = ex._resolve_execute_step_ledger_ai_content(
-        step_messages=messages,
-        delegate_final=None,
+    content = ex._resolve_final_assistant_text(
+        messages=messages,
         output="raw buffer",
         hit_tool_budget=True,
+        tool_payload_lines=_payload_lines(messages),
     )
     assert "First hop" not in content
     assert content == "Second hop: narrowing to the executor module."
@@ -786,20 +798,20 @@ def test_resolve_ledger_ai_content_budget_cut_no_pre_tool_ai_falls_back() -> Non
         ToolMessage(content="only tool results", tool_call_id="c1", name="grep"),
     ]
     assert (
-        ex._resolve_execute_step_ledger_ai_content(
-            step_messages=messages,
-            delegate_final=None,
+        ex._resolve_final_assistant_text(
+            messages=messages,
             output="accumulated buffer",
             hit_tool_budget=True,
+            tool_payload_lines=_payload_lines(messages),
         )
         == "accumulated buffer"
     )
     assert (
-        ex._resolve_execute_step_ledger_ai_content(
-            step_messages=[],
-            delegate_final=None,
+        ex._resolve_final_assistant_text(
+            messages=[],
             output="",
             hit_tool_budget=True,
+            tool_payload_lines=_payload_lines([]),
         )
         == ""
     )
@@ -897,10 +909,11 @@ def test_resolve_ledger_ai_content_fallback_strips_tool_payload_lines() -> None:
     )
 
     assert (
-        ex._resolve_execute_step_ledger_ai_content(
-            step_messages=messages,
-            delegate_final=None,
+        ex._resolve_final_assistant_text(
+            messages=messages,
             output=buffer,
+            hit_tool_budget=False,
+            tool_payload_lines=_payload_lines(messages),
         )
         == "I'll inspect the files first.\nThe grep found two alpha matches."
     )
@@ -918,10 +931,11 @@ def test_resolve_ledger_ai_content_fallback_preserves_paragraph_structure() -> N
     buffer = "Narration before the tool.\n\nraw tool output line\n\nSummary after the tool."
 
     assert (
-        ex._resolve_execute_step_ledger_ai_content(
-            step_messages=messages,
-            delegate_final=None,
+        ex._resolve_final_assistant_text(
+            messages=messages,
             output=buffer,
+            hit_tool_budget=False,
+            tool_payload_lines=_payload_lines(messages),
         )
         == "Narration before the tool.\n\nSummary after the tool."
     )
@@ -935,10 +949,11 @@ def test_resolve_ledger_ai_content_fallback_only_tool_payloads_is_empty() -> Non
         ToolMessage(content="out-2", tool_call_id="c2", name="grep"),
     ]
     assert (
-        ex._resolve_execute_step_ledger_ai_content(
-            step_messages=messages,
-            delegate_final=None,
+        ex._resolve_final_assistant_text(
+            messages=messages,
             output="out-1\nout-2",
+            hit_tool_budget=False,
+            tool_payload_lines=_payload_lines(messages),
         )
         == ""
     )
@@ -954,10 +969,11 @@ def test_resolve_ledger_ai_content_fallback_no_tool_messages_passthrough() -> No
     # so the fallback path runs; buffer text survives verbatim.
     buffer = "Synthesized narration with no tool payload."
     assert (
-        ex._resolve_execute_step_ledger_ai_content(
-            step_messages=messages,
-            delegate_final=None,
+        ex._resolve_final_assistant_text(
+            messages=messages,
             output=buffer,
+            hit_tool_budget=False,
+            tool_payload_lines=_payload_lines(messages),
         )
         == buffer
     )
@@ -967,18 +983,22 @@ def test_resolve_ledger_ai_content_fallback_empty_output_is_empty() -> None:
     """Empty output and no AI text: stripped fallback stays empty."""
     ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
     assert (
-        ex._resolve_execute_step_ledger_ai_content(
-            step_messages=[ToolMessage(content="x", tool_call_id="c1", name="grep")],
-            delegate_final=None,
+        ex._resolve_final_assistant_text(
+            messages=[ToolMessage(content="x", tool_call_id="c1", name="grep")],
             output="",
+            hit_tool_budget=False,
+            tool_payload_lines=_payload_lines(
+                [ToolMessage(content="x", tool_call_id="c1", name="grep")]
+            ),
         )
         == ""
     )
     assert (
-        ex._resolve_execute_step_ledger_ai_content(
-            step_messages=[],
-            delegate_final=None,
-            output=None,
+        ex._resolve_final_assistant_text(
+            messages=[],
+            output="",
+            hit_tool_budget=False,
+            tool_payload_lines=_payload_lines([]),
         )
         == ""
     )

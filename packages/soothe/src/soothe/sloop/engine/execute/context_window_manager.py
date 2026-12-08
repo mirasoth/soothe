@@ -107,7 +107,7 @@ class ContextWindowManager:
         # Circuit-breaker state: consecutive compaction failures across waves.
         # Reset to 0 on any successful compaction; incremented on exception or
         # None result. When it reaches the configured threshold,
-        # check_and_compact_if_needed stops attempting auto-compact and surfaces
+        # maybe_compact stops attempting auto-compact and surfaces
         # the error to the planner for context reduction.
         self._consecutive_failures: int = 0
 
@@ -342,7 +342,7 @@ class ContextWindowManager:
             )
             return None
 
-    async def check_and_compact_if_needed(
+    async def maybe_compact(
         self,
         thread_id: str,
     ) -> ContextCompactionResult | None:

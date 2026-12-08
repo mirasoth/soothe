@@ -104,7 +104,7 @@ async def test_ask_user_interrupt_captured_and_stream_stops() -> None:
         clarification_capture=capture,
         clarification_loop_state_view=_view(),
     )
-    stream = executor._core_agent_astream_with_interrupt_resume(
+    stream = executor._resumable_stream(
         {"messages": []},
         {},
         detector=executor._clarification_detector,
@@ -140,7 +140,7 @@ async def test_empty_ask_user_does_not_auto_resume_spin() -> None:
         clarification_capture=capture,
         clarification_loop_state_view=_view(),
     )
-    stream = executor._core_agent_astream_with_interrupt_resume(
+    stream = executor._resumable_stream(
         {"messages": []},
         {},
         detector=executor._clarification_detector,
@@ -168,7 +168,7 @@ async def test_resume_answer_payload_cleared_after_use() -> None:
         clarification_resume_answer_payload=payload,
     )
 
-    stream = executor._core_agent_astream_with_interrupt_resume(
+    stream = executor._resumable_stream(
         {"messages": []},
         {},
         detector=executor._clarification_detector,
@@ -197,7 +197,7 @@ async def test_action_requests_captured_as_tool_approval_when_relay_active() -> 
         clarification_capture=capture,
         clarification_loop_state_view=_view(),
     )
-    stream = executor._core_agent_astream_with_interrupt_resume(
+    stream = executor._resumable_stream(
         {"messages": []},
         {},
         detector=executor._clarification_detector,
@@ -227,7 +227,7 @@ async def test_resume_answer_payload_is_used_for_first_call() -> None:
         clarification_resume_answer_payload=payload,
     )
 
-    stream = executor._core_agent_astream_with_interrupt_resume(
+    stream = executor._resumable_stream(
         {"messages": []},
         {},
         detector=executor._clarification_detector,
@@ -252,7 +252,7 @@ async def test_relay_disabled_when_detector_absent_keeps_legacy_behavior() -> No
     core.queue([])
 
     executor = _make_executor(core)
-    stream = executor._core_agent_astream_with_interrupt_resume({"messages": []}, {})
+    stream = executor._resumable_stream({"messages": []}, {})
     _ = [c async for c in stream]
 
     assert len(core.calls) == 2

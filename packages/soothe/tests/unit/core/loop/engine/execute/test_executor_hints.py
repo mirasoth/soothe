@@ -38,7 +38,7 @@ class TestExecutorHints:
             expected_output="Config file list",
         )
 
-        await executor._execute_step_collecting_events(step, "thread-123")
+        await executor._run_step(step, "thread-123")
 
         mock_agent.execution_astream.assert_called_once()
         call_args = mock_agent.execution_astream.call_args
@@ -69,9 +69,7 @@ class TestExecutorHints:
         )
         routing = {"routing_hint": "subagent", "preferred_subagent": "plugin_agent"}
 
-        await executor._execute_step_collecting_events(
-            step, "thread-456", routing_classification=routing
-        )
+        await executor._run_step(step, "thread-456", routing_classification=routing)
 
         call_args = mock_agent.execution_astream.call_args
         configurable = call_args.kwargs["config"]["configurable"]
@@ -96,7 +94,7 @@ class TestExecutorHints:
             expected_output="Config contents",
         )
 
-        await executor._execute_step_collecting_events(step, "thread-789")
+        await executor._run_step(step, "thread-789")
 
         call_args = mock_agent.execution_astream.call_args
         configurable = call_args.kwargs["config"]["configurable"]
@@ -120,7 +118,7 @@ class TestExecutorHints:
             expected_output="File contents",
         )
 
-        await executor._execute_step_collecting_events(step, "thread-000")
+        await executor._run_step(step, "thread-000")
 
         call_args = mock_agent.execution_astream.call_args
         configurable = call_args.kwargs["config"]["configurable"]
@@ -150,9 +148,7 @@ class TestExecutorHints:
         )
         routing = {"routing_hint": "subagent", "preferred_subagent": "plugin_agent"}
 
-        await executor._execute_step_collecting_events(
-            step, "thread-123", routing_classification=routing
-        )
+        await executor._run_step(step, "thread-123", routing_classification=routing)
 
         assert "execute step: id=step-1" in caplog.text
         assert "wire_subagent" not in caplog.text
@@ -184,7 +180,7 @@ class TestExecutorHints:
             loop_messages=[],
         )
 
-        result = await executor._execute_step_collecting_events(
+        result = await executor._run_step(
             step,
             "logical-thread",
             loop_state=state,
@@ -215,7 +211,7 @@ class TestExecutorHints:
         )
 
         with pytest.raises(asyncio.CancelledError):
-            await executor._execute_step_collecting_events(step, "thread-cancel")
+            await executor._run_step(step, "thread-cancel")
 
     @pytest.mark.asyncio
     async def test_executor_graph_recursion_error_is_recoverable(self, caplog) -> None:
@@ -235,7 +231,7 @@ class TestExecutorHints:
             expected_output="n/a",
         )
 
-        result = await executor._execute_step_collecting_events(step, "thread-recursion")
+        result = await executor._run_step(step, "thread-recursion")
 
         assert result.step_result is not None
         assert result.step_result.success is True

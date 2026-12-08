@@ -125,6 +125,7 @@ async def test_step_completion_report_clips_oversized_ai_content() -> None:
         ),
         messages=[AIMessage(content=oversized)],
         output=oversized,
+        final_assistant_text=oversized,
     )
 
     state = LoopState(thread_id="thread-1", goal="do work")
@@ -133,14 +134,14 @@ async def test_step_completion_report_clips_oversized_ai_content() -> None:
 
     with patch.object(
         executor,
-        "_summarize_step_completion_report",
+        "_summarize_step_report",
         new=AsyncMock(
             return_value=StepCompletionOutput(
                 summary="I finished the step.", report="Detailed report."
             )
         ),
     ):
-        report, step_report = await executor._step_completion_report(
+        report, step_report = await executor._step_report_card(
             StepAction(id="step-big", description="run a command", kind="action"),
             result,
             state,
@@ -172,6 +173,7 @@ async def test_step_completion_report_clips_oversized_summary() -> None:
         ),
         messages=[AIMessage(content="final assistant text")],
         output="final assistant text",
+        final_assistant_text="final assistant text",
     )
 
     state = LoopState(thread_id="thread-1", goal="do work")
@@ -180,12 +182,12 @@ async def test_step_completion_report_clips_oversized_summary() -> None:
 
     with patch.object(
         executor,
-        "_summarize_step_completion_report",
+        "_summarize_step_report",
         new=AsyncMock(
             return_value=StepCompletionOutput(summary=oversized_summary, report="Detailed.")
         ),
     ):
-        report, _ = await executor._step_completion_report(
+        report, _ = await executor._step_report_card(
             StepAction(id="step-big-summary", description="run a command", kind="action"),
             result,
             state,

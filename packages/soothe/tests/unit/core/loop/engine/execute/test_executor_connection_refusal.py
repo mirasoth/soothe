@@ -2,18 +2,17 @@
 
 import errno
 import ssl
-from unittest.mock import MagicMock
 
 import pytest
 
-from soothe.sloop.engine.execute.executor import Executor
+from soothe.sloop.engine.execute.step_failure import extract_error_message
 from soothe.sloop.utils.network_errors import (
     format_connection_refusal_message,
     format_ssl_certificate_message,
-    format_tool_network_error,
+    format_transient_error,
     is_expected_connection_refusal,
-    is_recoverable_tool_network_error,
     is_ssl_certificate_error,
+    is_transient_error,
 )
 
 
@@ -87,15 +86,15 @@ class TestSslCertificateErrors:
 
 class TestRecoverableToolNetworkErrors:
     def test_connection_refusal_is_recoverable(self):
-        assert is_recoverable_tool_network_error(ConnectionRefusedError(61, "x")) is True
+        assert is_transient_error(ConnectionRefusedError(61, "x")) is True
 
     def test_ssl_is_recoverable(self):
         err = ssl.SSLCertVerificationError(1, "CERTIFICATE_VERIFY_FAILED")
-        assert is_recoverable_tool_network_error(err) is True
+        assert is_transient_error(err) is True
 
     def test_format_tool_network_error_prefers_ssl(self):
         err = ssl.SSLCertVerificationError(1, "CERTIFICATE_VERIFY_FAILED")
-        assert "verify_ssl" in format_tool_network_error(err)
+        assert "verify_ssl" in format_transient_error(err)
 
 
 def test_extract_error_message_connection_refusal_chain():
@@ -105,6 +104,5 @@ def test_extract_error_message_connection_refusal_chain():
     )
     outer = Exception("aiohttp failed")
     outer.__cause__ = inner
-    executor = Executor(MagicMock())
-    text = executor._extract_error_message(outer, "fallback")
+    text = extract_error_message(outer, "fallback")
     assert "::1:9380" in text or "not accepting connections" in text

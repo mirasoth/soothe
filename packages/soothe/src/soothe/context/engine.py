@@ -176,9 +176,7 @@ class ContextEngine:
             persistence = SqliteContextPersistence(loop_id="default", db_path=Path(":memory:"))
 
         self._dag = GoalStepDAG()
-        # Preserve full ledger history for downstream LLM calls unless a caller
-        # explicitly sets a positive cap on LedgerManager.
-        self._ledger = LedgerManager(max_entries=0)
+        self._ledger = LedgerManager()
         self._persistence = persistence
         self._persist_fail_count = 0
         self._save_dirty = False
@@ -1170,12 +1168,13 @@ class ContextEngine:
                 self._rebind_planning_subengines()
             ledger_data = await self._persistence.load_ledger()
             if ledger_data:
-                self._ledger.clear()
+                restored: list[tuple[BaseMessage, str | None]] = []
                 for entry_data in ledger_data:
                     msg_type_name, payload, phase = _normalize_ledger_entry(entry_data)
                     msg = _reconstruct_message(msg_type_name, payload)
                     if msg is not None:
-                        self._ledger.record_message(msg, phase or "")
+                        restored.append((msg, phase or ""))
+                self._ledger.restore(restored)
             return dag is not None
         except Exception:
             logger.warning("Persistence load failed", exc_info=True)

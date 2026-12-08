@@ -247,7 +247,7 @@ async def test_tool_approval_captured_when_relay_active() -> None:
         clarification_capture=capture,
         clarification_loop_state_view=_view(),
     )
-    stream = executor._core_agent_astream_with_interrupt_resume(
+    stream = executor._resumable_stream(
         {"messages": []},
         {},
         detector=executor._clarification_detector,

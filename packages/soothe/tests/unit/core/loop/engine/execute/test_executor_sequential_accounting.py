@@ -21,6 +21,17 @@ from soothe.sloop.state.schemas import (
 )
 
 
+def _payload_lines(messages: list) -> frozenset[str]:
+    """Tool payload lines a stream collector would record for these messages."""
+    lines: set[str] = set()
+    for m in messages:
+        if type(m).__name__ == "ToolMessage":
+            for line in str(m.content).splitlines():
+                if line.strip():
+                    lines.add(line.strip())
+    return frozenset(lines)
+
+
 async def _empty_agent_stream() -> AsyncIterator[Any]:
     if False:  # pragma: no cover — makes this an async generator
         yield None
@@ -138,7 +149,7 @@ def test_ledger_execute_ai_content_single_step_fills_from_chunks_ig373() -> None
         AIMessageChunk(content="A\nB\n"),
         AIMessage(content=""),
     ]
-    body = executor._extract_final_assistant_text_from_step_messages(messages)
+    body = executor._final_hop_text(messages)
     assert "Here are the first lines" in body
     assert "A\nB" in body
 
@@ -161,7 +172,7 @@ def test_ledger_ai_content_last_hop_with_chunk_only_hops() -> None:
         AIMessageChunk(content=report),
         AIMessage(content=report),
     ]
-    body = executor._extract_final_assistant_text_from_step_messages(messages)
+    body = executor._final_hop_text(messages)
     assert body == report
 
 
@@ -178,9 +189,9 @@ def test_last_hop_text_empty_when_step_capped_after_tools() -> None:
         ),
         ToolMessage(content="results", tool_call_id="c1"),
     ]
-    turn = executor._messages_for_last_assistant_turn(messages)
+    turn = executor._last_turn_messages(messages)
     assert turn == []
-    body = executor._extract_final_assistant_text_from_step_messages(messages)
+    body = executor._final_hop_text(messages)
     assert body == ""
 
 
@@ -200,7 +211,7 @@ def test_prior_assistant_text_excludes_final_hop() -> None:
         AIMessageChunk(content=recap),
         AIMessage(content=recap),
     ]
-    prior = executor._prior_assistant_text_from_step_messages(messages)
+    prior = executor._prior_hop_text(messages)
     assert narration in prior
     assert report in prior
     assert recap not in prior
@@ -210,7 +221,7 @@ def test_prior_assistant_text_empty_for_single_hop() -> None:
     """No ToolMessage boundaries -> single-hop step has no prior text."""
     mock_agent = _make_mock_agent()
     executor = Executor(mock_agent, max_parallel_steps=4, context_engine=_make_ce())
-    prior = executor._prior_assistant_text_from_step_messages(
+    prior = executor._prior_hop_text(
         [AIMessageChunk(content="direct answer"), AIMessage(content="direct answer")]
     )
     assert prior == ""
@@ -228,10 +239,11 @@ def test_resolve_ledger_ai_content_empty_last_hop_uses_accumulated_output() -> N
         AIMessageChunk(content="I'll analyze the goal — let me look around."),
         ToolMessage(content="results", tool_call_id="c1"),
     ]
-    content = executor._resolve_execute_step_ledger_ai_content(
-        step_messages=messages,
-        delegate_final=None,
+    content = executor._resolve_final_assistant_text(
+        messages=messages,
         output="# Report\n\nAccumulated stream body.",
+        hit_tool_budget=False,
+        tool_payload_lines=_payload_lines(messages),
     )
     assert content == "# Report\n\nAccumulated stream body."
 
@@ -240,10 +252,11 @@ def test_resolve_ledger_ai_content_empty_messages_and_output_is_empty() -> None:
     """No AI text and no accumulated output -> empty ledger AI content."""
     mock_agent = _make_mock_agent()
     executor = Executor(mock_agent, max_parallel_steps=4, context_engine=_make_ce())
-    content = executor._resolve_execute_step_ledger_ai_content(
-        step_messages=[ToolMessage(content="results", tool_call_id="c1")],
-        delegate_final=None,
+    content = executor._resolve_final_assistant_text(
+        messages=[ToolMessage(content="results", tool_call_id="c1")],
         output="   ",
+        hit_tool_budget=False,
+        tool_payload_lines=_payload_lines([ToolMessage(content="results", tool_call_id="c1")]),
     )
     assert content == ""
 

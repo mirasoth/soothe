@@ -69,7 +69,7 @@ _SYNTHESIS_PRIOR_GOAL_CONTEXT_BOUNDARY = (
 )
 
 
-def projected_ledger_has_goal_completion(projected: list[BaseMessage]) -> bool:
+def has_completion_unit(projected: list[BaseMessage]) -> bool:
     """True when projected ledger includes a goal_completion AI turn."""
     for msg in projected:
         if getattr(msg, "phase", None) != "goal_completion":
@@ -230,7 +230,7 @@ def _trim_total_chars_front(
     return out, shrunk
 
 
-def _compact_intent_classify_human_for_projection(msg: BaseMessage) -> BaseMessage:
+def _compact_intent_human(msg: BaseMessage) -> BaseMessage:
     """Rewrite `GOAL:` to `GOAL RECAP:` on projected intent-classify humans (D1)."""
     if getattr(msg, "phase", None) != "intent_classify" or not _is_loop_human_message(msg):
         return msg
@@ -243,14 +243,14 @@ def _compact_intent_classify_human_for_projection(msg: BaseMessage) -> BaseMessa
     return _set_message_content(_deep_copy_message(msg), compacted)
 
 
-def _apply_intent_classify_human_compaction(messages: list[BaseMessage]) -> list[BaseMessage]:
+def _compact_intent_pairs(messages: list[BaseMessage]) -> list[BaseMessage]:
     """Return messages with intent-classify humans compacted for plan prompt projection."""
     if not messages:
         return messages
     out: list[BaseMessage] = []
     changed = False
     for msg in messages:
-        compacted = _compact_intent_classify_human_for_projection(msg)
+        compacted = _compact_intent_human(msg)
         if compacted is not msg:
             changed = True
         out.append(compacted)
@@ -272,14 +272,14 @@ def project_loop_messages_for_plan(
         Deep-trimmed copies when any limit is positive.
     """
     if ledger_cfg is None:
-        return _apply_intent_classify_human_compaction(list(loop_messages))
+        return _compact_intent_pairs(list(loop_messages))
 
     max_msg = int(ledger_cfg.plan_ledger_max_messages)
     max_total = int(ledger_cfg.plan_ledger_max_total_chars)
     max_per = int(ledger_cfg.plan_ledger_max_message_chars)
 
     if max_msg <= 0 and max_total <= 0 and max_per <= 0:
-        return _apply_intent_classify_human_compaction(list(loop_messages))
+        return _compact_intent_pairs(list(loop_messages))
 
     copies = [_deep_copy_message(m) for m in loop_messages]
     omitted_prefix = False
@@ -320,7 +320,7 @@ def project_loop_messages_for_plan(
         max_total or "off",
         max_per or "off",
     )
-    return _apply_intent_classify_human_compaction(copies)
+    return _compact_intent_pairs(copies)
 
 
 def _current_goal_segment_start(loop_messages: list[BaseMessage]) -> int:
@@ -348,7 +348,7 @@ def _is_loop_ai_message(msg: BaseMessage) -> bool:
     return name.endswith("AIMessage")
 
 
-def _compact_goal_completion_unit_for_projection(
+def _compact_completion_unit(
     unit: list[BaseMessage],
     *,
     include_boundary: bool = True,
@@ -412,7 +412,7 @@ def _compact_goal_interrupted_unit_for_projection(
     return out
 
 
-def _compact_terminal_unit_for_projection(
+def _compact_terminal_unit(
     unit: list[BaseMessage],
     *,
     include_boundary: bool = True,
@@ -433,7 +433,7 @@ def _compact_terminal_unit_for_projection(
         return _compact_goal_interrupted_unit_for_projection(
             unit, include_boundary=include_boundary
         )
-    return _compact_goal_completion_unit_for_projection(unit, include_boundary=include_boundary)
+    return _compact_completion_unit(unit, include_boundary=include_boundary)
 
 
 def current_goal_has_execute_ledger(state: LoopState) -> bool:
@@ -624,7 +624,7 @@ def collect_cross_goal_completion_units(
     return units_rev
 
 
-def execute_step_ids_subsumed_by_cross_goal_completion(
+def step_ids_in_completion_tail(
     loop_messages: list[BaseMessage],
     *,
     k: int,
@@ -686,7 +686,7 @@ def project_cross_goal_completion_tail(
     units = collect_cross_goal_completion_units(loop_messages, k=k)
     flat: list[BaseMessage] = []
     for unit in units:
-        flat.extend(_compact_terminal_unit_for_projection(unit, include_boundary=include_boundary))
+        flat.extend(_compact_terminal_unit(unit, include_boundary=include_boundary))
     if not flat:
         return []
 
@@ -739,7 +739,7 @@ def _prior_wave_step_ids_in_goal_segment(
     return frozenset(prior)
 
 
-def project_prior_wave_execute_ledger(
+def project_prior_wave_pairs(
     loop_messages: list[BaseMessage],
     decision: AgentDecision,
     *,
@@ -775,7 +775,7 @@ def project_prior_wave_execute_ledger(
     return projected
 
 
-def project_execute_step_graph_input(
+def project_execute_input(
     loop_messages: list[BaseMessage],
     *,
     state: LoopState,
@@ -809,7 +809,7 @@ def project_execute_step_graph_input(
         if slice_a:
             out.extend(slice_a)
             cross_goal_projected = True
-            excluded_step_ids = execute_step_ids_subsumed_by_cross_goal_completion(
+            excluded_step_ids = step_ids_in_completion_tail(
                 loop_messages,
                 k=tail_k,
             )
@@ -819,7 +819,7 @@ def project_execute_step_graph_input(
     if cap <= 0:
         cap = None
     if step.dependencies:
-        slice_b = project_predecessor_execute_ledger_for_step(
+        slice_b = project_predecessor_pairs(
             loop_messages,
             step,
             decision,
@@ -830,7 +830,7 @@ def project_execute_step_graph_input(
             out.extend(slice_b)
             predecessor_projected = True
     elif mode == "mid_goal":
-        slice_prior_wave = project_prior_wave_execute_ledger(
+        slice_prior_wave = project_prior_wave_pairs(
             loop_messages,
             decision,
             max_messages=cap,
@@ -875,7 +875,7 @@ def project_execute_step_graph_input(
     )
 
 
-def project_predecessor_execute_ledger_for_step(
+def project_predecessor_pairs(
     loop_messages: list[BaseMessage],
     step: StepAction,
     decision: AgentDecision,
@@ -923,7 +923,7 @@ def project_predecessor_execute_ledger_for_step(
     return projected
 
 
-def project_loop_messages_for_core_agent(
+def project_core_agent_pairs(
     loop_messages: list[BaseMessage],
 ) -> list[BaseMessage]:
     """Return ledger messages for CoreAgent thread.
@@ -957,7 +957,7 @@ def project_loop_messages_for_core_agent(
     return out
 
 
-def _compact_terminal_unit_for_synthesis(unit: list[BaseMessage]) -> list[BaseMessage]:
+def _compact_synthesis_terminal(unit: list[BaseMessage]) -> list[BaseMessage]:
     """Rewrite a prior terminal unit's human envelope for goal-completion synthesis.
 
     Only the human envelope is replaced with a status-reference boundary; the AI
@@ -1002,7 +1002,7 @@ def _project_prior_goal_for_synthesis(
         return []
     flat: list[BaseMessage] = []
     for unit in units:
-        flat.extend(_compact_terminal_unit_for_synthesis(unit))
+        flat.extend(_compact_synthesis_terminal(unit))
     return project_loop_messages_for_plan(flat, ledger_cfg)
 
 
@@ -1039,7 +1039,7 @@ def project_loop_messages_for_synthesis(
     eval_step_ids = _eval_step_ids(current_segment)
     if eval_step_ids:
         current_segment = [m for m in current_segment if _message_step_id(m) not in eval_step_ids]
-    execute_only = project_loop_messages_for_core_agent(current_segment)
+    execute_only = project_core_agent_pairs(current_segment)
 
     prior_msgs: list[BaseMessage] = []
     if seg_start > 0:

@@ -6,7 +6,7 @@ import pytest
 
 from soothe.config import SootheConfig
 from soothe.sloop.engine.execute.executor import Executor
-from soothe.sloop.engine.execute.step_wave_types import all_tool_outcomes_failed
+from soothe.sloop.engine.execute.step_wave_types import no_tool_succeeded
 from soothe.sloop.state.schemas import LoopState, StepExecutionRecord
 
 
@@ -22,10 +22,10 @@ def test_all_tool_outcomes_failed_empty_means_all_failed() -> None:
     swallowed by LangGraph → empty stream) from being marked as a
     successful step with zero tool calls.
     """
-    assert all_tool_outcomes_failed([]) is True
-    assert all_tool_outcomes_failed([{"has_error": True}]) is True
-    assert all_tool_outcomes_failed([{"has_error": True}, {"has_error": False}]) is False
-    assert all_tool_outcomes_failed([{"has_error": False}]) is False
+    assert no_tool_succeeded([]) is True
+    assert no_tool_succeeded([{"has_error": True}]) is True
+    assert no_tool_succeeded([{"has_error": True}, {"has_error": False}]) is False
+    assert no_tool_succeeded([{"has_error": False}]) is False
 
 
 def test_wave_metrics_ignore_recoverable_tool_errors_on_successful_steps(

@@ -169,9 +169,9 @@ class TestTokenContinuationConfig:
 
 
 class TestContinuationLoop:
-    """Tests for the continuation loop in `_execute_step_collecting_events`.
+    """Tests for the continuation loop in `_run_step`.
 
-    These tests mock `_stream_and_collect` and `_core_agent_astream_with_interrupt_resume`
+    These tests mock `_collect_stream` and `_resumable_stream`
     to simulate max_tokens truncation and verify continuation behavior. The
     deliverable gate is patched to always complete so the action-retry loop
     doesn't interfere with continuation testing.
@@ -233,13 +233,11 @@ class TestContinuationLoop:
 
         step = _make_step()
         with (
-            patch.object(ex, "_stream_and_collect", side_effect=fake_stream_and_collect),
-            patch.object(
-                ex, "_core_agent_astream_with_interrupt_resume", return_value=_empty_async_gen()
-            ),
+            patch.object(ex, "_collect_stream", side_effect=fake_stream_and_collect),
+            patch.object(ex, "_resumable_stream", return_value=_empty_async_gen()),
             patch.object(ex, "_execute_action_retry_max", return_value=0),
         ):
-            result = await ex._execute_step_collecting_events(step, "thread-cont")
+            result = await ex._run_step(step, "thread-cont")
 
         assert call_count == 2
         assert "Part one" in (result.output or "")
@@ -274,13 +272,11 @@ class TestContinuationLoop:
 
         step = _make_step()
         with (
-            patch.object(ex, "_stream_and_collect", side_effect=fake_stream_and_collect),
-            patch.object(
-                ex, "_core_agent_astream_with_interrupt_resume", return_value=_empty_async_gen()
-            ),
+            patch.object(ex, "_collect_stream", side_effect=fake_stream_and_collect),
+            patch.object(ex, "_resumable_stream", return_value=_empty_async_gen()),
             patch.object(ex, "_execute_action_retry_max", return_value=0),
         ):
-            result = await ex._execute_step_collecting_events(step, "thread-cont")
+            result = await ex._run_step(step, "thread-cont")
 
         assert call_count == 1
         assert "Complete response" in (result.output or "")
@@ -337,12 +333,10 @@ class TestContinuationLoop:
 
         step = _make_step()
         with (
-            patch.object(ex, "_stream_and_collect", side_effect=fake_stream_and_collect),
-            patch.object(
-                ex, "_core_agent_astream_with_interrupt_resume", return_value=_empty_async_gen()
-            ),
+            patch.object(ex, "_collect_stream", side_effect=fake_stream_and_collect),
+            patch.object(ex, "_resumable_stream", return_value=_empty_async_gen()),
         ):
-            result = await ex._execute_step_collecting_events(step, "thread-cont")
+            result = await ex._run_step(step, "thread-cont")
 
         # 1 initial + 2 continuations = 3 total calls
         assert call_count == 3
@@ -406,12 +400,10 @@ class TestContinuationLoop:
 
         step = _make_step()
         with (
-            patch.object(ex, "_stream_and_collect", side_effect=fake_stream_and_collect),
-            patch.object(
-                ex, "_core_agent_astream_with_interrupt_resume", return_value=_empty_async_gen()
-            ),
+            patch.object(ex, "_collect_stream", side_effect=fake_stream_and_collect),
+            patch.object(ex, "_resumable_stream", return_value=_empty_async_gen()),
         ):
-            result = await ex._execute_step_collecting_events(step, "thread-cont")
+            result = await ex._run_step(step, "thread-cont")
 
         # Hops 1-4 produce 2000 tokens (above min_delta).
         # Hop 5 (continuation_count=4, which is >= 3) produces 100 tokens
@@ -473,12 +465,10 @@ class TestContinuationLoop:
 
         step = _make_step()
         with (
-            patch.object(ex, "_stream_and_collect", side_effect=fake_stream_and_collect),
-            patch.object(
-                ex, "_core_agent_astream_with_interrupt_resume", return_value=_empty_async_gen()
-            ),
+            patch.object(ex, "_collect_stream", side_effect=fake_stream_and_collect),
+            patch.object(ex, "_resumable_stream", return_value=_empty_async_gen()),
         ):
-            result = await ex._execute_step_collecting_events(step, "thread-cont")
+            result = await ex._run_step(step, "thread-cont")
 
         assert call_count == 1
         assert "Truncated output" in (result.output or "")
@@ -529,13 +519,11 @@ class TestContinuationLoop:
 
         step = _make_step()
         with (
-            patch.object(ex, "_stream_and_collect", side_effect=fake_stream_and_collect),
-            patch.object(
-                ex, "_core_agent_astream_with_interrupt_resume", return_value=_empty_async_gen()
-            ),
+            patch.object(ex, "_collect_stream", side_effect=fake_stream_and_collect),
+            patch.object(ex, "_resumable_stream", return_value=_empty_async_gen()),
             patch.object(ex, "_execute_action_retry_max", return_value=0),
         ):
-            result = await ex._execute_step_collecting_events(step, "thread-cont")
+            result = await ex._run_step(step, "thread-cont")
 
         assert call_count == 2
         assert result.step_result is not None

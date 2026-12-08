@@ -8,7 +8,7 @@ from soothe.prompts import (
     user_finish_or_split_hint_lines,
 )
 from soothe.prompts.user_message import UserMessageBuilder
-from soothe.sloop.engine.execute.step_predecessor_context import build_dependent_execution_hints
+from soothe.sloop.engine.execute.step_predecessor_context import dependent_hints
 from soothe.sloop.state.schemas import StepAction
 
 
@@ -56,9 +56,7 @@ def test_execute_envelope_keeps_policy_out_of_user() -> None:
 
 def test_hints_include_root_do_or_decompose() -> None:
     step = StepAction(description="root goal", is_dag_root=True)
-    body = build_dependent_execution_hints(
-        step, has_predecessor_evidence=False, expected_output="done"
-    )
+    body = dependent_hints(step, has_predecessor_evidence=False, expected_output="done")
     assert "full goal" in (body.instructions or "")
     assert "decompose_task" in (body.instructions or "")
     assert "FINISH HERE" not in (body.instructions or "")
@@ -67,9 +65,7 @@ def test_hints_include_root_do_or_decompose() -> None:
 
 def test_hints_include_child_prefer_complete() -> None:
     step = StepAction(description="child work", is_dag_root=False)
-    body = build_dependent_execution_hints(
-        step, has_predecessor_evidence=False, expected_output="done"
-    )
+    body = dependent_hints(step, has_predecessor_evidence=False, expected_output="done")
     assert "Prefer finish" in (body.instructions or "")
     assert "Prefer one broad native search" not in (body.instructions or "")
 
@@ -77,7 +73,7 @@ def test_hints_include_child_prefer_complete() -> None:
 def test_root_complex_task_does_not_force_decompose() -> None:
     """Complex root steps must NOT get a forced decompose-first directive."""
     step = StepAction(description="review arch", is_dag_root=True)
-    body = build_dependent_execution_hints(
+    body = dependent_hints(
         step, has_predecessor_evidence=False, expected_output="done", task_complexity="complex"
     )
     instructions = body.instructions or ""
@@ -90,7 +86,7 @@ def test_root_complex_task_does_not_force_decompose() -> None:
 
 def test_root_simple_task_does_not_force_decompose() -> None:
     step = StepAction(description="apply fix", is_dag_root=True)
-    body = build_dependent_execution_hints(
+    body = dependent_hints(
         step, has_predecessor_evidence=False, expected_output="done", task_complexity="simple"
     )
     assert "multi-step task" not in (body.instructions or "")
@@ -100,7 +96,7 @@ def test_root_simple_task_does_not_force_decompose() -> None:
 def test_child_complex_task_does_not_force_decompose() -> None:
     """Complex child steps must NOT get a forced decompose-first directive."""
     step = StepAction(description="child work", is_dag_root=False)
-    body = build_dependent_execution_hints(
+    body = dependent_hints(
         step, has_predecessor_evidence=False, expected_output="done", task_complexity="complex"
     )
     instructions = body.instructions or ""
@@ -112,7 +108,7 @@ def test_child_complex_task_does_not_force_decompose() -> None:
 def test_child_simple_task_does_not_force_decompose() -> None:
     """Simple child steps do not get the decompose-first directive."""
     step = StepAction(description="child work", is_dag_root=False)
-    body = build_dependent_execution_hints(
+    body = dependent_hints(
         step, has_predecessor_evidence=False, expected_output="done", task_complexity="simple"
     )
     assert "multi-step task" not in (body.instructions or "")
@@ -122,7 +118,7 @@ def test_child_simple_task_does_not_force_decompose() -> None:
 def test_child_simple_task_allows_dynamic_decision() -> None:
     """Simple child hint guides dynamic decision, not blanket prohibition."""
     step = StepAction(description="child work", is_dag_root=False)
-    body = build_dependent_execution_hints(
+    body = dependent_hints(
         step, has_predecessor_evidence=False, expected_output="done", task_complexity="simple"
     )
     instructions = body.instructions or ""

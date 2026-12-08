@@ -27,7 +27,7 @@ from soothe.sloop.engine.execute.graph_interrupt import (
 from soothe.sloop.orchestrator.checkpoint import synthesis_thread_id
 from soothe.sloop.state.schemas import LoopState
 from soothe.sloop.utils.config_keys import SOOTHE_GOAL_SYNTHESIS_CONFIG_KEY
-from soothe.sloop.utils.messages import tag_messages_stream_chunk_for_goal_completion
+from soothe.sloop.utils.messages import tag_chunk_for_phase
 from soothe.sloop.utils.plan_action_text import resolve_plan_action_text
 from soothe.sloop.utils.token_usage import direct_llm_token_call_scope
 from soothe.utils.messages import extract_text_from_message_content
@@ -174,15 +174,17 @@ class SynthesisGenerator:
                     if timeout_seconds > 0:
                         async with asyncio.timeout(timeout_seconds):
                             async for chunk in self.llm.astream(messages, config=graph_config):
-                                yield tag_messages_stream_chunk_for_goal_completion(
+                                yield tag_chunk_for_phase(
                                     ((), "messages", (chunk, {})),
+                                    phase="goal_completion",
                                     thread_id=state.thread_id,
                                     iteration=state.iteration,
                                 )
                     else:
                         async for chunk in self.llm.astream(messages, config=graph_config):
-                            yield tag_messages_stream_chunk_for_goal_completion(
+                            yield tag_chunk_for_phase(
                                 ((), "messages", (chunk, {})),
+                                phase="goal_completion",
                                 thread_id=state.thread_id,
                                 iteration=state.iteration,
                             )
@@ -204,8 +206,9 @@ class SynthesisGenerator:
             if idle_seconds <= 0:
                 with direct_llm_token_call_scope():
                     async for chunk in self.llm.astream(messages, config=graph_config):
-                        yield tag_messages_stream_chunk_for_goal_completion(
+                        yield tag_chunk_for_phase(
                             ((), "messages", (chunk, {})),
+                            phase="goal_completion",
                             thread_id=state.thread_id,
                             iteration=state.iteration,
                         )
@@ -429,8 +432,9 @@ class SynthesisGenerator:
                         emitted_chars += len(
                             extract_text_from_message_content(getattr(chunk, "content", ""))
                         )
-                        yield tag_messages_stream_chunk_for_goal_completion(
+                        yield tag_chunk_for_phase(
                             ((), "messages", (chunk, {})),
+                            phase="goal_completion",
                             thread_id=state.thread_id,
                             iteration=state.iteration,
                         )
@@ -506,8 +510,9 @@ class SynthesisGenerator:
             plan_result = state.previous_plan
             text = generate_user_fallback_summary(state, plan_result)
         fallback_msg = AIMessage(content=text)
-        yield tag_messages_stream_chunk_for_goal_completion(
+        yield tag_chunk_for_phase(
             ((), "messages", (fallback_msg, {})),
+            phase="goal_completion",
             thread_id=state.thread_id,
             iteration=state.iteration,
         )

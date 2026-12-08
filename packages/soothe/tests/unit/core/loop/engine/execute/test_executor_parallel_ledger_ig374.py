@@ -20,10 +20,21 @@ from soothe.sloop.engine.execute.act_wave_finalize import (
 from soothe.sloop.engine.execute.executor import Executor
 from soothe.sloop.engine.execute.step_wave_types import (
     _ExecuteStepResult,
-    wave_gather_failed,
-    wave_gather_slot,
+    gather_failed,
+    gather_slot,
 )
 from soothe.sloop.state.schemas import LoopState, StepAction, StepExecutionRecord
+
+
+def _payload_lines(messages: list) -> frozenset[str]:
+    """Tool payload lines a stream collector would record for these messages."""
+    lines: set[str] = set()
+    for m in messages:
+        if type(m).__name__ == "ToolMessage":
+            for line in str(m.content).splitlines():
+                if line.strip():
+                    lines.add(line.strip())
+    return frozenset(lines)
 
 
 def _make_ce() -> ContextEngine:
@@ -33,17 +44,23 @@ def _make_ce() -> ContextEngine:
     )
 
 
+def _append_wave(ex: Executor, state: LoopState, steps: list, gather_results: list) -> None:
+    """Write per-step ledger pairs for a wave (drain-loop equivalent)."""
+    for step, raw in zip(steps, gather_results):
+        ex._append_step_ledger_pair(state, step, raw)
+
+
 def test_wave_gather_helpers() -> None:
     payloads: list = [_ExecuteStepResult(), RuntimeError("boom")]
-    assert wave_gather_slot(payloads, 0) is payloads[0]
-    assert wave_gather_slot(payloads, 1) is payloads[1]
-    assert wave_gather_slot(payloads, 9) is None
-    assert wave_gather_failed(None) is True
-    assert wave_gather_failed(RuntimeError("x")) is True
-    assert wave_gather_failed(_ExecuteStepResult()) is False
+    assert gather_slot(payloads, 0) is payloads[0]
+    assert gather_slot(payloads, 1) is payloads[1]
+    assert gather_slot(payloads, 9) is None
+    assert gather_failed(None) is True
+    assert gather_failed(RuntimeError("x")) is True
+    assert gather_failed(_ExecuteStepResult()) is False
 
 
-def test_append_parallel_wave_ledger_success_and_exception() -> None:
+def test_append_step_ledger_pair_success_and_exception() -> None:
     mock_agent = object()
     ce = _make_ce()
     ex = Executor(mock_agent, max_parallel_steps=4, context_engine=ce)
@@ -71,13 +88,14 @@ def test_append_parallel_wave_ledger_success_and_exception() -> None:
         messages=[AIMessageChunk(content="found: "), AIMessage(content="a.md b.md")],
         delegate_final="",
         output="a.md b.md",
+        final_assistant_text="a.md b.md",
     )
     gather_results: list = [
         ok,
         RuntimeError("disk full"),
     ]
 
-    ex._append_parallel_wave_ledger(state, steps, gather_results)
+    _append_wave(ex, state, steps, gather_results)
 
     ledger_msgs = ce.ledger.get_messages()
     assert len(ledger_msgs) == 4
@@ -92,7 +110,7 @@ def test_append_parallel_wave_ledger_success_and_exception() -> None:
     assert a1.content == ""
 
 
-def test_append_parallel_wave_ledger_delegate_fallback() -> None:
+def test_append_step_ledger_pair_delegate_fallback() -> None:
     """delegate_final is ignored; only final AI response is used."""
     mock_agent = object()
     ce = _make_ce()
@@ -119,7 +137,7 @@ def test_append_parallel_wave_ledger_delegate_fallback() -> None:
         delegate_final="answer from task tool only",  # IGNORED per
         output="",  # Empty output -> empty ledger
     )
-    ex._append_parallel_wave_ledger(state, steps, [result])
+    _append_wave(ex, state, steps, [result])
     ledger_msgs = ce.ledger.get_messages()
     assert len(ledger_msgs) == 2
     # Empty AIMessage content + empty output -> empty ledger
@@ -185,7 +203,7 @@ def test_last_tool_result_block_caps_long_tool_output() -> None:
     assert len(payload) <= LAST_TOOL_RESULT_HEAD_CHARS + 50
 
 
-def test_append_parallel_wave_ledger_attaches_last_tool_result() -> None:
+def test_append_step_ledger_pair_attaches_last_tool_result() -> None:
     """Ledger AI body carries assistant prose; tool output NOT injected."""
     mock_agent = object()
     ce = _make_ce()
@@ -214,8 +232,9 @@ def test_append_parallel_wave_ledger_attaches_last_tool_result() -> None:
         ],
         delegate_final="",
         output="Counted files by extension.",
+        final_assistant_text="Counted files by extension.",
     )
-    ex._append_parallel_wave_ledger(state, steps, [result])
+    _append_wave(ex, state, steps, [result])
     ledger_msgs = ce.ledger.get_messages()
     ai_body = ledger_msgs[1].content or ""
     assert "Counted files by extension." in ai_body
@@ -223,7 +242,7 @@ def test_append_parallel_wave_ledger_attaches_last_tool_result() -> None:
     assert "md 33" not in ai_body
 
 
-def test_append_parallel_wave_ledger_assistant_response_is_full_not_truncated_ig480() -> None:
+def test_append_step_ledger_pair_assistant_response_is_full_not_truncated_ig480() -> None:
     """Ledger stores assistant's full response (no truncation)."""
     mock_agent = object()
     ce = _make_ce()
@@ -252,8 +271,11 @@ def test_append_parallel_wave_ledger_assistant_response_is_full_not_truncated_ig
         ],
         delegate_final="",
         output="## Files Found\n\nREADME.md\npyproject.toml\nsrc/\n" + "file_" * 100 + ".py",
+        final_assistant_text=(
+            "## Files Found\n\nREADME.md\npyproject.toml\nsrc/\n" + "file_" * 100 + ".py"
+        ),
     )
-    ex._append_parallel_wave_ledger(state, steps, [result])
+    _append_wave(ex, state, steps, [result])
     ledger_msgs = ce.ledger.get_messages()
     ai_body = ledger_msgs[1].content or ""
     assert "README.md" in ai_body
@@ -268,7 +290,7 @@ def test_outcome_summary_text_ignores_empty_summary_dict() -> None:
     assert _outcome_summary_text({"output_summary": {"first": "A", "last": "Z"}}) == "A\n...\nZ"
 
 
-def test_append_parallel_wave_ledger_prioritizes_assistant_response_over_raw_tool_output_ig480() -> (
+def test_append_step_ledger_pair_prioritizes_assistant_response_over_raw_tool_output_ig480() -> (
     None
 ):
     """/Final assistant response is used, not raw tool output."""
@@ -302,8 +324,11 @@ def test_append_parallel_wave_ledger_prioritizes_assistant_response_over_raw_too
         ],
         delegate_final="",
         output="I'll run a command to count files...## Result\n\n**Total files: 222,437**\n\n### File Types\n\n| py | 119,293 |",
+        final_assistant_text=(
+            "## Result\n\n**Total files: 222,437**\n\n### File Types\n\n| py | 119,293 |"
+        ),
     )
-    ex._append_parallel_wave_ledger(state, steps, [result])
+    _append_wave(ex, state, steps, [result])
     ledger_msgs = ce.ledger.get_messages()
     ai_body = ledger_msgs[1].content or ""
     assert "222,437" in ai_body
@@ -311,7 +336,7 @@ def test_append_parallel_wave_ledger_prioritizes_assistant_response_over_raw_too
     assert ai_body != "222437"
 
 
-def test_append_parallel_wave_ledger_task_tool_uses_output_fallback_ig493() -> None:
+def test_append_step_ledger_pair_task_tool_uses_output_fallback_ig493() -> None:
     """When messages have no AI text, output is used for ledger."""
     mock_agent = object()
     ce = _make_ce()
@@ -341,8 +366,9 @@ def test_append_parallel_wave_ledger_task_tool_uses_output_fallback_ig493() -> N
         ],
         delegate_final='{"target":"workspace"}',  # IGNORED
         output="## Result\n\n**Total Files: 312**\n\n| .py | 198 |",  # Used as fallback
+        final_assistant_text="## Result\n\n**Total Files: 312**\n\n| .py | 198 |",
     )
-    ex._append_parallel_wave_ledger(state, steps, [result])
+    _append_wave(ex, state, steps, [result])
     ledger_msgs = ce.ledger.get_messages()
     ai_body = ledger_msgs[1].content or ""
     # Uses output fallback when messages have no AI text
@@ -350,7 +376,7 @@ def test_append_parallel_wave_ledger_task_tool_uses_output_fallback_ig493() -> N
     assert "**Total Files: 312**" in ai_body
 
 
-def test_append_parallel_wave_ledger_mixed_task_and_tool_uses_core_assistant_text() -> None:
+def test_append_step_ledger_pair_mixed_task_and_tool_uses_core_assistant_text() -> None:
     """Mixed tool usage - uses final assistant text."""
     mock_agent = object()
     ce = _make_ce()
@@ -385,14 +411,15 @@ def test_append_parallel_wave_ledger_mixed_task_and_tool_uses_core_assistant_tex
         ],
         delegate_final="delegate text should be ignored",
         output="Final assistant summary from core agent.",
+        final_assistant_text="Final assistant summary from core agent.",
     )
-    ex._append_parallel_wave_ledger(state, steps, [result])
+    _append_wave(ex, state, steps, [result])
 
     ai_body = (ce.ledger.get_messages()[1].content or "").strip()
     assert ai_body == "Final assistant summary from core agent."
 
 
-def test_append_parallel_wave_ledger_none_gather_result_records_error_pair() -> None:
+def test_append_step_ledger_pair_none_gather_result_records_error_pair() -> None:
     """Missing gather slot (None) must not crash ledger append."""
     mock_agent = object()
     ce = _make_ce()
@@ -405,7 +432,7 @@ def test_append_parallel_wave_ledger_none_gather_result_records_error_pair() -> 
     state.bind_ce(ce, goal.id)
 
     steps = [StepAction(id="s1", description="glob READMEs", expected_output="paths")]
-    ex._append_parallel_wave_ledger(state, steps, [None])
+    _append_wave(ex, state, steps, [None])
 
     ledger_msgs = ce.ledger.get_messages()
     assert len(ledger_msgs) == 2
@@ -414,7 +441,7 @@ def test_append_parallel_wave_ledger_none_gather_result_records_error_pair() -> 
     assert ai.content == ""
 
 
-def test_append_parallel_wave_ledger_none_messages_uses_output_fallback() -> None:
+def test_append_step_ledger_pair_none_messages_uses_output_fallback() -> None:
     """Explicit messages=None on result must not crash ledger append."""
     mock_agent = object()
     ce = _make_ce()
@@ -438,15 +465,16 @@ def test_append_parallel_wave_ledger_none_messages_uses_output_fallback() -> Non
         ),
         messages=None,  # type: ignore[arg-type]
         output="fallback output",
+        final_assistant_text="fallback output",
     )
-    ex._append_parallel_wave_ledger(state, steps, [result])
+    _append_wave(ex, state, steps, [result])
 
     ledger_msgs = ce.ledger.get_messages()
     assert len(ledger_msgs) == 2
     assert "fallback output" in (ledger_msgs[1].content or "")
 
 
-def test_append_parallel_wave_ledger_empty_final_records_empty_ai() -> None:
+def test_append_step_ledger_pair_empty_final_records_empty_ai() -> None:
     """When no final assistant text exists, ledger stores empty AI content."""
     mock_agent = object()
     ce = _make_ce()
@@ -476,7 +504,7 @@ def test_append_parallel_wave_ledger_empty_final_records_empty_ai() -> None:
         delegate_final="",
         output="",
     )
-    ex._append_parallel_wave_ledger(state, steps, [result])
+    _append_wave(ex, state, steps, [result])
 
     ai_body = ce.ledger.get_messages()[1].content or ""
     assert ai_body == ""
@@ -490,10 +518,10 @@ def test_extract_final_assistant_text_module_prefers_chunked_text() -> None:
         AIMessageChunk(content="assistant "),
         AIMessage(content="summary"),
     ]
-    assert ex._extract_final_assistant_text_from_step_messages(step_messages) == "Final assistant"
+    assert ex._final_hop_text(step_messages) == "Final assistant"
 
 
-def test_resolve_execute_step_ledger_ai_content_uses_output_fallback_ig493() -> None:
+def test_final_assistant_text_uses_output_fallback_ig493() -> None:
     """When messages have no AI text, output is used."""
     ex = Executor(object(), max_parallel_steps=4, context_engine=_make_ce())
 
@@ -503,10 +531,11 @@ def test_resolve_execute_step_ledger_ai_content_uses_output_fallback_ig493() -> 
         AIMessage(content="## Result\n\nFormatted output"),
     ]
     assert (
-        ex._resolve_execute_step_ledger_ai_content(
-            step_messages=msgs_with_ai,
-            delegate_final='{"raw":"json"}',
+        ex._resolve_final_assistant_text(
+            messages=msgs_with_ai,
             output="fallback output",
+            hit_tool_budget=False,
+            tool_payload_lines=_payload_lines(msgs_with_ai),
         )
         == "## Result\n\nFormatted output"
     )
@@ -516,25 +545,27 @@ def test_resolve_execute_step_ledger_ai_content_uses_output_fallback_ig493() -> 
         AIMessage(content="", tool_calls=[{"name": "task", "id": "tc1", "args": {}}]),
     ]
     assert (
-        ex._resolve_execute_step_ledger_ai_content(
-            step_messages=msgs_no_ai,
-            delegate_final="delegate final answer",
+        ex._resolve_final_assistant_text(
+            messages=msgs_no_ai,
             output="synthesized output",
+            hit_tool_budget=False,
+            tool_payload_lines=_payload_lines(msgs_no_ai),
         )
         == "synthesized output"
     )
 
     # No AIMessage content, no output - empty
     assert (
-        ex._resolve_execute_step_ledger_ai_content(
-            step_messages=msgs_no_ai,
-            delegate_final="delegate final answer",
+        ex._resolve_final_assistant_text(
+            messages=msgs_no_ai,
             output="",
+            hit_tool_budget=False,
+            tool_payload_lines=_payload_lines(msgs_no_ai),
         )
         == ""
     )
 
 
 def test_finalize_execute_step_ledger_ai_content_module() -> None:
-    assert Executor._finalize_execute_step_ledger_ai_content("final text") == "final text"
-    assert Executor._finalize_execute_step_ledger_ai_content("") == ""
+    assert Executor._clean_ledger_text("final text") == "final text"
+    assert Executor._clean_ledger_text("") == ""

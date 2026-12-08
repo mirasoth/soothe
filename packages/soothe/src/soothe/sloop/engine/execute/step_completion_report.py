@@ -54,7 +54,7 @@ def _clip_report(text: str, limit: int) -> str:
     return cut.rstrip() + "…"
 
 
-async def summarize_step_completion_report(
+async def summarize_step_report(
     *,
     human_content: str,
     ai_content: str,
@@ -132,4 +132,4 @@ async def summarize_step_completion_report(
     return output
 
 
-__all__ = ["StepCompletionOutput", "summarize_step_completion_report"]
+__all__ = ["StepCompletionOutput", "summarize_step_report"]

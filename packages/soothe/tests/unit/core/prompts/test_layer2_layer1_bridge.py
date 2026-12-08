@@ -10,14 +10,14 @@ from __future__ import annotations
 from soothe.prompts.user_message import UserMessageBuilder
 from soothe.sloop.engine.execute.step_predecessor_context import (
     ExecuteStepEnvelopeBody,
-    build_dependent_execution_hints,
+    dependent_hints,
 )
 from soothe.sloop.state.schemas import StepAction
 
 
 def _envelope_body(*, expected_output: str | None) -> ExecuteStepEnvelopeBody:
     """Build the same guidance as ``executor.py`` for a root step without dependencies."""
-    return build_dependent_execution_hints(
+    return dependent_hints(
         StepAction(id="01", description="Step"),
         has_predecessor_evidence=False,
         expected_output=expected_output,
@@ -79,7 +79,7 @@ class TestExecutionGuidanceEnvelopeIntegration:
     def test_default_step_envelope_has_no_completion_status_prose(self) -> None:
         """Steps without a deliverable never see a status line as expected output."""
         step = StepAction(id="01", description="Greet the user")
-        body = build_dependent_execution_hints(
+        body = dependent_hints(
             step,
             has_predecessor_evidence=False,
             expected_output=step.expected_output,

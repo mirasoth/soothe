@@ -29,7 +29,7 @@ def compact_execute_ai_message(msg: Any, max_tokens: int) -> Any:
 
     if not isinstance(msg, BaseMessage):
         return msg
-    if not type(msg).__name__.endswith("AIMessage"):
+    if not isinstance(msg, AIMessage):
         return msg
 
     trimmed = trim_messages(
@@ -77,7 +77,7 @@ def _record_ledger_message(
     from langchain_core.messages import BaseMessage
 
     if isinstance(msg, BaseMessage):
-        if phase == "execute_step" and type(msg).__name__.endswith("AIMessage"):
+        if phase == "execute_step" and isinstance(msg, AIMessage):
             max_tokens = int(getattr(context_engine, "execute_ai_ledger_max_tokens", 0) or 0)
             msg = compact_execute_ai_message(msg, max_tokens)
         context_engine.ledger.record_message(msg, phase)
@@ -214,7 +214,7 @@ def last_step_output_content(
     return last_ledger_ai_content(state)
 
 
-def loop_message_assistant_output_phase(msg: Any) -> str | None:
+def assistant_phase(msg: Any) -> str | None:
     """Return `phase` when `msg` is a loop-tagged assistant-output message."""
     if msg is None:
         return None
@@ -318,7 +318,7 @@ def loop_assistant_messages_chunk(
     return ((), "messages", (msg, {}))
 
 
-def tag_messages_stream_chunk_for_assistant_phase(
+def tag_chunk_for_phase(
     chunk: Any,
     *,
     phase: str,
@@ -343,7 +343,7 @@ def tag_messages_stream_chunk_for_assistant_phase(
     msg, meta = data[0], data[1]
     if isinstance(msg, ToolMessage):
         return chunk
-    if loop_message_assistant_output_phase(msg) == phase:
+    if assistant_phase(msg) == phase:
         return chunk
     if isinstance(msg, LCAIMessageChunk):
         tagged = LoopAIMessageChunk.model_validate(
@@ -366,18 +366,3 @@ def tag_messages_stream_chunk_for_assistant_phase(
         )
         return (namespace, mode, (tagged, meta))
     return chunk
-
-
-def tag_messages_stream_chunk_for_goal_completion(
-    chunk: Any,
-    *,
-    thread_id: str,
-    iteration: int,
-) -> Any:
-    """Tag AI payloads in a LangGraph `messages` chunk with `phase=goal_completion`."""
-    return tag_messages_stream_chunk_for_assistant_phase(
-        chunk,
-        phase="goal_completion",
-        thread_id=thread_id,
-        iteration=iteration,
-    )

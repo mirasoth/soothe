@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import random
 import time
@@ -73,10 +72,15 @@ from soothe.sloop.engine.execute.step_deliverable import (
     resolve_step_deliverable_spec,
     step_has_deliverable_gate,
 )
+from soothe.sloop.engine.execute.step_failure import (
+    classify_error_severity,
+    extract_error_message,
+    failure_mode_signature,
+)
 from soothe.sloop.engine.execute.step_predecessor_context import (
-    build_dependent_execution_hints,
     build_prior_step_evidence,
-    build_prior_steps_summary_block,
+    dependent_hints,
+    prior_steps_block,
     step_needs_brief_hydration,
 )
 from soothe.sloop.engine.execute.step_wave_types import (
@@ -89,17 +93,22 @@ from soothe.sloop.engine.execute.step_wave_types import (
     StepWaveQueued,
     StepWaveStart,
     StreamEvent,
-    _ActStreamBudget,
-    _append_parallel_stream_event,
     _ExecuteStepResult,
-    _first_tool_error_message,
+    _fan_out_event,
+    _first_tool_error,
     _ParallelLiveQueueItem,
     _ParallelStepDone,
     _PendingInterruptFetch,
     _StreamCollectChunk,
-    all_tool_outcomes_failed,
-    wave_gather_failed,
-    wave_gather_slot,
+    gather_failed,
+    gather_slot,
+    no_tool_succeeded,
+)
+from soothe.sloop.engine.execute.stream_budget import (
+    _IDENTICAL_REPEAT_EXEMPT,
+    _ActStreamBudget,
+    _stable_tool_args_key,
+    budgeted_tool_call_count,
 )
 from soothe.sloop.engine.execute.thread_selection import _select_thread_for_step
 from soothe.sloop.engine.execute.tool_call_args import (
@@ -112,9 +121,9 @@ from soothe.sloop.engine.execute.tool_call_args import (
     wire_updates_from_ai_message,
 )
 from soothe.sloop.engine.execute.tool_call_enrichment import (
-    _backfill_tool_calls_args_from_chunks,
-    _enrich_execute_step_task_kwargs_on_message,
-    _stringify_tool_call_chunk_args_on_message,
+    _backfill_args,
+    _enrich_task_kwargs,
+    _stringify_chunk_args,
 )
 from soothe.sloop.engine.execute.tool_call_id import (
     _rewrite_tool_call_ids_to_unified,
@@ -142,10 +151,10 @@ from soothe.sloop.utils.messages import (
     _record_ledger_message,
 )
 from soothe.sloop.utils.network_errors import (
-    format_tool_network_error as _format_tool_network_error,
+    format_transient_error as _format_transient_error,
 )
 from soothe.sloop.utils.network_errors import (
-    is_recoverable_tool_network_error as _is_recoverable_tool_network_error,
+    is_transient_error as _is_transient_error,
 )
 from soothe.utils.messages import (
     extract_text_from_message_content,
@@ -163,10 +172,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Tools exempt from the identical-repeat circuit breaker. `write_todos` is a
-# control-plane meta-tool that may legitimately repeat while the model
-# re-plans its todo list mid-step.
-_IDENTICAL_REPEAT_EXEMPT: frozenset[str] = frozenset({"write_todos"})
 
 # Tail cap for the prior-hop AI text stashed in the step outcome; the report
 # validator consumes it as self-containedness context.
@@ -214,7 +219,7 @@ def _is_ask_user_resume_payload(payload: Any) -> bool:
     return any(isinstance(v, dict) and "answers" in v for v in payload.values())
 
 
-def _log_dependency_execution_residual(
+def _log_residual_steps(
     decision: AgentDecision,
     *,
     local_done: set[str],
@@ -432,13 +437,18 @@ class Executor:
         self._interaction_mode_provider = interaction_mode_provider
         self._clarification_mode = clarification_mode
         self._human_attached = human_attached
-        # RFC-904 / IG-751: proposals queued by decompose_task during step THREADS.
+        # RFC-904 / IG-751: proposals merge target. Steps bind step-scoped
+        # sink lists into the decompose runtime and drain them here after
+        # their stream ends, so parallel eval steps can never
+        # cross-contaminate verdicts or proposals.
         self.decompose_proposals: list[Any] = []
-        # IG-780: structured verdicts queued by coverage_verdict on Eval THREADS.
-        self.coverage_verdicts: list[dict[str, Any]] = []
-        # IG-784: user-decision gates queued by coverage_verdict on Eval
-        # THREADS, drained by reconcile to route straight to await_clarification.
+        # IG-784: user-decision gates merge target, drained by reconcile to
+        # route straight to await_clarification.
         self.coverage_clarifications: list[dict[str, Any]] = []
+        # CoreAgent message ids per fork thread, seeded from the first
+        # checkpoint read and refreshed from the post-stream graph state; the
+        # pre-stream checkpoint read only happens on a thread's first dispatch.
+        self._thread_message_ids: dict[str, frozenset[str]] = {}
 
     def _execute_min_answer_chars(self) -> int:
         if self._config is None:
@@ -515,7 +525,7 @@ class Executor:
         collected stream messages.
 
         Args:
-            messages: Messages collected from `_stream_and_collect`.
+            messages: Messages collected from `_collect_stream`.
 
         Returns:
             A tuple of (truncated, last_delta_tokens). `truncated` is True
@@ -600,21 +610,43 @@ class Executor:
             )
         return graph_config
 
-    async def _checkpoint_message_ids_for_thread(self, fork_thread_id: str) -> frozenset[str]:
-        """Collect CoreAgent message ids already present on a branch checkpoint."""
+    async def _thread_checkpoint_ids(self, fork_thread_id: str) -> frozenset[str]:
+        """Collect CoreAgent message ids already present on a branch checkpoint.
+
+        Per-thread results are cached: the checkpoint read only happens on a
+        thread's first dispatch; later dispatches reuse the cache, which the
+        post-stream graph-state read keeps fresh.
+        """
         if getattr(self.core_agent, "can_read_graph_state", None) is not True:
             return frozenset()
+        cached = self._thread_message_ids.get(fork_thread_id)
+        if cached is not None:
+            return cached
         from soothe.sloop.utils.ledger_message_dedup import (
             collect_core_agent_message_ids,
         )
 
-        graph_state = await self._read_runtime_state(
+        graph_state = await self._aget_graph_state(
             graph_config={"configurable": {"thread_id": fork_thread_id}},
         )
         values = getattr(graph_state, "values", None)
         if not graph_state or not isinstance(values, dict):
             return frozenset()
-        return collect_core_agent_message_ids(list(values.get("messages") or []))
+        ids = collect_core_agent_message_ids(list(values.get("messages") or []))
+        self._thread_message_ids[fork_thread_id] = ids
+        return ids
+
+    async def _checkpoint_message_ids_for_dispatch(self, fork_thread_id: str) -> frozenset[str]:
+        """Read checkpoint ids for one dispatch, honoring resume invalidation.
+
+        Clarification resume re-enters a checkpoint that the graph runtime
+        may have mutated externally (`Command(resume=...)` writes the
+        answer message); the cached id set is dropped first so the read
+        reflects the current state.
+        """
+        if self._clarification_resume_answer_payload is not None:
+            self._thread_message_ids.pop(fork_thread_id, None)
+        return await self._thread_checkpoint_ids(fork_thread_id)
 
     def _max_subagent_tasks_per_wave(self) -> int:
         """Configured cap on root-level `task` tool completions (0 = unlimited)."""
@@ -644,17 +676,29 @@ class Executor:
         cap = fallback
         if complexity is not None and complexity in tiers:
             cap = max(0, int(tiers[complexity]))
-        if cap == 0 or loop_state is None or not self._tool_budget_is_cumulative():
+        if cap == 0 or loop_state is None or not self._budget_is_cumulative():
             return cap
         spent = loop_state.step_tool_calls_spent.get(step.id, 0)
         return max(1, cap - spent)
 
-    def _tool_budget_is_cumulative(self) -> bool:
+    def _budget_is_cumulative(self) -> bool:
         """Whether the per-step tool budget is spent across dispatches."""
         if self._config is None:
             return True
         scope = getattr(self._config.agent.loop, "tool_budget_scope", DEFAULT_TOOL_BUDGET_SCOPE)
         return str(scope).strip().lower() != "per_dispatch"
+
+    def _tool_budget_counts_subgraph(self) -> bool:
+        """Whether subgraph tool calls draw down the per-step tool budget."""
+        if self._config is None:
+            return True
+        return bool(
+            getattr(
+                self._config.agent.loop,
+                "tool_budget_count_subgraph",
+                True,
+            )
+        )
 
     def _dispatch_idle_seconds(self) -> float:
         """Deadlock detector: max inactivity when no root tool is pending."""
@@ -686,13 +730,13 @@ class Executor:
             return self._DISPATCH_BACKOFF_FACTOR
         return float(self._config.agent.loop.dispatch_idle_backoff_factor)
 
-    def _dispatch_backoff_cap_seconds(self) -> float:
+    def _idle_deadline_cap(self) -> float:
         """Configured ceiling on the extended idle deadline (falls back to default)."""
         if self._config is None:
             return self._DISPATCH_BACKOFF_CAP_SECONDS
         return float(self._config.agent.loop.dispatch_idle_backoff_cap_seconds)
 
-    def _dispatch_idle_seconds_for_attempt(self, attempt: int) -> float:
+    def _idle_deadline(self, attempt: int) -> float:
         """Idle deadline for a dispatch attempt, with progressive extension.
 
         Attempt 0 uses the full base; subsequent attempts extend the deadline
@@ -706,7 +750,7 @@ class Executor:
         if base <= 0 or attempt <= 0:
             return base
         scaled = base * (self._dispatch_backoff_factor() ** attempt)
-        return min(self._dispatch_backoff_cap_seconds(), scaled)
+        return min(self._idle_deadline_cap(), scaled)
 
     def _execute_action_retry_max(self) -> int:
         if self._config is None:
@@ -745,7 +789,7 @@ class Executor:
             ),
         )
 
-    def _apply_redispatch_breaker(
+    def _trip_redispatch_breaker(
         self, ready: list[StepAction], state: LoopState
     ) -> list[StepAction]:
         """Count dispatches and return the steps whose breaker tripped.
@@ -807,37 +851,6 @@ class Executor:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _failure_mode_signature(
-        *,
-        step_error: str | None,
-        step_error_type: str | None,
-        tool_call_count: int,
-        had_recoverable_tool_errors: bool,
-        outcome: dict[str, Any] | None = None,
-    ) -> str:
-        """Coarse failure-mode signature for a dispatch.
-
-        Same signature across dispatches → deterministic stall → guided
-        retry before tripping. Different signature → model is trying new
-        approaches → budget resets.
-        """
-        if outcome and isinstance(outcome, dict):
-            wd = outcome.get("watchdog")
-            if isinstance(wd, dict) and wd.get("type"):
-                return f"watchdog:{wd['type']}"
-        if step_error_type == "fatal":
-            return f"fatal:{(step_error or '')[:80]}"
-        if step_error_type == "tool":
-            return f"tool:{(step_error or '')[:80]}"
-        if had_recoverable_tool_errors and tool_call_count > 0:
-            # Partial progress with recoverable tool errors — bucket by
-            # the error message so repeated blocks collapse to one signature.
-            return f"recoverable:{(step_error or '')[:80]}"
-        if tool_call_count == 0:
-            return "empty"
-        return f"execution:{(step_error or step_error_type or '')[:80]}"
-
-    @staticmethod
     def _guided_retry_message(step: StepAction, failure_mode: str) -> str:
         """Steer the model off a stuck approach before the breaker trips."""
         # rm -rf blocked → steer toward filesystem tools.
@@ -870,7 +883,7 @@ class Executor:
             "action that caused the stall."
         )
 
-    async def _read_runtime_state(
+    async def _aget_graph_state(
         self,
         *,
         graph_config: dict[str, Any],
@@ -888,7 +901,7 @@ class Executor:
                 return await execution_reader(config=graph_config)
         return await self.core_agent.aget_state(config=graph_config)
 
-    def _execute_stream(
+    def _open_stream(
         self,
         stream_input: dict[str, Any] | Command,
         *,
@@ -926,7 +939,7 @@ class Executor:
             logger.debug("Act stream aclose failed", exc_info=True)
 
     @staticmethod
-    def _build_step_outcome_from_stream(
+    def _build_outcome(
         *,
         outcomes: list[dict[str, Any]],
         output: str,
@@ -966,7 +979,7 @@ class Executor:
             return True
         return bool(self._config.agent.loop.step_brief_hydration_enabled)
 
-    async def _hydrate_dependent_steps_before_wave(
+    async def _hydrate_dependents(
         self,
         steps: list[StepAction],
         state: LoopState,
@@ -981,13 +994,13 @@ class Executor:
         if not self._step_brief_hydration_enabled():
             return
         from soothe.sloop.engine.execute.step_predecessor_context import (
-            predecessor_execute_in_ledger,
+            has_predecessor_rows,
         )
 
         for step in steps:
             if not step_needs_brief_hydration(step):
                 continue
-            if predecessor_execute_in_ledger(state.loop_messages, step, decision):
+            if has_predecessor_rows(state.loop_messages, step, decision):
                 logger.info(
                     "[Execute] skip brief evidence embed for step %s; "
                     "predecessor ledger projects as Slice B",
@@ -1040,7 +1053,7 @@ class Executor:
             and has_predecessor_ledger
             and not predecessor_projected
         ):
-            prior_steps = build_prior_steps_summary_block(
+            prior_steps = prior_steps_block(
                 step,
                 loop_state.current_decision,
                 loop_state,
@@ -1062,7 +1075,7 @@ class Executor:
             )
         else:
             task_complexity = getattr(step, "task_complexity", None) or "simple"
-            envelope_body = build_dependent_execution_hints(
+            envelope_body = dependent_hints(
                 step,
                 has_predecessor_evidence=has_predecessor_ledger,
                 expected_output=step.expected_output,
@@ -1086,7 +1099,7 @@ class Executor:
             approved_plan_markdown=approved_md,
         )
 
-    async def _fetch_pending_interrupts_from_state(
+    async def _pending_interrupts(
         self,
         graph_config: dict[str, Any],
         *,
@@ -1116,7 +1129,7 @@ class Executor:
         if getattr(self.core_agent, "can_read_graph_state", True) is False:
             return _PendingInterruptFetch()
 
-        graph_state = await self._read_runtime_state(
+        graph_state = await self._aget_graph_state(
             graph_config=graph_config,
             execution_scope=True,
         )
@@ -1179,7 +1192,7 @@ class Executor:
             uncapturable_ask_user=uncapturable_ask_user,
         )
 
-    async def _core_agent_astream_with_interrupt_resume(
+    async def _resumable_stream(
         self,
         stream_input: dict[str, Any] | Command,
         graph_config: dict[str, Any],
@@ -1223,7 +1236,7 @@ class Executor:
             detector is not None and capture is not None and loop_state_view is not None
         )
         while True:
-            chunk_iter = self._execute_stream(
+            chunk_iter = self._open_stream(
                 current_input,
                 graph_config=graph_config,
             )
@@ -1233,7 +1246,7 @@ class Executor:
             chunk_reader = GraphStreamChunkReader(
                 chunk_iter,
                 step_id=step_id,
-                idle_timeout=self._dispatch_idle_seconds_for_attempt(dispatch_attempt),
+                idle_timeout=self._idle_deadline(dispatch_attempt),
             )
             try:
                 while True:
@@ -1245,7 +1258,7 @@ class Executor:
                         raise
 
                     # Forward heartbeat as a raw LangGraph custom chunk so
-                    # `_stream_and_collect` can wrap and fan it out once.
+                    # `_collect_stream` can wrap and fan it out once.
                     if chunk is _STREAM_HEARTBEAT_SENTINEL:
                         yield (
                             (),
@@ -1305,7 +1318,7 @@ class Executor:
             finally:
                 await chunk_reader.cancel()
 
-            fetch = await self._fetch_pending_interrupts_from_state(
+            fetch = await self._pending_interrupts(
                 graph_config,
                 detector=detector,
                 capture=capture,
@@ -1510,7 +1523,7 @@ class Executor:
         if isinstance(cached, dict):
             loop_state.cached_mcp_resources = dict(cached)
 
-    def _record_execute_wave_for_finalize(
+    def _snapshot_wave(
         self,
         state: LoopState,
         messages: list[BaseMessage],
@@ -1525,9 +1538,7 @@ class Executor:
         root_text = (
             ""
             if parallel_multi_step
-            else self._assemble_assistant_text_from_stream_messages(
-                self._messages_for_last_assistant_turn(messages)
-            ).strip()
+            else self._assemble_assistant_text(self._last_turn_messages(messages)).strip()
         )
         snap = compute_act_wave_finalize(
             parallel_multi_step=parallel_multi_step,
@@ -1537,7 +1548,7 @@ class Executor:
         state.last_execute_wave_parallel_multi_step = parallel_multi_step
         state.last_wave_answer_from_delegate_final = provenance_is_task_delegate(snap)
 
-    def _assemble_assistant_text_from_stream_messages(self, messages: list[BaseMessage]) -> str:
+    def _assemble_assistant_text(self, messages: list[BaseMessage]) -> str:
         """Extract assistant-visible text from CoreAgent stream message list.
 
         Matches the selection rules used for StrangeLoop final-report streaming: prefer
@@ -1550,7 +1561,7 @@ class Executor:
         hop tails rendered as "processed.Now let me").
 
         Args:
-            messages: Messages collected from `_stream_and_collect` (AI entries only).
+            messages: Messages collected from `_collect_stream` (AI entries only).
 
         Returns:
             Stripped assistant text, or empty string if none.
@@ -1581,7 +1592,7 @@ class Executor:
         return last_ai_text.strip()
 
     @staticmethod
-    def _messages_for_last_assistant_turn(messages: list[BaseMessage]) -> list[BaseMessage]:
+    def _last_turn_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
         """Return AI messages/chunks belonging to the final CoreAgent hop only.
 
         Tool results only exist between hops, so the last ToolMessage delimits
@@ -1601,7 +1612,7 @@ class Executor:
             if i >= start and isinstance(msg, (AIMessage, AIMessageChunk))
         ]
 
-    def _prior_assistant_text_from_step_messages(self, messages: list[BaseMessage]) -> str:
+    def _prior_hop_text(self, messages: list[BaseMessage]) -> str:
         """Return assembled AI text from every hop before the final one.
 
         Empty when the step is single-hop (no tool results delimit prior turns).
@@ -1610,9 +1621,7 @@ class Executor:
         for i, msg in enumerate(messages):
             if isinstance(msg, ToolMessage):
                 last_tool_idx = i
-        return self._assemble_assistant_text_from_stream_messages(
-            messages[: last_tool_idx + 1]
-        ).strip()
+        return self._assemble_assistant_text(messages[: last_tool_idx + 1]).strip()
 
     def _aggregate_wave_metrics(
         self,
@@ -1746,7 +1755,7 @@ class Executor:
         # stall (same failure-mode signature) and attempt a guided retry
         # that steers the model off the stuck approach. A second identical
         # stall after guidance trips the breaker for real.
-        tripped = self._apply_redispatch_breaker(ready_steps, state)
+        tripped = self._trip_redispatch_breaker(ready_steps, state)
         for s in tripped:
             yield StepExecutionRecord(
                 step_id=s.id,
@@ -1770,7 +1779,7 @@ class Executor:
         if not ready_steps:
             return
 
-        max_parallel_tools = self._max_parallel_tools_limit()
+        max_parallel_tools = self._max_parallel_tools()
 
         has_dependency_edges = any(step.dependencies for step in decision.steps)
         effective_execution_mode = "dependency" if has_dependency_edges else decision.execution_mode
@@ -1790,7 +1799,7 @@ class Executor:
         )
 
         if effective_execution_mode == "parallel":
-            async for item in self._execute_parallel_waves(ready_steps, state):
+            async for item in self._run_waves(ready_steps, state):
                 yield item
         elif effective_execution_mode == "dependency":
             async for item in self._execute_dependency(decision, state):
@@ -1799,7 +1808,7 @@ class Executor:
             msg = f"Unknown execution mode: {decision.execution_mode}"
             raise ValueError(msg)
 
-    def _max_parallel_tools_limit(self) -> int:
+    def _max_parallel_tools(self) -> int:
         """Configured concurrent tool-call cap for a single execute step stream."""
         if self._config is None:
             return 5
@@ -1818,7 +1827,7 @@ class Executor:
             return None
         return asyncio.Semaphore(limit)
 
-    def _step_retry_max_attempts(self) -> int:
+    def _step_attempts(self) -> int:
         """Total attempts allowed per step (1 + configured retries; 1 = no retry)."""
         if self._config is None:
             return 1
@@ -1828,7 +1837,7 @@ class Executor:
             return 1
         return max(1, min(11, 1 + max(0, retries)))
 
-    def _step_retry_backoff_delay(self, failed_attempt: int) -> float:
+    def _retry_backoff(self, failed_attempt: int) -> float:
         """Exponential backoff with jitter before retry attempt `failed_attempt + 1`.
 
         Respects model concurrency implicitly: retries never bypass the LLM
@@ -1858,7 +1867,7 @@ class Executor:
         return min(self._max_parallel_steps, remaining)
 
     @staticmethod
-    def _collect_wave_queued_steps(
+    def _queued_steps(
         ready: list[StepAction],
         wave_size: int,
         queued_emitted: set[str],
@@ -1872,7 +1881,7 @@ class Executor:
             newly.append(step)
         return tuple(newly)
 
-    async def _execute_parallel_waves(
+    async def _run_waves(
         self,
         ready_steps: list,
         state: LoopState,
@@ -1892,14 +1901,23 @@ class Executor:
         while idx < n:
             w = self._wave_size(n - idx)
             chunk = ready_steps[idx : idx + w]
+            if sum(1 for s in chunk if getattr(s, "kind", None) == "eval") > 1:
+                # Step-scoped sinks keep verdicts isolated even here, but
+                # multiple evals in one wave is a scheduler anomaly worth
+                # surfacing (ROOT_EVAL expects one eval per boundary).
+                logger.debug(
+                    "[Execute] wave chunk contains %d eval steps (%s); expected at most one",
+                    len(chunk),
+                    ", ".join(s.id for s in chunk),
+                )
             if idx == 0:
-                queued = self._collect_wave_queued_steps(ready_steps, w, queued_emitted)
+                queued = self._queued_steps(ready_steps, w, queued_emitted)
                 if queued:
                     yield StepWaveQueued(steps=queued)
             idx += w
             yield StepWaveStart(steps=tuple(chunk))
             paused = False
-            async for item in self._execute_parallel(chunk, state):
+            async for item in self._run_wave(chunk, state):
                 yield item
                 if isinstance(item, StepClarificationPause):
                     paused = True
@@ -1910,162 +1928,170 @@ class Executor:
                 )
                 break
 
-    def _append_parallel_wave_ledger(
+    def _append_step_ledger_pair(
         self,
         state: LoopState,
-        steps: list[StepAction],
-        gather_results: list[Any],
-        reports: dict[str, str] | None = None,
+        step: StepAction,
+        raw: Any,
+        step_report: str | None = None,
     ) -> None:
-        """Append Human/AI ledger pairs for each parallel step.
-
-        Execute waves record per-step ledger rows so subsequent THREAD /
-        synthesis projections can see prior step evidence.
+        """Append the Human/AI ledger pair for one finished parallel step.
 
         Args:
-            state: Loop state whose `loop_messages` list is extended in wave order.
-            steps: Ready steps for this wave (same order as `gather_results`).
-            gather_results: Per-step payloads from parallel execute — each entry is
-                `None`, a :class:`BaseException`, or :class:`_ExecuteStepResult`.
-            reports: Detailed step completion reports keyed by step id.
+            state: Loop state whose `loop_messages` list is extended.
+            step: The step this pair belongs to.
+            raw: Gather slot payload — `None`, a :class:`BaseException`, or
+                :class:`_ExecuteStepResult`.
+            step_report: Detailed step completion report for this step, if any.
         """
         from langchain_core.messages import AIMessage
 
-        for i, step in enumerate(steps):
-            raw = wave_gather_slot(gather_results, i)
-            envelope = self._compose_execute_step_envelope(step, loop_state=state)
-            from soothe.sloop.utils.ledger_compaction import (
-                compact_execute_human_content,
-            )
+        if isinstance(raw, _ExecuteStepResult) and raw.paused_by_clarification:
+            # A clarification-paused step has not finished; the resumed
+            # dispatch writes the single authoritative pair.
+            return
 
-            human_msg = LoopHumanMessage(
-                content=compact_execute_human_content(step, envelope=envelope),
-                thread_id=state.thread_id,
-                iteration=state.iteration,
-                goal_summary=(state.goal[:200] if state.goal else None),
-                workspace=state.workspace,
-                phase="execute_step",
-                step_id=step.id,
-                step_kind=step.kind,
-                core_agent_message_id=(
-                    None
-                    if wave_gather_failed(raw)
-                    else getattr(raw, "human_core_agent_message_id", None)
-                ),
-            )
-            if wave_gather_failed(raw):
-                ai_err_msg = LoopAIMessage(
-                    content=self._finalize_execute_step_ledger_ai_content(""),
-                    thread_id=state.thread_id,
-                    iteration=state.iteration,
-                    phase="execute_step",
-                    step_id=step.id,
-                    step_kind=step.kind,
-                )
-                _record_ledger_message(self._context_engine, human_msg, "execute_step")
-                _record_ledger_message(self._context_engine, ai_err_msg, "execute_step")
-                continue
+        # Prefer the dispatch-time envelope from the result (byte-identical
+        # to the human input the CoreAgent actually saw). Recomposition is a
+        # fallback for gather-failure slots, where `raw` is an exception and
+        # no dispatch-time envelope exists.
+        envelope = (
+            raw.envelope
+            if isinstance(raw, _ExecuteStepResult) and raw.envelope
+            else self._compose_execute_step_envelope(step, loop_state=state)
+        )
+        from soothe.sloop.utils.ledger_compaction import (
+            compact_execute_human_content,
+        )
 
-            # unpack _ExecuteStepResult dataclass
-            result: _ExecuteStepResult = raw
-            content = self._resolve_execute_step_ledger_ai_content(
-                step_messages=result.messages,
-                delegate_final=result.delegate_final,
-                output=result.output,
-                hit_tool_budget=bool(result.step_result and result.step_result.hit_tool_budget),
-            )
-            content = self._finalize_execute_step_ledger_ai_content(content)
-
-            # Debug logging for step execution ledger
-            logger.debug(
-                "[Ledger] step=%s success=%s input='%s' output='%s' ai_text_len=%d",
-                step.id,
-                result.step_result.success if result.step_result else False,
-                preview_first(step.description, 80),
-                preview_first(result.output or "", 80),
-                len(content),
-            )
-
-            ai_messages = [m for m in result.messages if isinstance(m, AIMessage)]
-            final_ai = ai_messages[-1] if ai_messages else None
-            meta = getattr(final_ai, "response_metadata", {}) if final_ai is not None else {}
-            ai_msg = LoopAIMessage(
-                content=content,
+        human_msg = LoopHumanMessage(
+            content=compact_execute_human_content(step, envelope=envelope),
+            thread_id=state.thread_id,
+            iteration=state.iteration,
+            goal_summary=(state.goal[:200] if state.goal else None),
+            workspace=state.workspace,
+            phase="execute_step",
+            step_id=step.id,
+            step_kind=step.kind,
+            core_agent_message_id=(
+                None if gather_failed(raw) else getattr(raw, "human_core_agent_message_id", None)
+            ),
+        )
+        if gather_failed(raw):
+            ai_err_msg = LoopAIMessage(
+                content=self._clean_ledger_text(""),
                 thread_id=state.thread_id,
                 iteration=state.iteration,
                 phase="execute_step",
                 step_id=step.id,
                 step_kind=step.kind,
-                response_metadata=meta,
-                core_agent_message_id=result.ai_core_agent_message_id,
-                step_report=(reports or {}).get(step.id),
             )
             _record_ledger_message(self._context_engine, human_msg, "execute_step")
-            _record_ledger_message(self._context_engine, ai_msg, "execute_step")
+            _record_ledger_message(self._context_engine, ai_err_msg, "execute_step")
+            return
 
-        # RFC-227: refresh per-wave digest for plan-assess / plan-generate grounding.
-        self._update_prior_progress(state, steps, gather_results)
+        # unpack _ExecuteStepResult dataclass
+        result: _ExecuteStepResult = raw
+        content = self._clean_ledger_text(result.final_assistant_text)
 
-    def _extract_final_assistant_text_from_step_messages(
-        self, step_messages: list[BaseMessage]
-    ) -> str:
+        # Debug logging for step execution ledger
+        logger.debug(
+            "[Ledger] step=%s success=%s input='%s' output='%s' ai_text_len=%d",
+            step.id,
+            result.step_result.success if result.step_result else False,
+            preview_first(step.description, 80),
+            preview_first(result.output or "", 80),
+            len(content),
+        )
+
+        ai_messages = [m for m in result.messages if isinstance(m, AIMessage)]
+        final_ai = ai_messages[-1] if ai_messages else None
+        meta = getattr(final_ai, "response_metadata", {}) if final_ai is not None else {}
+        ai_msg = LoopAIMessage(
+            content=content,
+            thread_id=state.thread_id,
+            iteration=state.iteration,
+            phase="execute_step",
+            step_id=step.id,
+            step_kind=step.kind,
+            response_metadata=meta,
+            core_agent_message_id=result.ai_core_agent_message_id,
+            step_report=step_report,
+        )
+        _record_ledger_message(self._context_engine, human_msg, "execute_step")
+        _record_ledger_message(self._context_engine, ai_msg, "execute_step")
+
+    def _backfill_step_report_ledger_row(self, step_id: str, step_report: str) -> None:
+        """Attach a late step report to its already-recorded ledger row.
+
+        Best-effort by design: the ledger pair is already durable evidence,
+        so a failed backfill only drops the report detail. The guard
+        tolerates test doubles that carry no ledger manager.
+        """
+        engine = self._context_engine
+        if engine is None:
+            return
+        try:
+            engine.ledger.set_step_report(step_id, step_report)
+        except GraphInterrupt:
+            # A pause must never be swallowed by the report backfill.
+            raise
+        except Exception:
+            logger.warning(
+                "Step report backfill failed for step %s; ledger row keeps step_report=None",
+                step_id,
+                exc_info=True,
+            )
+
+    def _final_hop_text(self, step_messages: list[BaseMessage]) -> str:
         """Return final assistant text from the last CoreAgent hop only."""
-        turn_messages = self._messages_for_last_assistant_turn(step_messages)
+        turn_messages = self._last_turn_messages(step_messages)
         ai_messages = [m for m in turn_messages if isinstance(m, AIMessage)]
         ai_chunks = [m for m in turn_messages if isinstance(m, AIMessageChunk)]
         final_ai = ai_messages[-1] if ai_messages else None
         content = ""
         if ai_chunks:
-            content = self._assemble_assistant_text_from_stream_messages(turn_messages).strip()
+            content = self._assemble_assistant_text(turn_messages).strip()
         if not content and final_ai is not None:
             content = extract_text_from_message_content(getattr(final_ai, "content", None)).strip()
         return content
 
-    def _resolve_execute_step_ledger_ai_content(
+    def _resolve_final_assistant_text(
         self,
         *,
-        step_messages: list[BaseMessage],
-        delegate_final: str | None,
-        output: str | None = None,
-        hit_tool_budget: bool = False,
+        messages: list[BaseMessage],
+        output: str,
+        hit_tool_budget: bool,
+        tool_payload_lines: frozenset[str],
     ) -> str:
-        """Resolve execute-step ledger AI content: final assistant response.
+        """Decide the canonical final assistant text for one execute step.
 
-        For step execution, the ledger records only:
-        1. CoreAgent input message (HumanMessage)
-        2. Final assistant response (AIMessage/AIMessageChunk text, or accumulated output)
-
-        Tool outputs (delegate_final, ToolMessage content) are never recorded to ledger.
-        The final assistant response is the user-facing synthesis of all tool results.
+        Single decision point, computed after the continuation/retry merges:
+        last-hop assistant text, else the pre-budget hop text when the tool
+        budget cut the stream, else the accumulated buffer with tool payload
+        lines stripped.
 
         Args:
-            step_messages: Messages collected from stream (AIMessage, AIMessageChunk, ToolMessage).
-            delegate_final: Ignored per (raw task tool output).
-            output: Accumulated text chunks from stream (fallback when messages have no
-                AI text; tool payload lines are stripped before returning).
-            hit_tool_budget: True when the per-step tool budget stopped the stream
-                mid-hop. There is no post-tool synthesis turn, so the ledger body
-                falls back to the last pre-ToolMessage AIMessage text instead of
-                the raw accumulated output buffer.
+            messages: Merged messages collected from the step's streams.
+            output: Merged accumulated text buffer (ledger fallback).
+            hit_tool_budget: True when the per-step tool budget stopped the
+                stream mid-hop.
+            tool_payload_lines: Collector-recorded tool payload lines
+                (post-truncation) for exact-match stripping.
+
+        Returns:
+            The step's final assistant text, possibly empty.
         """
-        _ = delegate_final  # Ignored per
-        ai_text = self._extract_final_assistant_text_from_step_messages(step_messages)
+        ai_text = self._final_hop_text(messages)
         if ai_text:
             return ai_text
         if hit_tool_budget:
-            pre_tool_ai_text = self._pre_tool_budget_assistant_text(step_messages)
+            pre_tool_ai_text = self._pre_budget_text(messages)
             if pre_tool_ai_text:
                 return pre_tool_ai_text
-        # Fallback: use accumulated output when messages have no AI text
-        # (e.g., synthesis came as dict chunks not AIMessage objects). The
-        # buffer joins AI narration with tool payloads; strip the tool
-        # payload lines so only the assistant's own text is recorded.
-        return self._strip_tool_payloads_from_fallback_output(
-            output or "",
-            step_messages=step_messages,
-        )
+        return self._strip_tool_payloads(output or "", tool_payload_lines=tool_payload_lines)
 
-    def _pre_tool_budget_assistant_text(self, messages: list[BaseMessage]) -> str:
+    def _pre_budget_text(self, messages: list[BaseMessage]) -> str:
         """Return assistant text from the hop preceding the final ToolMessage.
 
         When the tool budget cuts the stream, the post-tool synthesis hop never
@@ -2080,26 +2106,24 @@ class Executor:
                 last_tool_idx = i
         if last_tool_idx <= 0:
             return ""
-        return self._extract_final_assistant_text_from_step_messages(messages[:last_tool_idx])
+        return self._final_hop_text(messages[:last_tool_idx])
 
-    def _strip_tool_payloads_from_fallback_output(
+    def _strip_tool_payloads(
         self,
         output: str,
         *,
-        step_messages: list[BaseMessage],
+        tool_payload_lines: frozenset[str],
     ) -> str:
         """Drop tool payload lines from the fallback output buffer.
 
-        The accumulated buffer interleaves assistant narration with tool
-        payloads because the stream collector appends both. Tool payload lines
-        are exactly the non-empty lines of the ToolMessage contents collected
-        on the same step — exact-match stripping removes them without any
-        content-shape heuristics, and blank-line paragraph structure is
-        preserved.
+        Tool payload lines are exactly the lines the stream collector
+        appended from tool results (post-truncation) — exact-match stripping
+        removes them without any content-shape heuristics, and blank-line
+        paragraph structure is preserved.
 
         Args:
             output: Accumulated stream buffer (may be empty).
-            step_messages: Messages collected from the same step stream.
+            tool_payload_lines: Collector-recorded payload lines for this step.
 
         Returns:
             Assistant narration lines in original order, or "" when the
@@ -2107,13 +2131,7 @@ class Executor:
         """
         if not output:
             return ""
-        payload_lines: set[str] = set()
-        for msg in step_messages:
-            if not isinstance(msg, ToolMessage):
-                continue
-            for line in extract_text_from_message_content(msg.content).splitlines():
-                if line.strip():
-                    payload_lines.add(line.strip())
+        payload_lines = tool_payload_lines
         if not payload_lines:
             return output.strip()
         kept: list[str] = []
@@ -2131,35 +2149,34 @@ class Executor:
         return "\n".join(kept).strip()
 
     @staticmethod
-    def _finalize_execute_step_ledger_ai_content(content: str) -> str:
+    def _clean_ledger_text(content: str) -> str:
         """Finalize execute-step ledger AI content without synthetic fallbacks."""
         return (content or "").strip()
 
-    def _build_step_report_pair_content(
+    def _report_pair_content(
         self,
         step: StepAction,
         result: _ExecuteStepResult,
         state: LoopState,
     ) -> tuple[str, str]:
         """Return compact execute-step human/ai pair for completion reporting."""
-        envelope = self._compose_execute_step_envelope(step, loop_state=state)
+        # Prefer the dispatch-time envelope (see `_append_step_ledger_pair`);
+        # recomposition is a fallback for direct-construction fixtures.
+        envelope = (
+            result.envelope
+            if result.envelope
+            else self._compose_execute_step_envelope(step, loop_state=state)
+        )
         from soothe.sloop.utils.ledger_compaction import (
             compact_execute_human_content,
         )
 
         human = compact_execute_human_content(step, envelope=envelope)
-        ai = self._finalize_execute_step_ledger_ai_content(
-            self._resolve_execute_step_ledger_ai_content(
-                step_messages=result.messages,
-                delegate_final=result.delegate_final,
-                output=result.output,
-                hit_tool_budget=bool(result.step_result and result.step_result.hit_tool_budget),
-            )
-        )
+        ai = self._clean_ledger_text(result.final_assistant_text)
         return human, ai
 
     @staticmethod
-    def _step_report_outcome_content(result: _ExecuteStepResult) -> str:
+    def _report_outcome_brief(result: _ExecuteStepResult) -> str:
         """Return bounded outcome metadata and tool heads for report generation."""
         outcome = getattr(result.step_result, "outcome", None) or {}
         parts: list[str] = []
@@ -2179,7 +2196,7 @@ class Executor:
             parts.append("tool calls: " + ", ".join(heads))
         return "\n".join(parts)
 
-    async def _step_completion_report(
+    async def _step_report_card(
         self,
         step: StepAction,
         result: _ExecuteStepResult,
@@ -2191,10 +2208,10 @@ class Executor:
         toolless direct replies, empty pairs). The report is absent for
         excluded and failed steps; it never enters the display payload.
         """
-        output = await self._summarize_step_completion_report(step, result, state)
+        output = await self._summarize_step_report(step, result, state)
         if output is None:
             return None, None
-        _, ai = self._build_step_report_pair_content(step, result, state)
+        _, ai = self._report_pair_content(step, result, state)
         hit_tool_budget = bool(result.step_result and result.step_result.hit_tool_budget)
         return (
             StepCompletionReport(
@@ -2207,7 +2224,7 @@ class Executor:
             output.report or None,
         )
 
-    async def _summarize_step_completion_report(
+    async def _summarize_step_report(
         self,
         step: StepAction,
         result: _ExecuteStepResult,
@@ -2216,7 +2233,7 @@ class Executor:
         """Produce the structured display line and report, or None when excluded."""
         from soothe.sloop.engine.execute.step_completion_report import (
             StepCompletionOutput,
-            summarize_step_completion_report,
+            summarize_step_report,
         )
 
         if self._fast_model is None or self._config is None:
@@ -2248,47 +2265,39 @@ class Executor:
                     f"{rec.prior_attempts_duration_ms / 1000:.1f}s)"
                 )
             return StepCompletionOutput(summary=line, report="")
-        human, ai = self._build_step_report_pair_content(step, result, state)
+        human, ai = self._report_pair_content(step, result, state)
         if not human.strip() and not ai.strip():
             return None
-        return await summarize_step_completion_report(
+        return await summarize_step_report(
             human_content=human,
             ai_content=ai,
-            outcome_content=self._step_report_outcome_content(result),
+            outcome_content=self._report_outcome_brief(result),
             fast_model=self._fast_model,
             soothe_config=self._config,
             goal_trace=self._goal_trace,
         )
 
-    _PROGRESS_HINT_KEYWORDS = ("done", "completed", "total", "count", "finished")
-    _PROGRESS_HINT_GLYPHS = ("|",)
-    _STRUCTURED_PROGRESS_KEYS = (
-        "progress",
-        "completed",
-        "total",
-        "count",
-        "finished",
-        "done",
-    )
-
     @classmethod
-    def _excerpt_has_progress_signal(cls, excerpt: str) -> bool:
-        """Return True when excerpt carries structured or textual progress evidence."""
-        stripped = excerpt.strip()
-        if not stripped:
-            return False
-        if any(g in stripped for g in cls._PROGRESS_HINT_GLYPHS):
-            return True
-        if any(c.isdigit() for c in stripped):
-            return True
-        lowered = stripped.lower()
-        if any(k in lowered for k in cls._PROGRESS_HINT_KEYWORDS):
-            return True
-        if any(
-            f"{key}:" in lowered or f'"{key}"' in lowered for key in cls._STRUCTURED_PROGRESS_KEYS
-        ):
-            return True
-        return False
+    def _derive_progress_hint(
+        cls,
+        *,
+        steps_completed: int,
+        steps_failed: int,
+        tool_calls: list[ToolCallHead],
+        evidence_excerpts: list[str],
+    ) -> Literal["none", "low", "medium", "high"]:
+        """Deterministic progress hint over wave outputs.
+
+        Structural signals only (rule 9): failure count, tool-call presence
+        and evidence presence. No text-content heuristics.
+        """
+        if steps_failed > 0:
+            return "low"
+        if not tool_calls and not evidence_excerpts:
+            return "none"
+        if tool_calls and evidence_excerpts:
+            return "high"
+        return "medium"
 
     def _update_prior_progress(
         self,
@@ -2315,8 +2324,8 @@ class Executor:
             ]
             status: Literal["completed", "failed", "unknown"] = "unknown"
             outcome_preview = ""
-            raw = wave_gather_slot(gather_results, i)
-            if wave_gather_failed(raw):
+            raw = gather_slot(gather_results, i)
+            if gather_failed(raw):
                 steps_failed += 1
                 status = "failed"
                 outcome_preview = (
@@ -2352,8 +2361,8 @@ class Executor:
                         getattr(final_ai, "content", None)
                     ).strip()
                     if not excerpt_src:
-                        excerpt_src = self._assemble_assistant_text_from_stream_messages(
-                            self._messages_for_last_assistant_turn(result.messages)
+                        excerpt_src = self._assemble_assistant_text(
+                            self._last_turn_messages(result.messages)
                         ).strip()
                 if not excerpt_src:
                     excerpt_src = _last_tool_result_block(result.messages)
@@ -2407,27 +2416,7 @@ class Executor:
             derived_progress_hint=hint,
         )
 
-    @classmethod
-    def _derive_progress_hint(
-        cls,
-        *,
-        steps_completed: int,
-        steps_failed: int,
-        tool_calls: list[ToolCallHead],
-        evidence_excerpts: list[str],
-    ) -> Literal["none", "low", "medium", "high"]:
-        """Deterministic progress hint over wave outputs."""
-        if steps_failed > 0:
-            return "low"
-        if not tool_calls and not evidence_excerpts:
-            return "none"
-        if tool_calls and evidence_excerpts:
-            for excerpt in evidence_excerpts:
-                if cls._excerpt_has_progress_signal(excerpt):
-                    return "high"
-        return "medium"
-
-    async def _execute_parallel(
+    async def _run_wave(
         self,
         steps: list,
         state: LoopState,
@@ -2458,11 +2447,10 @@ class Executor:
         completion_report_tasks: dict[
             str, asyncio.Task[tuple[StepCompletionReport | None, str | None]]
         ] = {}
-        wave_reports: dict[str, str] = {}
 
         async def _run_parallel_step(step: StepAction) -> None:
             sid = step.id
-            max_attempts = self._step_retry_max_attempts()
+            max_attempts = self._step_attempts()
             attempt = 1
             prior_tool_calls = 0
             prior_duration_ms = 0
@@ -2475,7 +2463,7 @@ class Executor:
                     # Retries re-enter the step's prior fork thread so the
                     # checkpointer preserves the failed attempt's tool calls
                     # and session history (same-thread recovery).
-                    payload = await self._execute_step_collecting_events(
+                    payload = await self._run_step(
                         step,
                         logical_tid,
                         state.workspace,
@@ -2499,10 +2487,22 @@ class Executor:
                     live_queue.put_nowait(_ParallelStepDone(sid, exc))
                     raise
                 except Exception as exc:
-                    if attempt >= max_attempts:
-                        live_queue.put_nowait(_ParallelStepDone(sid, exc))
-                        return
-                    error_preview = self._extract_error_message(exc, "Step execution failed")
+                    # Raw escape (raised outside the step collector's try:
+                    # config/budget construction, or a collector bug). The
+                    # collector already implements dispatch retries for
+                    # in-stream exceptions, so raw escapes report
+                    # immediately instead of burning retries. The sentinel
+                    # MUST be enqueued — the wave consumer blocks until
+                    # n_steps completions arrive; a task dying bare would
+                    # hang the drain.
+                    logger.error(
+                        "Step %s escaped with a raw exception (no retry): %s",
+                        sid,
+                        exc,
+                        exc_info=exc,
+                    )
+                    live_queue.put_nowait(_ParallelStepDone(sid, exc))
+                    return
                 else:
                     if not isinstance(payload, _ExecuteStepResult):
                         live_queue.put_nowait(_ParallelStepDone(sid, payload))
@@ -2526,7 +2526,7 @@ class Executor:
                             record.recovered_by_retry = record.success
                         if record is not None and not payload.paused_by_clarification:
                             completion_report_tasks[sid] = asyncio.create_task(
-                                self._step_completion_report(step, payload, state)
+                                self._step_report_card(step, payload, state)
                             )
                         live_queue.put_nowait(_ParallelStepDone(sid, payload))
                         return
@@ -2545,7 +2545,7 @@ class Executor:
                 # next attempt (the LLM stream semaphore is re-acquired by the
                 # next execution pass, so retries never bypass model
                 # concurrency).
-                delay_ms = int(self._step_retry_backoff_delay(attempt) * 1000)
+                delay_ms = int(self._retry_backoff(attempt) * 1000)
                 live_queue.put_nowait(
                     StepRetryNotice(
                         step_id=sid,
@@ -2576,29 +2576,79 @@ class Executor:
         wave_delegate_final = ""
         wave_delegate_parts: list[str] = []
         completed = 0
+        unknown_done = 0
 
+        def _finalize_gathered_wave() -> None:
+            """Record the finalize snapshot and wave metrics for gathered steps.
+
+            Runs at normal wave end and before a cancel/interrupt unwinds the
+            drain loop, so already-finished steps keep their evidence.
+            """
+            merged_parallel_delegate = "\n\n---\n\n".join(wave_delegate_parts)
+            if n_steps > 1:
+                self._snapshot_wave(
+                    state,
+                    [],
+                    parallel_multi_step=True,
+                    delegate_final_text=merged_parallel_delegate or None,
+                )
+            else:
+                self._snapshot_wave(
+                    state,
+                    single_wave_messages,
+                    parallel_multi_step=False,
+                    delegate_final_text=wave_delegate_final or None,
+                )
+            if all_step_results:
+                # For parallel, use max output length across steps
+                output_lengths = [
+                    r.outcome.get("size_bytes", 0)
+                    for r in all_step_results
+                    if r.success and r.outcome
+                ]
+                max_output_len = max(output_lengths) if output_lengths else 0
+                # Token totals: per-step messages were aggregated above when each step finished.
+                self._aggregate_wave_metrics(all_step_results, "", [], state)
+                state.last_wave_output_length = max_output_len
+
+        drain_completed = False
         try:
-            while completed < n_steps:
+            while completed + unknown_done < n_steps:
                 item = await live_queue.get()
                 if isinstance(item, _ParallelStepDone):
                     sid = item.step_id
                     wave_i = step_wave_index.get(sid)
                     if wave_i is None:
-                        logger.warning(
-                            "Parallel step completion for unknown step_id=%r; skipping",
+                        unknown_done += 1
+                        logger.error(
+                            "Parallel wave drain received completion for unknown "
+                            "step_id=%r (%d unknown so far); skipping",
                             sid,
+                            unknown_done,
                         )
+                        if completed + unknown_done >= n_steps:
+                            # Defensive exit: unknown sentinels consumed the
+                            # expected completion slots, so outstanding step
+                            # tasks may never enqueue. Cancel them here — the
+                            # finally gather below reaps them — instead of
+                            # waiting for sentinels that never arrive.
+                            for task in tasks:
+                                if not task.done():
+                                    task.cancel()
                         continue
                     completed += 1
                     result = item.payload
                     if isinstance(result, (asyncio.CancelledError, GraphInterrupt)):
                         # A cancelled / interrupted step is terminal for the
-                        # whole wave — it is NOT a failed-step record. Cancel
-                        # the sibling steps, then propagate so the graph
-                        # runtime sees the pause or cancellation. Without this
-                        # branch the wait loop below would block forever: the
-                        # step task re-raised without yielding a normal
-                        # completion item.
+                        # whole wave — it is NOT a failed-step record. Record
+                        # the finalize snapshot and wave metrics for the
+                        # already-gathered siblings (their ledger pairs were
+                        # written per-step), cancel the sibling steps, then
+                        # propagate so the graph runtime sees the pause or
+                        # cancellation. Without this branch the wait loop
+                        # below would block forever: the step task re-raised
+                        # without yielding a normal completion item.
+                        _finalize_gathered_wave()
                         for task in tasks:
                             if not task.done():
                                 task.cancel()
@@ -2614,10 +2664,10 @@ class Executor:
                         # Capture the full traceback so the exact crash site
                         # survives in the step.completed event payload (the
                         # `error` field), not just `str(exc)`.
-                        parallel_error = self._extract_error_message(
+                        parallel_error = extract_error_message(
                             result, "Parallel step execution failed"
                         )
-                        if not _is_recoverable_tool_network_error(result):
+                        if not _is_transient_error(result):
                             tb = "".join(
                                 traceback.format_exception(
                                     type(result), result, result.__traceback__
@@ -2632,7 +2682,12 @@ class Executor:
                             success=False,
                             outcome={"type": "error", "error": parallel_error},
                             error=parallel_error,
-                            error_type=self._classify_error_severity(result),
+                            # Wave-gather placeholder severity: a raw escape
+                            # carries no executor classification, and
+                            # recoverable tool-network failures never reach
+                            # this slot (the collector converts them to
+                            # failed records).
+                            error_type="fatal",
                             duration_ms=0,
                             thread_id=state.thread_id,
                             subagent_task_completions=0,
@@ -2641,6 +2696,7 @@ class Executor:
                             hit_identical_repeat=False,
                         )
                         all_step_results.append(step_result)
+                        self._append_step_ledger_pair(state, steps[wave_i], result)
                         yield step_result
                     else:
                         # result is _ExecuteStepResult dataclass
@@ -2659,15 +2715,19 @@ class Executor:
                                     res.messages,
                                     state,
                                 )
-                            report_task = completion_report_tasks.pop(sid, None)
-                            pair = await report_task if report_task is not None else None
-                            if pair is not None:
-                                report, step_report = pair
-                                if step_report:
-                                    wave_reports[sid] = step_report
-                                if report is not None:
-                                    yield report
+                            # The fast-model completion report is awaited
+                            # after the drain loop (IG-831 P11): awaiting
+                            # inline here stalls live events from
+                            # still-running siblings for up to the report
+                            # deadline per finished step.
                             all_step_results.append(res.step_result)
+                            # Write the ledger pair before yielding: a
+                            # consumer that stops consuming throws
+                            # GeneratorExit at the yield point, and code
+                            # after it would never run. Paused steps write no
+                            # pair — the resumed dispatch owns the single
+                            # authoritative pair.
+                            self._append_step_ledger_pair(state, steps[wave_i], res)
                             # A clarification (tool_approval / ask_user) paused
                             # the step mid-stream — it resumes after the user
                             # answers. Do NOT yield the StepExecutionRecord to
@@ -2687,6 +2747,7 @@ class Executor:
                                 yield res.step_result
                 else:
                     yield item
+            drain_completed = True
         except asyncio.CancelledError:
             for task in completion_report_tasks.values():
                 if not task.done():
@@ -2697,42 +2758,55 @@ class Executor:
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
         finally:
+            # On a normal drain completion the report tasks survive for the
+            # post-drain gather below; on unwind (cancel, interrupt,
+            # GeneratorExit) they are cancelled so nothing hangs.
+            if not drain_completed:
+                for task in completion_report_tasks.values():
+                    if not task.done():
+                        task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        # Post-drain report gather (IG-831 P11): the live-event drain is
+        # fully consumed, so fast-model report awaits can no longer stall
+        # sibling activity. Ledger rows were already written per step; the
+        # detailed report is backfilled onto its row. A failing report is
+        # logged and skipped — it must never block wave teardown.
+        try:
+            for sid, report_task in completion_report_tasks.items():
+                try:
+                    pair = await report_task
+                except asyncio.CancelledError:
+                    raise
+                except GraphInterrupt:
+                    # A pause must never be swallowed by report gathering.
+                    raise
+                except Exception:
+                    logger.warning(
+                        "Step completion report for %s failed; skipping",
+                        sid,
+                        exc_info=True,
+                    )
+                    continue
+                if pair is None:
+                    continue
+                report, step_report = pair
+                if step_report:
+                    self._backfill_step_report_ledger_row(sid, step_report)
+                if report is not None:
+                    yield report
+        finally:
+            # GeneratorExit at a `yield report` above (consumer stopped
+            # consuming) must not strand pending report tasks.
             for task in completion_report_tasks.values():
                 if not task.done():
                     task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
 
         # RFC-214: parallel waves must update the ledger so Plan-assess
         # receives prior execute evidence via `state.loop_messages`.
-        self._append_parallel_wave_ledger(state, steps, gather_results, wave_reports)
+        self._update_prior_progress(state, steps, gather_results)
 
-        parallel_multi = len(steps) > 1
-        merged_parallel_delegate = "\n\n---\n\n".join(wave_delegate_parts)
-        if parallel_multi:
-            self._record_execute_wave_for_finalize(
-                state,
-                [],
-                parallel_multi_step=True,
-                delegate_final_text=merged_parallel_delegate or None,
-            )
-        else:
-            self._record_execute_wave_for_finalize(
-                state,
-                single_wave_messages,
-                parallel_multi_step=False,
-                delegate_final_text=wave_delegate_final or None,
-            )
-
-        # Aggregate metrics from parallel execution
-        if all_step_results:
-            # For parallel, use max output length across steps
-            output_lengths = [
-                r.outcome.get("size_bytes", 0) for r in all_step_results if r.success and r.outcome
-            ]
-            max_output_len = max(output_lengths) if output_lengths else 0
-            # Token totals: per-step messages were aggregated above when each step finished.
-            self._aggregate_wave_metrics(all_step_results, "", [], state)
-            state.last_wave_output_length = max_output_len
+        _finalize_gathered_wave()
 
     async def _execute_dependency(
         self,
@@ -2765,7 +2839,7 @@ class Executor:
             ready = [s for s in ready_all if s.id not in failed_sticky]
             if not ready:
                 break
-            tripped = self._apply_redispatch_breaker(ready, state)
+            tripped = self._trip_redispatch_breaker(ready, state)
             failed_sticky.update(s.id for s in tripped)
             for s in tripped:
                 result = StepExecutionRecord(
@@ -2792,13 +2866,13 @@ class Executor:
                 break
             w = self._wave_size(len(ready))
             chunk = ready[:w]
-            await self._hydrate_dependent_steps_before_wave(chunk, state, decision)
-            queued = self._collect_wave_queued_steps(ready, w, queued_emitted)
+            await self._hydrate_dependents(chunk, state, decision)
+            queued = self._queued_steps(ready, w, queued_emitted)
             if queued:
                 yield StepWaveQueued(steps=queued)
             yield StepWaveStart(steps=tuple(chunk))
             paused_step_ids: set[str] = set()
-            async for item in self._execute_parallel(chunk, state):
+            async for item in self._run_wave(chunk, state):
                 yield item
                 if isinstance(item, StepExecutionRecord):
                     if item.success:
@@ -2815,11 +2889,9 @@ class Executor:
                 )
                 break
 
-        _log_dependency_execution_residual(
-            decision, local_done=local_done, failed_sticky=failed_sticky
-        )
+        _log_residual_steps(decision, local_done=local_done, failed_sticky=failed_sticky)
 
-    async def _execute_step_collecting_events(
+    async def _run_step(
         self,
         step: StepAction,
         thread_id: str,
@@ -2846,15 +2918,30 @@ class Executor:
                 prior_duration_ms = int(getattr(resume_ticket, "prior_duration_ms", 0) or 0)
         events: list[StreamEvent] = []
         output = ""
+        # Dispatch-time step envelope; composed before the stream and read
+        # back from `_ExecuteStepResult.envelope` by the ledger/report pair
+        # builders so it is composed exactly once per dispatch.
+        envelope = ""
         # Declared before try-block so partial progress survives into the
         # except handler for failure-mode recording.
         messages: list[BaseMessage] = []
+        # Collector-recorded tool payload lines (post-truncation), unioned
+        # across continuation hops and action retries; consumed by the
+        # fallback-output stripper at final-assistant-text resolution.
+        tool_payload_lines: set[str] = set()
         main_tool_call_count = 0
         budget = _ActStreamBudget(
             max_subagent_tasks_per_wave=self._max_subagent_tasks_per_wave(),
             max_tool_calls_per_step=self._max_tool_calls_per_step(step, loop_state),
         )
         init_tool_call_args_registry()
+
+        # Step-scoped decompose sinks: bound into the decompose runtime so
+        # tools queue into these lists, then drained into the executor-level
+        # merge targets after the stream. Parallel steps never share them.
+        step_proposals: list[Any] = []
+        step_verdicts: list[dict[str, Any]] = []
+        step_clarifications: list[dict[str, Any]] = []
 
         decompose_tokens = None
         try:
@@ -2982,10 +3069,10 @@ class Executor:
 
             decompose_tokens = bind_decompose_runtime(
                 step_id=step.id,
-                sink=self.decompose_proposals,
+                sink=step_proposals,
                 step_kind=step.kind,
-                verdict_sink=self.coverage_verdicts if step.kind == "eval" else None,
-                clarification_sink=self.coverage_clarifications if step.kind == "eval" else None,
+                verdict_sink=step_verdicts if step.kind == "eval" else None,
+                clarification_sink=step_clarifications if step.kind == "eval" else None,
                 verdict_seed=(
                     loop_state.step_jev_verdicts.get(step.id) if loop_state is not None else None
                 ),
@@ -2997,7 +3084,11 @@ class Executor:
             if self._config is not None:
                 config = self._executor_langfuse_merge_for_stream(config, thread_id=fork_thread_id)
 
-            checkpoint_message_ids = await self._checkpoint_message_ids_for_thread(fork_thread_id)
+            # Clarification resume re-enters a checkpoint that the graph
+            # runtime may have mutated externally (`Command(resume=...)`
+            # writes the answer message); drop the cached id set so the
+            # read below reflects the current state.
+            checkpoint_message_ids = await self._checkpoint_message_ids_for_dispatch(fork_thread_id)
 
             # Build graph input: preamble + Slice A (cross-goal) + Slice B (intra-goal deps) + envelope.
             graph_input_messages: list[BaseMessage] = []
@@ -3094,7 +3185,7 @@ class Executor:
                     await self._llm_stream_semaphore.acquire()
                     slot_acquired = True
                 try:
-                    stream = self._core_agent_astream_with_interrupt_resume(
+                    stream = self._resumable_stream(
                         self._execute_graph_input(
                             stream_input_messages,
                             routing_classification=routing_classification,
@@ -3144,7 +3235,7 @@ class Executor:
                     current_stream = stream
                     current_stream_input = stream_input_messages
                     while True:
-                        async for chunk in self._stream_and_collect(
+                        async for chunk in self._collect_stream(
                             current_stream,
                             budget=budget,
                             step_id=step.id,
@@ -3153,7 +3244,7 @@ class Executor:
                             dispatch_attempt=dispatch_retries_done,
                         ):
                             if chunk.event is not None:
-                                _append_parallel_stream_event(events, chunk.event, live_event_queue)
+                                _fan_out_event(events, chunk.event, live_event_queue)
                             elif chunk.output is not None:
                                 pass_output = chunk.output
                                 pass_main_tool_call_count = chunk.main_tool_count
@@ -3163,6 +3254,7 @@ class Executor:
                                 pass_stream_outcomes = list(chunk.outcomes)
                                 pass_has_tool_error = chunk.has_error
                                 pass_execution_metrics = dict(chunk.execution_metrics)
+                                tool_payload_lines |= chunk.tool_payload_lines
                                 if chunk.latest_todos is not None:
                                     pass_latest_todos = list(chunk.latest_todos)
 
@@ -3236,7 +3328,7 @@ class Executor:
                             phase="execute_step",
                         )
                         current_stream_input = [continue_msg]
-                        current_stream = self._core_agent_astream_with_interrupt_resume(
+                        current_stream = self._resumable_stream(
                             self._execute_graph_input(
                                 current_stream_input,
                                 routing_classification=routing_classification,
@@ -3271,7 +3363,7 @@ class Executor:
                     if dispatch_retries_done >= max_dispatch_retries:
                         raise
                     dispatch_retries_done += 1
-                    _append_parallel_stream_event(
+                    _fan_out_event(
                         events,
                         _dispatch_retry_stream_event(
                             step.id,
@@ -3298,7 +3390,7 @@ class Executor:
                         step.id,
                         dispatch_retries_done,
                         max_dispatch_retries,
-                        self._dispatch_idle_seconds_for_attempt(dispatch_retries_done),
+                        self._idle_deadline(dispatch_retries_done),
                         backoff_sleep,
                     )
                     if backoff_sleep > 0:
@@ -3347,7 +3439,7 @@ class Executor:
                 ):
                     break
 
-                pass_final_ai = self._extract_final_assistant_text_from_step_messages(pass_messages)
+                pass_final_ai = self._final_hop_text(pass_messages)
                 if step_has_deliverable_gate(step):
                     deliverable_verdict = await evaluate_step_deliverable(
                         spec=resolve_step_deliverable_spec(step),  # type: ignore[arg-type]
@@ -3355,7 +3447,7 @@ class Executor:
                         final_ai_text=pass_final_ai,
                         main_tool_call_count=pass_main_tool_call_count,
                         stream_outcomes=pass_stream_outcomes,
-                        all_tools_failed=all_tool_outcomes_failed(pass_stream_outcomes),
+                        all_tools_failed=no_tool_succeeded(pass_stream_outcomes),
                         hit_tool_budget=budget.hit_tool_budget,
                         min_answer_chars=self._execute_min_answer_chars(),
                         assess_mode=self._execute_deliverable_assess_mode(),  # type: ignore[arg-type]
@@ -3400,6 +3492,7 @@ class Executor:
             human_core_agent_message_id: str | None = envelope_human_id
             ai_core_agent_message_id: str | None = None
             from soothe.sloop.utils.ledger_message_dedup import (
+                collect_core_agent_message_ids,
                 extract_execute_turn_core_agent_message_ids,
             )
 
@@ -3410,7 +3503,7 @@ class Executor:
                 loop_state is not None
                 and getattr(self.core_agent, "can_read_graph_state", None) is True
             ):
-                graph_state = await self._read_runtime_state(
+                graph_state = await self._aget_graph_state(
                     graph_config={"configurable": {"thread_id": fork_thread_id}},
                 )
                 values = getattr(graph_state, "values", None)
@@ -3424,6 +3517,14 @@ class Executor:
                             stream_ai_messages=messages,
                             envelope_human_id=envelope_human_id,
                         )
+                    )
+                    # This read already materialized the thread's current
+                    # messages; refresh the per-thread id cache from it so
+                    # the next dispatch on this thread skips the pre-stream
+                    # checkpoint read. Replacing (not unioning) keeps the
+                    # cache exact if the checkpoint shrank.
+                    self._thread_message_ids[fork_thread_id] = collect_core_agent_message_ids(
+                        list(values.get("messages") or [])
                     )
 
                 # Clear skill_context after first execute wave — body now lives in
@@ -3441,13 +3542,23 @@ class Executor:
             # Note: tool_call_ids are now in unified format within messages chunks
             # No separate binding events needed (simplified design)
 
-            primary_outcome = self._build_step_outcome_from_stream(
+            primary_outcome = self._build_outcome(
                 outcomes=stream_outcomes,
                 output=output,
                 hit_tool_budget=budget.hit_tool_budget,
                 hit_identical_repeat=budget.hit_identical_repeat,
                 step_id=step.id,
             )
+            if budget.cut_pending_tool_calls:
+                primary_outcome["budget_cut_pending_tool_calls"] = list(
+                    budget.cut_pending_tool_calls
+                )
+                logger.warning(
+                    "Step %s stream cut with %d unanswered tool call(s): %s",
+                    step.id,
+                    len(budget.cut_pending_tool_calls),
+                    ", ".join(budget.cut_pending_tool_calls),
+                )
             if execution_metrics:
                 primary_outcome["execution_metrics"] = {
                     k: int(v) for k, v in execution_metrics.items()
@@ -3458,7 +3569,7 @@ class Executor:
             primary_outcome["output_summary"] = create_output_summary(output)  # Truncated findings
             # Tail of the pre-final-hop AI text: report-validation context for
             # the goal-completion self-containedness check (loop ad0a).
-            prior_ai = self._prior_assistant_text_from_step_messages(messages)
+            prior_ai = self._prior_hop_text(messages)
             if prior_ai:
                 primary_outcome["prior_ai_output"] = prior_ai[-_PRIOR_AI_OUTPUT_CAP:]
             # Compute captured_clarification early — it gates both the close-report
@@ -3475,7 +3586,7 @@ class Executor:
             # A captured ask_user interrupt means the step is awaiting the user,
             # not failed — the empty-output guard does not apply in that case
             # because the step resumes after the user answers.
-            all_tools_failed = all_tool_outcomes_failed(stream_outcomes)
+            all_tools_failed = no_tool_succeeded(stream_outcomes)
             # Detect model-failure pattern: no tools called, no messages, no
             # meaningful text output. This catches the case where
             # MultiModelChatModel raised RuntimeError("all models in pool
@@ -3537,7 +3648,7 @@ class Executor:
                     duration_ms,
                 )
             elif all_tools_failed and not captured_clarification:
-                step_error = _first_tool_error_message(stream_outcomes) or "All tool calls failed"
+                step_error = _first_tool_error(stream_outcomes) or "All tool calls failed"
                 step_error_type = "tool"
                 logger.warning(
                     "Step %s failed: all %d tool call(s) returned errors in %dms",
@@ -3565,7 +3676,7 @@ class Executor:
                     duration_ms,
                 )
             elif has_tool_error:
-                step_error = _first_tool_error_message(stream_outcomes)
+                step_error = _first_tool_error(stream_outcomes)
                 logger.warning(
                     "Step %s completed with recoverable tool errors in %dms "
                     "(main_tools=%d, subgraph_tools=%d)",
@@ -3596,8 +3707,8 @@ class Executor:
             # subtasks as text/JSON instead of calling the coverage_verdict tool,
             # recover the proposal from the final assistant text so RECONCILE
             # can still commit the children.
-            if step.kind == "eval" and not self.decompose_proposals and messages:
-                final_ai_text = self._extract_final_assistant_text_from_step_messages(
+            if step.kind == "eval" and not step_proposals and messages:
+                final_ai_text = self._final_hop_text(
                     messages,
                 )
                 if final_ai_text:
@@ -3618,7 +3729,7 @@ class Executor:
                             step.id,
                             len(final_ai_text),
                         )
-                        self.decompose_proposals.extend(recovered)
+                        step_proposals.extend(recovered)
                     else:
                         logger.debug(
                             "[decompose] text recovery: no proposals "
@@ -3631,9 +3742,8 @@ class Executor:
             # coverage_verdict tool onto the step outcome so ROOT_EVAL can read
             # it without a StepNode schema change. Last verdict wins; a missing
             # verdict (prose leakage) forces a re-audit round at ROOT_EVAL.
-            if step.kind == "eval" and self.coverage_verdicts:
-                primary_outcome["coverage_verdict"] = self.coverage_verdicts[-1]
-                self.coverage_verdicts.clear()
+            if step.kind == "eval" and step_verdicts:
+                primary_outcome["coverage_verdict"] = step_verdicts[-1]
 
             # Consecutive-empty-completion watchdog: track steps that "complete"
             # with zero tools and minimal output. After N consecutive empties,
@@ -3694,8 +3804,12 @@ class Executor:
             if loop_state is not None:
                 # Tool spend is cumulative over the goal run, so a re-dispatch
                 # draws down the step's budget instead of refilling it.
-                loop_state.step_tool_calls_spent[step.id] = (
-                    loop_state.step_tool_calls_spent.get(step.id, 0) + main_tool_call_count
+                loop_state.step_tool_calls_spent[step.id] = loop_state.step_tool_calls_spent.get(
+                    step.id, 0
+                ) + budgeted_tool_call_count(
+                    main_tool_call_count,
+                    subgraph_tool_call_count,
+                    self._tool_budget_counts_subgraph(),
                 )
                 if step_success and not captured_clarification:
                     loop_state.step_dispatch_counts.pop(step.id, None)
@@ -3722,9 +3836,9 @@ class Executor:
                             step.id,
                         )
                     pause_error = step_error or (
-                        _first_tool_error_message(stream_outcomes) if stream_outcomes else None
+                        _first_tool_error(stream_outcomes) if stream_outcomes else None
                     )
-                    loop_state.step_failure_modes[step.id] = self._failure_mode_signature(
+                    loop_state.step_failure_modes[step.id] = failure_mode_signature(
                         step_error=pause_error,
                         step_error_type=step_error_type,
                         tool_call_count=main_tool_call_count,
@@ -3732,7 +3846,7 @@ class Executor:
                         outcome=primary_outcome,
                     )
                 else:
-                    fm = self._failure_mode_signature(
+                    fm = failure_mode_signature(
                         step_error=step_error,
                         step_error_type=step_error_type,
                         tool_call_count=main_tool_call_count,
@@ -3742,6 +3856,12 @@ class Executor:
                     loop_state.step_failure_modes[step.id] = fm
 
             step_occupancy_tokens, step_context_pct = self._step_context_metrics(messages)
+            final_assistant_text = self._resolve_final_assistant_text(
+                messages=messages,
+                output=output,
+                hit_tool_budget=budget.hit_tool_budget,
+                tool_payload_lines=frozenset(tool_payload_lines),
+            )
 
             return _ExecuteStepResult(
                 events=events,
@@ -3769,6 +3889,8 @@ class Executor:
                 human_core_agent_message_id=human_core_agent_message_id,
                 ai_core_agent_message_id=ai_core_agent_message_id,
                 paused_by_clarification=captured_clarification,
+                final_assistant_text=final_assistant_text,
+                envelope=envelope,
             )
 
         except asyncio.CancelledError:
@@ -3815,13 +3937,15 @@ class Executor:
                     messages=[],
                     delegate_final="",
                     output=warning_text,
+                    final_assistant_text=(warning_text or "").strip(),
+                    envelope=envelope,
                 )
-            if _is_recoverable_tool_network_error(e):
+            if _is_transient_error(e):
                 logger.warning(
                     "Step %s failed after %dms: %s",
                     step.id,
                     duration_ms,
-                    _format_tool_network_error(e),
+                    _format_transient_error(e),
                 )
             else:
                 logger.exception(
@@ -3830,36 +3954,53 @@ class Executor:
                     duration_ms,
                 )
 
-            error_msg = self._extract_error_message(e, "Step execution failed")
+            error_msg = extract_error_message(e, "Step execution failed")
+            failed_outcome: dict[str, Any] = {"type": "error", "error": error_msg}
+            if budget.cut_pending_tool_calls:
+                failed_outcome["budget_cut_pending_tool_calls"] = list(
+                    budget.cut_pending_tool_calls
+                )
+                logger.warning(
+                    "Step %s failed after stream cut with %d unanswered tool call(s): %s",
+                    step.id,
+                    len(budget.cut_pending_tool_calls),
+                    ", ".join(budget.cut_pending_tool_calls),
+                )
             # Persist the full traceback so the crash site survives in the
             # step.completed event payload. ToolErrorGuardMiddleware converts
             # unhandled tool exceptions into error ToolMessages, so only
             # non-recoverable failures reach this branch.
-            if not _is_recoverable_tool_network_error(e) and not isinstance(e, GraphRecursionError):
+            if not _is_transient_error(e) and not isinstance(e, GraphRecursionError):
                 tb = traceback.format_exc()
                 if tb and tb.strip():
                     error_msg = f"{error_msg}\n\n{tb}" if error_msg else tb.strip()
 
             # Record failure-mode signature so the circuit breaker can
             # attempt guided retry before tripping fatally.
-            error_type = self._classify_error_severity(e)
+            error_type = classify_error_severity(e)
             if loop_state is not None:
-                loop_state.step_failure_modes[step.id] = self._failure_mode_signature(
+                loop_state.step_failure_modes[step.id] = failure_mode_signature(
                     step_error=error_msg,
                     step_error_type=error_type,
                     tool_call_count=main_tool_call_count,
                     had_recoverable_tool_errors=False,
-                    outcome={"type": "error", "error": error_msg},
+                    outcome=failed_outcome,
                 )
 
             step_occupancy_tokens, step_context_pct = self._step_context_metrics(messages)
+            partial_final_assistant_text = self._resolve_final_assistant_text(
+                messages=messages,
+                output=output,
+                hit_tool_budget=budget.hit_tool_budget,
+                tool_payload_lines=frozenset(tool_payload_lines),
+            )
 
             return _ExecuteStepResult(
                 events=events,
                 step_result=StepExecutionRecord(
                     step_id=step.id,
                     success=False,
-                    outcome={"type": "error", "error": error_msg},
+                    outcome=failed_outcome,
                     error=error_msg,
                     error_type=error_type,
                     duration_ms=duration_ms,
@@ -3874,8 +4015,17 @@ class Executor:
                 messages=messages,
                 delegate_final=delegate_final,
                 output=output,
+                final_assistant_text=partial_final_assistant_text,
+                envelope=envelope,
             )
         finally:
+            # Drain the step-scoped sinks into the executor-level merge
+            # targets: this coroutine is the only writer, so parallel
+            # steps can never interleave mid-list.
+            if step_proposals:
+                self.decompose_proposals.extend(step_proposals)
+            if step_clarifications:
+                self.coverage_clarifications.extend(step_clarifications)
             if decompose_tokens is not None:
                 from soothe.sloop.decompose.runtime import (
                     current_jev_state,
@@ -3891,7 +4041,7 @@ class Executor:
                         loop_state.step_jev_verdicts[step.id] = jev.verdict
                 reset_decompose_runtime(decompose_tokens)
 
-    async def _stream_and_collect(
+    async def _collect_stream(
         self,
         stream: AsyncGenerator,
         *,
@@ -3948,6 +4098,17 @@ class Executor:
         # their own parts.
         delta_part_index: dict[tuple[str, ...], int] = {}
 
+        # Exact lines the collector appended from tool results (post-
+        # truncation). The fallback-output stripper matches these, never the
+        # full ToolMessage contents — truncated payloads must still strip.
+        tool_payload_lines: set[str] = set()
+
+        def _append_tool_payload(text: str) -> None:
+            _append_block(text)
+            for line in text.splitlines():
+                if line.strip():
+                    tool_payload_lines.add(line.strip())
+
         def _append_ai_delta(text: str, source_ns: tuple[str, ...]) -> None:
             if not text:
                 return
@@ -3982,7 +4143,7 @@ class Executor:
         no_progress_watchdog_triggered = 0
         # use idle_timeout (tool-aware) for no-progress watchdog, with
         # progressive backoff so retries fail genuine deadlocks faster.
-        watchdog_seconds = self._dispatch_idle_seconds_for_attempt(dispatch_attempt)
+        watchdog_seconds = self._idle_deadline(dispatch_attempt)
         last_progress_at = time.perf_counter()
 
         # Degenerate-repetition circuit breaker: tracks consecutive identical
@@ -3990,10 +4151,39 @@ class Executor:
         # with the same arguments N times in a row (heartbeat-sentinel recovery
         # re-emitting the same call, model stuck in a repetition attractor),
         # the stream is stopped to prevent wasted compute.
-        last_tool_signature: str | None = None
+        last_tool_signature: tuple[str, tuple[tuple[str, str], ...]] | None = None
+        last_tool_args: dict[str, Any] | None = None
         identical_repeat_count = 0
 
-        def _maybe_cap_subagent_tasks(msg: ToolMessage) -> bool:
+        # Unanswered tool-call ids: queued by AI messages, removed by their
+        # answering ToolMessage. Snapshotted onto the budget when the stream
+        # stops mid-turn so the step outcome records which calls were cut.
+        pending_tool_call_ids: list[str] = []
+
+        def _track_pending_tool_calls(msg: BaseMessage) -> None:
+            """Queue AI tool-call ids; remove a ToolMessage's answered id."""
+            if isinstance(msg, ToolMessage):
+                answered = str(getattr(msg, "tool_call_id", "") or "")
+                if answered and answered in pending_tool_call_ids:
+                    pending_tool_call_ids.remove(answered)
+                return
+            calls = list(getattr(msg, "tool_calls", None) or [])
+            calls.extend(getattr(msg, "tool_call_chunks", None) or [])
+            for call in calls:
+                call_id = (
+                    str(call.get("id") or "")
+                    if isinstance(call, dict)
+                    else str(getattr(call, "id", "") or "")
+                )
+                if call_id and call_id not in pending_tool_call_ids:
+                    pending_tool_call_ids.append(call_id)
+
+        def _snapshot_pending_tool_calls() -> None:
+            """Snapshot unanswered ids onto the budget (capped, latest first)."""
+            if budget is not None:
+                budget.cut_pending_tool_calls = list(pending_tool_call_ids[-16:])
+
+        def _task_cap_hit(msg: ToolMessage) -> bool:
             """Return True if the stream must stop (cap exceeded)."""
             if budget is None:
                 return False
@@ -4011,40 +4201,53 @@ class Executor:
                 return True
             return False
 
-        def _aggregate_tool_message(msg: ToolMessage) -> bool:
-            """Record one main-graph tool result (root or execute namespace).
+        def _record_tool_result(msg: ToolMessage, *, from_subgraph: bool = False) -> bool:
+            """Record one tool result (main graph, or subgraph when flagged).
+
+            Subgraph results share outcome metadata, payload-line recording,
+            search counters and repeat-signature tracking with main results
+            and count toward the per-step budget when configured; they skip
+            the subagent task cap and `task` payload/delegate handling (the
+            delegate-scan loop owns subgraph task finals).
 
             Returns:
                 True when the Act stream must stop (budget/cap).
             """
             nonlocal tool_call_count
+            nonlocal subgraph_tool_call_count
             nonlocal search_calls_total
             nonlocal search_calls_shell_fallback
             nonlocal evidence_reads_total
             nonlocal last_progress_at
             nonlocal last_tool_signature
+            nonlocal last_tool_args
             nonlocal identical_repeat_count
             nonlocal latest_todos
 
             messages.append(msg)
-            tool_call_count += 1
-            interval = self._pce_tool_interval()
-            if interval and tool_call_count % interval == 0:
-                self._emit_pce(
-                    "tool_milestone",
-                    step_id=step_id,
-                    tool_count=tool_call_count,
-                )
+            _track_pending_tool_calls(msg)
+            if from_subgraph:
+                subgraph_tool_call_count += 1
+            else:
+                tool_call_count += 1
+                interval = self._pce_tool_interval()
+                if interval and tool_call_count % interval == 0:
+                    self._emit_pce(
+                        "tool_milestone",
+                        step_id=step_id,
+                        tool_count=tool_call_count,
+                    )
             tool_call_id = msg.tool_call_id
             tool_name = msg.name or "unknown"
 
             content = msg.content
             msg_status = getattr(msg, "status", None)
 
-            if _maybe_cap_subagent_tasks(msg):
+            if not from_subgraph and _task_cap_hit(msg):
+                _snapshot_pending_tool_calls()
                 return True
             text_out = extract_text_from_message_content(content)
-            if text_out:
+            if text_out and not (from_subgraph and tool_name == "task"):
                 tool_output = (
                     self._config.agent.middleware.tool_output
                     if self._config and hasattr(self._config, "agent")
@@ -4069,9 +4272,9 @@ class Executor:
                         first=max_tool_output_chars // 2,
                         last=max_tool_output_chars // 2,
                     )
-                    _append_block(truncated)
+                    _append_tool_payload(truncated)
                 else:
-                    _append_block(text_out)
+                    _append_tool_payload(text_out)
 
             outcome = generate_outcome_metadata(
                 tool_name,
@@ -4090,7 +4293,7 @@ class Executor:
                     log_preview(str(outcome.get("error_preview", content))[:100], 80),
                 )
 
-            if tool_name == "task" and text_out.strip():
+            if tool_name == "task" and not from_subgraph and text_out.strip():
                 tc_id = tool_call_id or ""
                 if not (tc_id and tc_id in delegate_task_ids_seen):
                     if tc_id:
@@ -4136,23 +4339,30 @@ class Executor:
                 )
 
             if budget is not None and budget.max_tool_calls_per_step > 0:
-                budget.tool_call_count = tool_call_count
-                if tool_call_count >= budget.max_tool_calls_per_step:
+                charged = budgeted_tool_call_count(
+                    tool_call_count,
+                    subgraph_tool_call_count,
+                    self._tool_budget_counts_subgraph(),
+                )
+                budget.tool_call_count = charged
+                if charged >= budget.max_tool_calls_per_step:
                     budget.hit_tool_budget = True
                     logger.warning(
                         "Tool budget reached (count=%d, max=%d), stopping Act stream with partial results",
-                        tool_call_count,
+                        charged,
                         budget.max_tool_calls_per_step,
                     )
+                    _snapshot_pending_tool_calls()
                     return True
 
             if budget is not None and tool_name not in _IDENTICAL_REPEAT_EXEMPT and logged_args:
-                signature = f"{tool_name}:{json.dumps(logged_args, sort_keys=True, default=str)}"
-                if signature == last_tool_signature:
+                signature = (tool_name, _stable_tool_args_key(logged_args))
+                if signature == last_tool_signature and last_tool_args == logged_args:
                     identical_repeat_count += 1
                 else:
                     identical_repeat_count = 1
                 last_tool_signature = signature
+                last_tool_args = logged_args
                 if identical_repeat_count >= DEFAULT_IDENTICAL_TOOL_CALL_THRESHOLD:
                     budget.hit_identical_repeat = True
                     logger.warning(
@@ -4164,6 +4374,7 @@ class Executor:
                         step_id or "?",
                         tool_call_count,
                     )
+                    _snapshot_pending_tool_calls()
                     return True
             return False
 
@@ -4171,6 +4382,7 @@ class Executor:
             now = time.perf_counter()
             if watchdog_seconds > 0 and (now - last_progress_at) >= watchdog_seconds:
                 no_progress_watchdog_triggered += 1
+                _snapshot_pending_tool_calls()
                 await self._maybe_aclose_act_stream(stream, reason="no_progress_watchdog")
                 raise DispatchTimeoutError(
                     timeout_seconds=watchdog_seconds,
@@ -4178,6 +4390,10 @@ class Executor:
                 )
             stream_ns: tuple[str, ...] = ()
             execute_ns_tool_stop = False
+            # ToolMessage objects the tuple path already aggregated (by
+            # identity, per chunk): the subgraph loop must skip them or the
+            # same result is counted twice (once as main, once as subgraph).
+            tuple_aggregated_tool_msgs: set[int] = set()
 
             # Handle tuple format (namespace, mode, data) - canonical format
             if isinstance(chunk, tuple) and len(chunk) == _TUPLE_LEN:
@@ -4201,7 +4417,7 @@ class Executor:
                     if _ns_chunk and not is_step_level_execute_namespace_key(_ns_chunk):
                         task_idx = subgraph_task_binder.task_idx_for_namespace(stream_ns)
                     if isinstance(msg0, (AIMessage, AIMessageChunk)):
-                        filled_msg = _backfill_tool_calls_args_from_chunks(msg0)
+                        filled_msg = _backfill_args(msg0)
                         if not _ns_chunk:
                             subgraph_task_binder.note_main_graph_task_invocations(
                                 filled_msg,
@@ -4216,12 +4432,12 @@ class Executor:
                             step_id=step_id,
                             task_idx=task_idx,
                         )
-                        enriched_msg = _enrich_execute_step_task_kwargs_on_message(
+                        enriched_msg = _enrich_task_kwargs(
                             rewritten_msg,
                             step_description=step_description,
                             task_idx=task_idx,
                         )
-                        wire_msg = _stringify_tool_call_chunk_args_on_message(enriched_msg)
+                        wire_msg = _stringify_chunk_args(enriched_msg)
                         if wire_msg is not msg0:
                             emit_chunk = (_ns_chunk, mode_chunk, (wire_msg, stamped_meta))
                         tool_update_events = enrich_wire_updates_with_collector(
@@ -4250,6 +4466,7 @@ class Executor:
                             suppress_wire = True
                         if _ns_chunk and isinstance(msg0, (AIMessage, AIMessageChunk)):
                             messages.append(rewritten_msg)
+                            _track_pending_tool_calls(rewritten_msg)
                             t = extract_text_from_message_content(rewritten_msg.content)
                             if t:
                                 _append_ai_delta(t, tuple(str(x) for x in _ns_chunk))
@@ -4263,7 +4480,8 @@ class Executor:
                         if modified_msg is not msg0:
                             emit_chunk = (_ns_chunk, mode_chunk, (modified_msg, stamped_meta))
                         if _ns_chunk and is_step_level_execute_namespace_key(_ns_chunk):
-                            execute_ns_tool_stop = _aggregate_tool_message(modified_msg)
+                            execute_ns_tool_stop = _record_tool_result(modified_msg)
+                            tuple_aggregated_tool_msgs.add(id(modified_msg))
                 if not suppress_wire:
                     yield _StreamCollectChunk.wire_event(emit_chunk)
                     for tool_ev in tool_update_events:
@@ -4274,10 +4492,11 @@ class Executor:
             if not stop_act_stream:
                 for msg in iter_messages_for_act_aggregation(chunk):
                     if isinstance(msg, ToolMessage):
-                        if _aggregate_tool_message(msg):
+                        if _record_tool_result(msg):
                             stop_act_stream = True
                             break
                     elif isinstance(msg, AIMessageChunk):
+                        _track_pending_tool_calls(msg)
                         if not step_id:
                             task_idx = (
                                 subgraph_task_binder.task_idx_for_namespace(stream_ns)
@@ -4299,6 +4518,7 @@ class Executor:
                             _append_ai_delta(t, stream_ns)
                             last_progress_at = time.perf_counter()
                     elif isinstance(msg, AIMessage):
+                        _track_pending_tool_calls(msg)
                         if not step_id:
                             task_idx = (
                                 subgraph_task_binder.task_idx_for_namespace(stream_ns)
@@ -4320,39 +4540,9 @@ class Executor:
 
             subgraph_tool_updates: list[tuple[tuple[str, ...], dict[str, Any]]] = []
             for ns_tuple, tm in iter_namespaced_tool_messages(chunk):
-                subgraph_tool_call_count += 1
-                text_out = extract_text_from_message_content(getattr(tm, "content", None))
-                if text_out and str(getattr(tm, "name", "") or "") != "task":
-                    tool_output = (
-                        self._config.agent.middleware.tool_output
-                        if self._config and hasattr(self._config, "agent")
-                        else None
-                    )
-                    tname = str(getattr(tm, "name", "") or "unknown")
-                    if tool_output is not None:
-                        max_tool_output_chars = (
-                            int(tool_output.code_exec_max_output_chars)
-                            if get_outcome_type(tname) == "code_exec"
-                            else int(tool_output.tool_output_max_chars)
-                        )
-                    else:
-                        max_tool_output_chars = (
-                            DEFAULT_CODE_EXEC_MAX_OUTPUT_CHARS
-                            if get_outcome_type(tname) == "code_exec"
-                            else DEFAULT_TOOL_OUTPUT_CHARS
-                        )
-                    if len(text_out) > max_tool_output_chars:
-                        _append_block(
-                            preview(
-                                text_out,
-                                mode="chars",
-                                first=max_tool_output_chars // 2,
-                                last=max_tool_output_chars // 2,
-                            )
-                        )
-                    else:
-                        _append_block(text_out)
-                    last_progress_at = time.perf_counter()
+                # Already aggregated (main-graph count) by the tuple path.
+                if id(tm) in tuple_aggregated_tool_msgs:
+                    continue
                 body_preview = log_preview(
                     extract_text_from_message_content(getattr(tm, "content", "")),
                     chars=160,
@@ -4375,7 +4565,6 @@ class Executor:
                     raw_args = tool_args.lookup(raw_tcid)
                     if raw_args:
                         tool_args.by_id[unified_tcid] = dict(raw_args)
-                messages.append(rewritten_tm)
                 is_execute_ns = is_step_level_execute_namespace_key(ns_tuple)
                 logger.debug(
                     "[%s] ns=%s name=%s id=%s -> unified=%s preview=%s",
@@ -4397,6 +4586,12 @@ class Executor:
                         len(todos_payload) if isinstance(todos_payload, list) else 0,
                         format_todos_for_log(todos_payload),
                     )
+                # Unified aggregation: subgraph results share outcome, payload,
+                # progress and breaker tracking with main results, count toward
+                # the budget when configured, and skip subagent task cap and
+                # `task` payload/delegate handling.
+                if _record_tool_result(rewritten_tm, from_subgraph=True):
+                    stop_act_stream = True
                 # Step-level execute tools get wire updates from the AIMessage/ToolMessage
                 # tuple path above; placeholder updates here are for `tools:` subgraphs only.
                 if unified_tcid and tname != "task" and not is_execute_ns:
@@ -4463,145 +4658,5 @@ class Executor:
             subgraph_tool_count=subgraph_tool_call_count,
             execution_metrics=execution_metrics,
             latest_todos=latest_todos,
+            tool_payload_lines=frozenset(tool_payload_lines),
         )
-
-    def _extract_error_message(self, exc: Exception, fallback: str) -> str:
-        """Extract meaningful error message from exception.
-
-        Parses common error types (especially OpenAI API errors) to extract
-        actionable information for the judge to understand failures.
-
-        Enhanced timeout errors include retry metadata for planner revision.
-
-        Args:
-            exc: The exception that occurred
-            fallback: Fallback message if no specific info found
-
-        Returns:
-            Meaningful error message string
-        """
-        from soothe_deepagents.middleware.llm_rate_limit import EnhancedTimeoutError
-
-        if isinstance(exc, DispatchTimeoutError):
-            return (
-                f"CoreAgent stream stalled for {exc.timeout_seconds:.0f}s without "
-                f"graph chunks after exhausting all dispatch retries. This is "
-                f"typically a transient provider/network stall. The step can be "
-                f"re-dispatched to resume from the LangGraph checkpoint."
-            )
-
-        if _is_recoverable_tool_network_error(exc):
-            return _format_tool_network_error(exc)
-
-        # Enhanced timeout error with metadata
-        if isinstance(exc, EnhancedTimeoutError):
-            parts = [
-                f"Request timed out after {exc.retries} retries",
-                f"({exc.timeout_seconds}s timeout)",
-            ]
-            if exc.prompt_chars > 50000:
-                parts.append(f"- large prompt ({exc.prompt_chars:,} chars)")
-
-            return " ".join(parts)
-
-        error_str = str(exc)
-
-        # Check for OpenAIBadRequestError with context length issues
-        if "invalid_parameter_error" in error_str or "Range of input length should be" in error_str:
-            return "Input exceeded model context limit (too large)"
-
-        # Check for plain TimeoutError when LLM middleware is disabled.
-        # Check for timeout BEFORE rate_limit check to avoid false positives.
-        # TimeoutError messages may contain "llm_rate_limit middleware" suggestion text
-        # which would incorrectly trigger the rate_limit detection below.
-        if "timeout" in error_str.lower():
-            return "Request timed out"
-
-        # Check for rate limiting (specific patterns, not middleware names)
-        # Use "rate limit" (with space) or "429" to avoid matching "llm_rate_limit"
-        if (
-            "rate limit" in error_str.lower()
-            or "429" in error_str
-            or "throttling" in error_str.lower()
-        ):
-            return "Rate limited - too many requests"
-
-        # Check for authentication/permission errors
-        if "401" in error_str or "403" in error_str or "permission" in error_str.lower():
-            return "Permission/authentication error"
-
-        # Check for connection errors
-        if "connection" in error_str.lower() or "network" in error_str.lower():
-            return "Network/connection error"
-
-        # For other errors, try to extract the error type but keep it concise
-        exc_type = type(exc).__name__
-        if exc_type != "Exception":
-            # Include exception type but truncate long messages
-            return f"{exc_type}: {preview_first(error_str, 200)}"
-
-        return fallback
-
-    def _classify_error_severity(self, exc: Exception) -> str:
-        """Classify error severity using structured SDK error codes.
-
-        Determines whether an error is fatal (non-retryable) or retryable
-        by checking SDK-specific attributes rather than keyword matching.
-
-        Non-retryable errors:
-        - LangChain ContextOverflowError (context limit exceeded)
-        - HTTP 401 (authentication error)
-        - HTTP 403 (permission denied)
-        - HTTP 413 (request too large)
-        - OpenAI error code "invalid_parameter_error"
-
-        Retryable errors:
-        - EnhancedTimeoutError (timeout with retries exhausted at middleware)
-
-        Args:
-            exc: The exception to classify
-
-        Returns:
-            "fatal" for non-retryable errors, "execution" for retryable errors
-        """
-        from langchain_core.exceptions import ContextOverflowError
-        from soothe_deepagents.middleware.llm_rate_limit import EnhancedTimeoutError
-
-        # Enhanced timeout error - retries exhausted at middleware
-        if isinstance(exc, EnhancedTimeoutError):
-            # Classified as "execution" (retryable) but retries already attempted
-            # Planner can still revise plan based on timeout metadata
-            return "execution"
-
-        # / stream stall / tool wall-clock — planner should replan
-        if isinstance(exc, DispatchTimeoutError):
-            return "timeout"
-
-        # LangChain dedicated context limit exception
-        if isinstance(exc, ContextOverflowError):
-            return "fatal"
-
-        # Deterministic SDK-side crash (e.g. openai httpx2 timeout shim
-        # raising `TypeError: isinstance() arg 2 must be a type...` while
-        # building the request). A Python type error inside the SDK stack
-        # reproduces identically on retry — burning step attempts cannot
-        # heal it, so classify as fatal and surface the crash to the planner.
-        probe: BaseException | None = exc
-        seen: set[int] = set()
-        while probe is not None and id(probe) not in seen:
-            seen.add(id(probe))
-            if isinstance(probe, TypeError):
-                return "fatal"
-            probe = probe.__cause__ or probe.__context__
-
-        # Check status_code attribute (OpenAI/Anthropic APIStatusError)
-        status_code = getattr(exc, "status_code", None)
-        if status_code in (401, 403, 413):  # Auth/Permission/Too Large
-            return "fatal"
-
-        # OpenAI error code attribute
-        error_code = getattr(exc, "code", None)
-        if error_code == "invalid_parameter_error":
-            return "fatal"
-
-        return "execution"

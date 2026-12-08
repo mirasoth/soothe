@@ -6,7 +6,7 @@ import logging
 
 import pytest
 
-from soothe.sloop.engine.execute.executor import _log_dependency_execution_residual
+from soothe.sloop.engine.execute.executor import _log_residual_steps
 from soothe.sloop.state.schemas import AgentDecision, StepAction
 
 
@@ -29,9 +29,7 @@ def test_log_dependency_execution_residual_warns(caplog: pytest.LogCaptureFixtur
     local_done = {"P-01"}
     failed_sticky: set[str] = set()
     with caplog.at_level(logging.WARNING):
-        _log_dependency_execution_residual(
-            decision, local_done=local_done, failed_sticky=failed_sticky
-        )
+        _log_residual_steps(decision, local_done=local_done, failed_sticky=failed_sticky)
     assert "never started" in caplog.text
     assert "P-02" in caplog.text
     assert "P-99" in caplog.text
@@ -50,5 +48,5 @@ def test_log_dependency_execution_residual_silent_when_complete(
         reasoning="t",
     )
     with caplog.at_level(logging.WARNING):
-        _log_dependency_execution_residual(decision, local_done={"P-01"}, failed_sticky=set())
+        _log_residual_steps(decision, local_done={"P-01"}, failed_sticky=set())
     assert not caplog.records

@@ -127,7 +127,7 @@ def build_prior_steps_summaries(
     return summaries
 
 
-def build_prior_steps_summary_block(
+def prior_steps_block(
     step: StepAction,
     decision: AgentDecision,
     loop_state: LoopState,
@@ -244,7 +244,7 @@ def predecessor_messages_for_step(
     )
 
 
-def predecessor_execute_in_ledger(
+def has_predecessor_rows(
     loop_messages: list[Any],
     step: StepAction,
     decision: AgentDecision,
@@ -298,7 +298,7 @@ def template_hydrate_step_brief(
     return "\n".join(parts).strip()
 
 
-def build_dependent_execution_hints(
+def dependent_hints(
     step: StepAction,
     *,
     has_predecessor_evidence: bool,
@@ -344,11 +344,11 @@ __all__ = [
     "PRIOR_STEPS_SUMMARY_OUTCOME_PREVIEW_CHARS",
     "ExecuteStepEnvelopeBody",
     "PriorStepSummary",
-    "build_dependent_execution_hints",
+    "dependent_hints",
     "build_prior_step_evidence",
     "build_prior_steps_summaries",
-    "build_prior_steps_summary_block",
-    "predecessor_execute_in_ledger",
+    "prior_steps_block",
+    "has_predecessor_rows",
     "predecessor_messages_for_step",
     "step_needs_brief_hydration",
     "template_hydrate_step_brief",

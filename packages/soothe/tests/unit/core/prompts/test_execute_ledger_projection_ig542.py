@@ -5,7 +5,7 @@ from __future__ import annotations
 from soothe.prompts.plan_ledger_projection import (
     collect_cross_goal_completion_units,
     project_cross_goal_completion_tail,
-    project_execute_step_graph_input,
+    project_execute_input,
     resolve_execute_projection_mode,
 )
 from soothe.sloop.state.schemas import AgentDecision, LoopState, StepAction
@@ -88,7 +88,7 @@ def test_project_execute_step_graph_input_no_slice_a_when_intra_goal_ledger_at_i
         iteration=0,
         step_results=[],
     )
-    result = project_execute_step_graph_input(
+    result = project_execute_input(
         ledger,
         state=state,
         step=step_02,
@@ -161,7 +161,7 @@ def test_project_execute_step_graph_input_slice_a_on_continue() -> None:
         continue_loop=True,
         iteration=0,
     )
-    result = project_execute_step_graph_input(
+    result = project_execute_input(
         ledger,
         state=state,
         step=step,
@@ -199,7 +199,7 @@ def test_project_execute_step_graph_input_mid_goal_no_slice_a() -> None:
             StepExecutionRecord(step_id="01", success=True, duration_ms=1, thread_id="t"),
         ],
     )
-    result = project_execute_step_graph_input(
+    result = project_execute_input(
         ledger,
         state=state,
         step=step,
@@ -225,7 +225,7 @@ def test_project_execute_step_graph_input_predecessor_false_when_ledger_empty() 
         loop_messages=[],
         iteration=1,
     )
-    result = project_execute_step_graph_input(
+    result = project_execute_input(
         [],
         state=state,
         step=step,
@@ -237,7 +237,7 @@ def test_project_execute_step_graph_input_predecessor_false_when_ledger_empty() 
 
 def test_execute_step_ids_subsumed_by_cross_goal_completion() -> None:
     from soothe.prompts.plan_ledger_projection import (
-        execute_step_ids_subsumed_by_cross_goal_completion,
+        step_ids_in_completion_tail,
     )
 
     ledger = [
@@ -248,7 +248,7 @@ def test_execute_step_ids_subsumed_by_cross_goal_completion() -> None:
         LoopHumanMessage(content="finalize", phase="goal_completion"),
         LoopAIMessage(content="terminal report", phase="goal_completion"),
     ]
-    subsumed = execute_step_ids_subsumed_by_cross_goal_completion(ledger, k=1)
+    subsumed = step_ids_in_completion_tail(ledger, k=1)
     assert subsumed == frozenset({"00", "01"})
 
 
@@ -273,7 +273,7 @@ def test_project_execute_step_graph_input_prior_wave_replan_without_deps() -> No
         loop_messages=ledger,
         iteration=1,
     )
-    result = project_execute_step_graph_input(
+    result = project_execute_input(
         ledger,
         state=state,
         step=step,
@@ -312,7 +312,7 @@ def test_project_execute_step_graph_input_no_duplicate_when_slice_a_overlaps_pre
         step_results=[],
     )
 
-    result = project_execute_step_graph_input(
+    result = project_execute_input(
         ledger,
         state=state,
         step=step_02,
@@ -350,7 +350,7 @@ def test_project_execute_step_graph_input_ledger_direct_subsumed_execute_not_rep
         continue_loop=True,
         iteration=0,
     )
-    result = project_execute_step_graph_input(
+    result = project_execute_input(
         ledger,
         state=state,
         step=step,
@@ -394,7 +394,7 @@ def test_project_execute_step_graph_input_predecessor_includes_non_overlapping_s
         step_results=[],
     )
 
-    result = project_execute_step_graph_input(
+    result = project_execute_input(
         ledger,
         state=state,
         step=step_02,
@@ -439,7 +439,7 @@ def test_project_execute_step_graph_input_skips_checkpoint_present_rows() -> Non
         iteration=0,
         step_results=[],
     )
-    result = project_execute_step_graph_input(
+    result = project_execute_input(
         ledger,
         state=state,
         step=step_02,

@@ -54,7 +54,7 @@ def _failed_record(step_id: str, *, error_type: str | None = "execution") -> Ste
 
 
 class _CollectCalls:
-    """Scriptable stand-in for ``_execute_step_collecting_events``."""
+    """Scriptable stand-in for ``_run_step``."""
 
     def __init__(self, script: list[_ExecuteStepResult]) -> None:
         self.script = list(script)
@@ -95,13 +95,13 @@ async def test_failed_step_retries_and_recovers_with_prior_stats() -> None:
     executor = Executor(
         MagicMock(), max_parallel_steps=2, config=_make_retry_config(3), context_engine=_make_ce()
     )
-    executor._execute_step_collecting_events = calls  # type: ignore[method-assign]
+    executor._run_step = calls  # type: ignore[method-assign]
 
     state = LoopState(goal="g", thread_id="t-retry", iteration=0, max_iterations=4)
     step = StepAction(id="s0", description="flaky step")
 
     results: list[Any] = []
-    async for item in executor._execute_parallel([step], state):
+    async for item in executor._run_wave([step], state):
         results.append(item)
 
     assert len(calls.calls) == 2
@@ -135,12 +135,12 @@ async def test_retry_reenters_prior_fork_thread() -> None:
     executor = Executor(
         MagicMock(), max_parallel_steps=1, config=_make_retry_config(4), context_engine=_make_ce()
     )
-    executor._execute_step_collecting_events = calls  # type: ignore[method-assign]
+    executor._run_step = calls  # type: ignore[method-assign]
 
     state = LoopState(goal="g", thread_id="t-retry", iteration=0, max_iterations=4)
     step = StepAction(id="s0", description="always fails")
 
-    async for _ in executor._execute_parallel([step], state):
+    async for _ in executor._run_wave([step], state):
         pass
 
     assert len(calls.calls) == 5
@@ -156,13 +156,13 @@ async def test_retry_exhaustion_yields_single_failed_record_with_stats() -> None
     executor = Executor(
         MagicMock(), max_parallel_steps=1, config=_make_retry_config(2), context_engine=_make_ce()
     )
-    executor._execute_step_collecting_events = calls  # type: ignore[method-assign]
+    executor._run_step = calls  # type: ignore[method-assign]
 
     state = LoopState(goal="g", thread_id="t-retry", iteration=0, max_iterations=4)
     step = StepAction(id="s0", description="always fails")
 
     results: list[Any] = []
-    async for item in executor._execute_parallel([step], state):
+    async for item in executor._run_wave([step], state):
         results.append(item)
 
     assert len(calls.calls) == 3
@@ -187,13 +187,13 @@ async def test_paused_step_is_not_retried() -> None:
     executor = Executor(
         MagicMock(), max_parallel_steps=1, config=_make_retry_config(5), context_engine=_make_ce()
     )
-    executor._execute_step_collecting_events = calls  # type: ignore[method-assign]
+    executor._run_step = calls  # type: ignore[method-assign]
 
     state = LoopState(goal="g", thread_id="t-pause", iteration=0, max_iterations=4)
     step = StepAction(id="s0", description="needs user input")
 
     results: list[Any] = []
-    async for item in executor._execute_parallel([step], state):
+    async for item in executor._run_wave([step], state):
         results.append(item)
 
     assert len(calls.calls) == 1
@@ -210,7 +210,7 @@ async def test_breaker_and_timeout_failures_are_not_retried(error_type: str) -> 
     executor = Executor(
         MagicMock(), max_parallel_steps=1, config=_make_retry_config(5), context_engine=_make_ce()
     )
-    executor._execute_step_collecting_events = calls  # type: ignore[method-assign]
+    executor._run_step = calls  # type: ignore[method-assign]
 
     state = LoopState(goal="g", thread_id="t-final", iteration=0, max_iterations=4)
     step = StepAction(id="s0", description="already retried upstream")
@@ -218,7 +218,7 @@ async def test_breaker_and_timeout_failures_are_not_retried(error_type: str) -> 
     calls.script[0].step_result.error_type = error_type  # type: ignore[union-attr]
 
     results: list[Any] = []
-    async for item in executor._execute_parallel([step], state):
+    async for item in executor._run_wave([step], state):
         results.append(item)
 
     assert len(calls.calls) == 1
@@ -234,13 +234,13 @@ async def test_step_retry_disabled_means_single_attempt() -> None:
     executor = Executor(
         MagicMock(), max_parallel_steps=1, config=_make_retry_config(0), context_engine=_make_ce()
     )
-    executor._execute_step_collecting_events = calls  # type: ignore[method-assign]
+    executor._run_step = calls  # type: ignore[method-assign]
 
     state = LoopState(goal="g", thread_id="t-off", iteration=0, max_iterations=4)
     step = StepAction(id="s0", description="no retry configured")
 
     results: list[Any] = []
-    async for item in executor._execute_parallel([step], state):
+    async for item in executor._run_wave([step], state):
         results.append(item)
 
     assert len(calls.calls) == 1
@@ -251,8 +251,13 @@ async def test_step_retry_disabled_means_single_attempt() -> None:
 
 
 @pytest.mark.asyncio
-async def test_exception_retries_then_finalizes_via_exception() -> None:
-    """Escaping exceptions are retried; exhaustion re-raises into the drain loop."""
+async def test_escaped_exception_finalizes_without_retry() -> None:
+    """Escaped raw exceptions report immediately (no retry) with a fatal record.
+
+    The step collector owns dispatch retries for in-stream exceptions; a raw
+    escape is an outside-try config/programming error, so retrying it is
+    noise. The sentinel must still reach the drain loop.
+    """
     calls = _CollectCalls([])
 
     async def exploding_collect(
@@ -270,23 +275,23 @@ async def test_exception_retries_then_finalizes_via_exception() -> None:
     executor = Executor(
         MagicMock(), max_parallel_steps=1, config=_make_retry_config(2), context_engine=_make_ce()
     )
-    executor._execute_step_collecting_events = exploding_collect  # type: ignore[method-assign]
+    executor._run_step = exploding_collect  # type: ignore[method-assign]
 
     state = LoopState(goal="g", thread_id="t-exc", iteration=0, max_iterations=4)
     step = StepAction(id="s0", description="explodes")
 
     results: list[Any] = []
-    async for item in executor._execute_parallel([step], state):
+    async for item in executor._run_wave([step], state):
         results.append(item)
 
-    assert len(calls.calls) == 3
-    notices = [r for r in results if isinstance(r, StepRetryNotice)]
-    assert [n.attempt for n in notices] == [1, 2]
-    assert all("model pool exhausted" in n.error_preview for n in notices)
-    # The final exception surfaces through the drain loop's failed-record path.
+    assert len(calls.calls) == 1
+    assert not any(isinstance(r, StepRetryNotice) for r in results)
+    # The escape surfaces through the drain loop's failed-record path with
+    # the wave-gather placeholder severity.
     records = [r for r in results if isinstance(r, StepExecutionRecord)]
     assert len(records) == 1
     assert not records[0].success
+    assert records[0].error_type == "fatal"
 
 
 def test_select_thread_reuses_prior_thread_for_retry() -> None:

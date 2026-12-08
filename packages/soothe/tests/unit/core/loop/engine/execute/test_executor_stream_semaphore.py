@@ -88,12 +88,12 @@ class TestLLMStreamSemaphore:
                 subgraph_tool_count=0,
             )
 
-        with patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect):
+        with patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect):
             executor._context_engine = _make_ce()
             state = LoopState(goal="g", thread_id="t-sem", iteration=0, max_iterations=4)
             steps = [StepAction(id=f"s{i}", description=f"step {i}") for i in range(4)]
 
-            async for _ in executor._execute_parallel(steps, state):
+            async for _ in executor._run_wave(steps, state):
                 pass
 
         assert peak <= 2, f"peak concurrent streams {peak} exceeded limit 2"
@@ -101,7 +101,7 @@ class TestLLMStreamSemaphore:
 
     @pytest.mark.asyncio
     async def test_semaphore_released_on_stream_exception(self) -> None:
-        """Semaphore is released when _stream_and_collect raises."""
+        """Semaphore is released when _collect_stream raises."""
         cfg = _make_config(global_max_llm_calls=1)
         executor = Executor(_make_mock_agent(), max_parallel_steps=1, config=cfg)
 
@@ -115,13 +115,13 @@ class TestLLMStreamSemaphore:
             raise RuntimeError("stream exploded")
             yield  # pragma: no cover
 
-        with patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect):
+        with patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect):
             executor._context_engine = _make_ce()
             state = LoopState(goal="g", thread_id="t-err", iteration=0, max_iterations=4)
             step = StepAction(id="s0", description="boom")
 
             results: list[Any] = []
-            async for item in executor._execute_parallel([step], state):
+            async for item in executor._run_wave([step], state):
                 results.append(item)
 
         # Step should have failed (exception caught by _run_parallel_step)
@@ -162,12 +162,12 @@ class TestLLMStreamSemaphore:
                 subgraph_tool_count=0,
             )
 
-        with patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect):
+        with patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect):
             executor._context_engine = _make_ce()
             state = LoopState(goal="g", thread_id="t-unlim", iteration=0, max_iterations=4)
             steps = [StepAction(id=f"s{i}", description=f"step {i}") for i in range(4)]
 
-            async for _ in executor._execute_parallel(steps, state):
+            async for _ in executor._run_wave(steps, state):
                 pass
 
         # All 4 ran concurrently (no semaphore).
@@ -211,13 +211,13 @@ class TestDispatchTimeoutRetry:
                 subgraph_tool_count=0,
             )
 
-        with patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect):
+        with patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect):
             executor._context_engine = _make_ce()
             state = LoopState(goal="g", thread_id="t-rtry", iteration=0, max_iterations=4)
             step = StepAction(id="s0", description="retry me")
 
             results: list[Any] = []
-            async for item in executor._execute_parallel([step], state):
+            async for item in executor._run_wave([step], state):
                 results.append(item)
 
         assert call_count == 3
@@ -244,13 +244,13 @@ class TestDispatchTimeoutRetry:
             raise DispatchTimeoutError(0.01, step_id="s0")
             yield  # pragma: no cover
 
-        with patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect):
+        with patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect):
             executor._context_engine = _make_ce()
             state = LoopState(goal="g", thread_id="t-fail", iteration=0, max_iterations=4)
             step = StepAction(id="s0", description="always stall")
 
             results: list[Any] = []
-            async for item in executor._execute_parallel([step], state):
+            async for item in executor._run_wave([step], state):
                 results.append(item)
 
         # 1 initial + 2 retries = 3 total attempts
@@ -278,13 +278,13 @@ class TestDispatchTimeoutRetry:
             raise DispatchTimeoutError(0.01, step_id="s0")
             yield  # pragma: no cover
 
-        with patch.object(executor, "_stream_and_collect", side_effect=fake_stream_and_collect):
+        with patch.object(executor, "_collect_stream", side_effect=fake_stream_and_collect):
             executor._context_engine = _make_ce()
             state = LoopState(goal="g", thread_id="t-nr", iteration=0, max_iterations=4)
             step = StepAction(id="s0", description="no retry")
 
             results: list[Any] = []
-            async for item in executor._execute_parallel([step], state):
+            async for item in executor._run_wave([step], state):
                 results.append(item)
 
         assert call_count == 1

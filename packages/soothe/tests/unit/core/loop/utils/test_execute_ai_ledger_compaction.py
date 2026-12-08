@@ -43,3 +43,22 @@ def test_record_ledger_message_skips_compaction_for_human() -> None:
     _record_ledger_message(ce, human, "execute_step")
     stored = ce.ledger.get_messages(phases=["execute_step"])[0]
     assert stored.content == "task"
+
+
+def test_compact_execute_ai_message_trims_plain_aimessage_subclasses() -> None:
+    """Subclass selection is isinstance-based: plain and Loop AIMessages trim."""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    long_text = "word " * 5000
+
+    plain = compact_execute_ai_message(AIMessage(content=long_text), max_tokens=2048)
+    assert plain is not None
+    assert len(str(plain.content)) < len(long_text)
+
+    loop_msg = compact_execute_ai_message(
+        LoopAIMessage(content=long_text, phase="execute_step", thread_id="t"), max_tokens=2048
+    )
+    assert len(str(loop_msg.content)) < len(long_text)
+
+    human = compact_execute_ai_message(HumanMessage(content=long_text), max_tokens=2048)
+    assert human.content == long_text

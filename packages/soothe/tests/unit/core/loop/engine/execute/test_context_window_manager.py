@@ -4,7 +4,7 @@ Tests cover:
 - estimate_checkpoint_tokens: Token count estimation from checkpoint messages
 - estimate_checkpoint_tokens_sync: Sync helper for pre-loaded checkpoints
 - should_compact: Threshold comparison logic
-- check_and_compact_if_needed: Full flow (estimate → check → compact)
+- maybe_compact: Full flow (estimate → check → compact)
 """
 
 from unittest.mock import AsyncMock, MagicMock
@@ -186,7 +186,7 @@ class TestEstimateCheckpointTokensAsync:
 
 
 class TestCheckAndCompactIfNeeded:
-    """Tests for check_and_compact_if_needed method."""
+    """Tests for maybe_compact method."""
 
     @pytest.mark.asyncio
     async def test_below_threshold_returns_none(self) -> None:
@@ -200,7 +200,7 @@ class TestCheckAndCompactIfNeeded:
         mock_checkpointer.aget_tuple = AsyncMock(return_value=checkpoint_tuple)
         manager = ContextWindowManager(mock_checkpointer, config)
 
-        result = await manager.check_and_compact_if_needed("thread1")
+        result = await manager.maybe_compact("thread1")
         assert result is None
 
     @pytest.mark.asyncio
@@ -208,7 +208,7 @@ class TestCheckAndCompactIfNeeded:
         """Empty checkpoint → None."""
         manager = ContextWindowManager(None, None)
 
-        result = await manager.check_and_compact_if_needed("thread1")
+        result = await manager.maybe_compact("thread1")
         assert result is None
 
     @pytest.mark.asyncio
@@ -229,7 +229,7 @@ class TestCheckAndCompactIfNeeded:
         mock_checkpointer.aget_tuple = AsyncMock(return_value=checkpoint_tuple)
         manager = ContextWindowManager(mock_checkpointer, config)
 
-        result = await manager.check_and_compact_if_needed("thread1")
+        result = await manager.maybe_compact("thread1")
         # Compaction placeholder returns None
         assert result is None
 
@@ -427,7 +427,7 @@ class TestCompactCircuitBreaker:
         mock_checkpointer.aget_tuple = AsyncMock(return_value=checkpoint_tuple)
         manager = ContextWindowManager(mock_checkpointer, config)
 
-        await manager.check_and_compact_if_needed("thread1")
+        await manager.maybe_compact("thread1")
         assert manager._consecutive_failures == 1
 
     @pytest.mark.asyncio
@@ -438,7 +438,7 @@ class TestCompactCircuitBreaker:
         mock_checkpointer.aget_tuple = AsyncMock(side_effect=RuntimeError("checkpoint unavailable"))
         manager = ContextWindowManager(mock_checkpointer, config)
 
-        result = await manager.check_and_compact_if_needed("thread1")
+        result = await manager.maybe_compact("thread1")
         assert result is None
         assert manager._consecutive_failures == 1
 
@@ -460,21 +460,21 @@ class TestCompactCircuitBreaker:
         manager = ContextWindowManager(mock_checkpointer, config)
 
         # Two failures: counter reaches 2 (< threshold 3)
-        await manager.check_and_compact_if_needed("thread1")
+        await manager.maybe_compact("thread1")
         assert manager._consecutive_failures == 1
-        await manager.check_and_compact_if_needed("thread1")
+        await manager.maybe_compact("thread1")
         assert manager._consecutive_failures == 2
 
         # compact_checkpoint_inplace should still be invoked while below threshold
         assert mock_checkpointer.aget_tuple.await_count > 0
 
         # Third failure reaches threshold
-        await manager.check_and_compact_if_needed("thread1")
+        await manager.maybe_compact("thread1")
         assert manager._consecutive_failures == 3
 
         # Fourth call: circuit breaker trips — no compaction attempted
         aget_count_before = mock_checkpointer.aget_tuple.await_count
-        result = await manager.check_and_compact_if_needed("thread1")
+        result = await manager.maybe_compact("thread1")
         assert result is None
         # No additional checkpoint fetches (breaker returned early)
         assert mock_checkpointer.aget_tuple.await_count == aget_count_before
@@ -508,7 +508,7 @@ class TestCompactCircuitBreaker:
         )
         manager.compact_checkpoint_inplace = AsyncMock(return_value=success_result)
 
-        result = await manager.check_and_compact_if_needed("thread1")
+        result = await manager.maybe_compact("thread1")
         assert result is success_result
         assert manager._consecutive_failures == 0
 
@@ -536,12 +536,12 @@ class TestCompactCircuitBreaker:
         manager = ContextWindowManager(mock_checkpointer, config)
 
         # First call: failure increments to 1 (== threshold 1)
-        await manager.check_and_compact_if_needed("thread1")
+        await manager.maybe_compact("thread1")
         assert manager._consecutive_failures == 1
 
         # Second call: breaker already tripped, no attempt
         aget_count_before = mock_checkpointer.aget_tuple.await_count
-        result = await manager.check_and_compact_if_needed("thread1")
+        result = await manager.maybe_compact("thread1")
         assert result is None
         assert mock_checkpointer.aget_tuple.await_count == aget_count_before
 
@@ -559,7 +559,7 @@ class TestCompactCircuitBreaker:
 
         # Pre-set a failure count to ensure it's not reset by a no-op call
         manager._consecutive_failures = 2
-        result = await manager.check_and_compact_if_needed("thread1")
+        result = await manager.maybe_compact("thread1")
         assert result is None
         # Counter unchanged — below-threshold is not a failure nor a recovery
         assert manager._consecutive_failures == 2

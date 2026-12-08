@@ -8,7 +8,6 @@ from typing import Any
 
 from langchain_core.messages import BaseMessage
 
-from soothe.config.constants import DEFAULT_MAX_TOOL_CALLS_PER_STEP
 from soothe.sloop.state.schemas import StepAction, StepExecutionRecord
 
 # `task` tool return text cap per invocation before joining (delegate finals).
@@ -49,6 +48,16 @@ class _ExecuteStepResult:
     # report, cognition summary) are skipped because the step resumes after the
     # user answers — any summary now is stale and wasted cost.
     paused_by_clarification: bool = False
+    # Canonical final assistant text, decided once per step after the
+    # continuation/retry merges (last-hop text, budget-pre-hop text, or
+    # payload-stripped buffer). Ledger pair construction and report pairs
+    # read this field instead of re-deriving content from `messages`.
+    final_assistant_text: str = ""
+    # Dispatch-time step envelope (the exact human input the CoreAgent saw).
+    # Ledger pair construction and report pairs read this field instead of
+    # recomposing; empty on failure paths that never composed one, where
+    # consumers fall back to recomposition.
+    envelope: str = ""
 
     def __post_init__(self) -> None:
         if self.events is None:
@@ -57,22 +66,9 @@ class _ExecuteStepResult:
             self.messages = []
 
 
-@dataclass
-class _ActStreamBudget:
-    """Mutable counters for a single CoreAgent stream."""
-
-    max_subagent_tasks_per_wave: int = 0
-    max_tool_calls_per_step: int = DEFAULT_MAX_TOOL_CALLS_PER_STEP
-    subagent_task_completions: int = 0
-    tool_call_count: int = 0
-    hit_subagent_cap: bool = False
-    hit_tool_budget: bool = False
-    hit_identical_repeat: bool = False
-
-
 @dataclass(frozen=True, slots=True)
 class _StreamCollectChunk:
-    """One yield from `Executor._stream_and_collect` (extension).
+    """One yield from `Executor._collect_stream` (extension).
 
     Two modes:
     - Wire event: `event` set, other summary fields at defaults.
@@ -89,6 +85,11 @@ class _StreamCollectChunk:
     subgraph_tool_count: int = 0
     execution_metrics: dict[str, int] = field(default_factory=dict)
     latest_todos: list[dict[str, Any]] | None = None
+    # Non-empty stripped lines the collector appended to the output buffer
+    # from tool results (post-truncation). The fallback-output stripper
+    # matches exactly these lines, so truncated tool payloads cannot leak
+    # into ledger AI content.
+    tool_payload_lines: frozenset[str] = frozenset()
 
     @classmethod
     def wire_event(cls, event: StreamEvent) -> _StreamCollectChunk:
@@ -108,6 +109,7 @@ class _StreamCollectChunk:
         subgraph_tool_count: int,
         execution_metrics: dict[str, int] | None = None,
         latest_todos: list[dict[str, Any]] | None = None,
+        tool_payload_lines: frozenset[str] | None = None,
     ) -> _StreamCollectChunk:
         """Terminal aggregate after the act stream completes."""
         return cls(
@@ -120,6 +122,7 @@ class _StreamCollectChunk:
             subgraph_tool_count=subgraph_tool_count,
             execution_metrics=dict(execution_metrics or {}),
             latest_todos=latest_todos,
+            tool_payload_lines=tool_payload_lines or frozenset(),
         )
 
 
@@ -177,7 +180,7 @@ class StepCompletionReport:
     to `_LAST_AGENT_MESSAGE_DISPLAY_CAP` chars for display.
 
     Empty when the step produced no assistant text. Display-only; the ledger
-    pair itself is written separately by `_append_parallel_wave_ledger`.
+    pair itself is written separately by `_append_step_ledger_pair`.
     """
 
     reason: str | None = None
@@ -239,7 +242,7 @@ class _ParallelStepDone:
     payload: _ExecuteStepResult | BaseException
 
 
-def all_tool_outcomes_failed(outcomes: list[dict[str, Any]]) -> bool:
+def no_tool_succeeded(outcomes: list[dict[str, Any]]) -> bool:
     """Return True when no tool outcome succeeded.
 
     An empty outcome list means the step produced zero tool calls — the model
@@ -254,7 +257,7 @@ def all_tool_outcomes_failed(outcomes: list[dict[str, Any]]) -> bool:
     return all(bool(o.get("has_error")) for o in outcomes)
 
 
-def _first_tool_error_message(outcomes: list[dict[str, Any]]) -> str:
+def _first_tool_error(outcomes: list[dict[str, Any]]) -> str:
     """Return the first tool error preview from outcome metadata."""
     for outcome in outcomes:
         if outcome.get("has_error"):
@@ -269,7 +272,7 @@ def _first_tool_error_message(outcomes: list[dict[str, Any]]) -> str:
 _ParallelLiveQueueItem = StreamEvent | _ParallelStepDone | StepRetryNotice
 
 
-def _append_parallel_stream_event(
+def _fan_out_event(
     events: list[StreamEvent],
     event: StreamEvent,
     live_event_queue: asyncio.Queue[_ParallelLiveQueueItem] | None,
@@ -286,28 +289,27 @@ def _append_parallel_stream_event(
         events.append(event)
 
 
-def wave_gather_slot(gather_results: list[Any], index: int) -> Any:
+def gather_slot(gather_results: list[Any], index: int) -> Any:
     """Return one parallel-wave result slot, or `None` when missing."""
     if index >= len(gather_results):
         return None
     return gather_results[index]
 
 
-def wave_gather_failed(raw: Any) -> bool:
+def gather_failed(raw: Any) -> bool:
     """True when a parallel wave slot has no usable :class:`_ExecuteStepResult`."""
     return raw is None or isinstance(raw, BaseException)
 
 
 __all__ = [
-    "_ActStreamBudget",
     "_DELEGATE_FINAL_PER_TASK_CAP",
     "_CONTENT_CAP",
     "_LAST_AGENT_MESSAGE_DISPLAY_CAP",
     "_ExecuteStepResult",
     "_StreamCollectChunk",
-    "_first_tool_error_message",
+    "_first_tool_error",
     "TOOL_BUDGET_EXHAUSTED",
-    "all_tool_outcomes_failed",
+    "no_tool_succeeded",
     "_PendingInterruptFetch",
     "_ParallelStepDone",
     "_ParallelLiveQueueItem",
@@ -318,7 +320,7 @@ __all__ = [
     "StepRetryNotice",
     "StepWaveQueued",
     "StepWaveStart",
-    "_append_parallel_stream_event",
-    "wave_gather_failed",
-    "wave_gather_slot",
+    "_fan_out_event",
+    "gather_failed",
+    "gather_slot",
 ]

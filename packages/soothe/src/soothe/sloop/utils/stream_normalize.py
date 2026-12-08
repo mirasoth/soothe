@@ -105,7 +105,7 @@ def iter_messages_for_delegate_task_scan(chunk: Any) -> Iterator[ToolMessage]:
 def iter_messages_for_act_aggregation(chunk: Any) -> Iterator[BaseMessage]:
     """Yield messages from one `astream` chunk for Act-phase aggregation.
 
-    Matches `Executor._stream_and_collect` stream selection:
+    Matches `Executor._collect_stream` stream selection:
     - Tuple path: only `mode == \"messages\"` with **empty** namespace (root graph).
     - Dict path: `chunk[\"model\"][\"messages\"]` when present.
 

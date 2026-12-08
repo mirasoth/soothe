@@ -1219,7 +1219,7 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
     if checkpointer is not None and strange_loop.config is not None:
         try:
             context_manager = ContextWindowManager(checkpointer, strange_loop.config)
-            compaction_result = await context_manager.check_and_compact_if_needed(
+            compaction_result = await context_manager.maybe_compact(
                 state.thread_id,
             )
             if compaction_result is not None:
