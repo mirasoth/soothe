@@ -4606,7 +4606,7 @@ dependencies = [
     { name = "tiktoken" },
     { name = "wcmatch" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/90/b6/36012429db3b71b3efca0d1ca351900357f3bcb0f2be68f5390707c189a2/soothe_nano-2.1.14.tar.gz", hash = "sha256:81a2a7496fa2c9c591a463516d23a3a3857f1cb12e51aef6b3bf4" }
+sdist = { url = "https://files.pythonhosted.org/packages/90/b6/36012429db3b71b3efca0d1ca351900357f3bcb0f2be68f5390707c189a2/soothe_nano-2.1.14.tar.gz", hash = "sha256:81a2a7496fa2c9c591a463516d23a3dedac85c2a3a3857f1cb12e51aef6b3bf4" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8f/31/b6935681da6599c08b311b572118412a9bd0b7305eb96ea4dcea919933b5/soothe_nano-2.1.14-py3-none-any.whl", hash = "sha256:7b802edad83078bff8b5b4e97093f5708538daab231f370beed82ee35e3ef0e7" },
 ]
