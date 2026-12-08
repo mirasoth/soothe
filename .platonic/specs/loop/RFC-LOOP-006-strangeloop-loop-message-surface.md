@@ -6,7 +6,7 @@
 **Kind**: Architecture Design
 **Created**: 2026-05-03
 **Authors**: Soothe Team
-**Updated**: 2026-08-08
+**Updated**: 2026-12-08
 **Depends on**: RFC-CORE-001, RFC-LOOP-002, RFC-LOOP-003, RFC-LOOP-007, RFC-SDK-002
 **Related**: RFC-LOOP-004, RFC-LOOP-005, RFC-LOOP-010, RFC-LOOP-014, RFC-LOOP-015
 
@@ -295,6 +295,50 @@ When `continue` has actionable recommendations in the prior completion report, `
 
 `StepResult` and ledger appends continue to use the **logical** `thread_id`; only the LangGraph stream/checkpoint namespace may use the derived id.
 
+### 3.2 Step Completion Report Field
+
+Step threads are isolated: their tool traffic and intermediate reasoning are gone once
+a step closes. The `execute_step` AI row is therefore the only durable account of a
+step, but its `content` holds the model's final assistant text — a free-form closing
+reply, not a description of the work. A **step completion report** closes that gap:
+a detailed, self-contained account of what the step did, where its outputs landed,
+what was verified, and what remains unresolved.
+
+**Contract:**
+
+- The report is an independent typed field on `LoopAIMessage`, **not** a section of
+  `content`. The final assistant text remains the user-visible outcome, the
+  authoritative predecessor evidence, and the ledger-direct completion passthrough.
+  P2, P6, §3 (ledger pair structure), and §3.1 (three-slice projection) are unchanged.
+- At most one report per eligible completed step. It is produced by **one** fast-model
+  structured call shared with the display-only step-completion cognition line (IG-573):
+  the call returns two fields — a one-sentence display line and the detailed report.
+  Structured output fields, not keyword or text heuristics, determine the content.
+- Producer inputs are the step's execute envelope, the final assistant text, and bounded
+  execution-outcome metadata. The "NO tool messages, NO internal reasoning traces"
+  invariant of §3 still holds: tool traffic is summarized by the producer, never copied
+  into the ledger.
+- **Excluded steps**: coverage-audit (`eval`) steps, successful toolless direct replies,
+  clarification-paused steps, and failed steps. A failed step keeps its deterministic
+  display line and carries no report. Exclusions are decided by structural state, not
+  by content classification.
+- The report **MUST NOT** be projected into CoreAgent graph input, plan prompts, or
+  synthesis in this revision. Slice A/B/C and the §4.3 read-side caps are unchanged;
+  the field is persistence and audit only. Propagating the report between steps is a
+  separate concern and would require its own projection contract.
+- A report does **not** introduce a new ledger phase, a new `LoopHumanMessage`
+  counterpart, or an extra ledger entry; the one-pair-per-step invariant and success
+  criterion 2 are preserved. It is bounded by configuration and absent when the
+  producer is unavailable; a producer failure degrades to the existing no-card
+  behaviour rather than blocking the loop.
+
+**Why a typed field:** appending the report to `content` would silently change the
+authoritative predecessor evidence, the ledger-direct completion output, and synthesis
+evidence, while write-side `execute_step` AI trimming retains only the tail. A separate
+phase would consume the bounded ledger entry budget and require projection whitelists
+and dedup rules. A typed field persists through the existing message dump without
+altering any existing consumer.
+
 ### 4. StrangeLoop Plan Prompt Structure
 
 The Plan phase follows P6: one assembler (`assemble_planner_prompt`), three parts, two projection modes. All planner calls share this shape; only the system fragment and task `TASK:` line differ by call kind.
@@ -469,7 +513,9 @@ When batch execution completes, StrangeLoop:
 1. Collects all `AIMessage` instances from the stream
 2. Identifies the final `AIMessage` for each step as the user-visible outcome
 3. Promotes each final `AIMessage` to a `LoopAIMessage` keyed by `step_id`
-4. Records N `(LoopHumanMessage, LoopAIMessage)` pairs in ledger
+4. Attaches a step completion report as a typed field on each eligible
+   `LoopAIMessage` (§3.2); the report does not replace the promoted final `AIMessage` content
+5. Records N `(LoopHumanMessage, LoopAIMessage)` pairs in ledger
 
 **Message Selection Rule:** The final `AIMessage` in the stream is the step outcome. Default rule suffices for 95% of cases; explicit markers (`metadata["step_id"]`, `metadata["is_outcome"]`) are added when execution semantics require.
 
@@ -725,3 +771,4 @@ Foundation: add `core_agent_message_id` fields, fix serde allowlist (G6), add `l
 | 2026-07-01 | §3.1 **Dependent-step deduplication:** same-goal DAG dependents ground predecessors only via `PRIOR STEP EVIDENCE` in the execute envelope (single Human message to CoreAgent). Removed predecessor Human/AI ledger replay for dependent steps — it duplicated AI bodies already embedded in the envelope. **Loop-continuation bootstrap** now uses envelope `PRIOR GOAL COMPLETION` only (no `prior_loop_execute_messages()` replay). G8 and success-criterion §4 aligned. |
 | 2026-07-02 | §3.1 **Execute-step ledger projection (IG-542):** three-slice graph input — Slice A (K cross-goal completion units: synthesized `goal_completion` or ledger-direct terminal `execute_step` per prior goal), Slice B (transitive-predecessor execute replay + `PRIOR STEPS` metadata), Slice C (current envelope). Inline `PRIOR GOAL COMPLETION` omitted when Slice A projected. Supersedes envelope-only `PRIOR STEP EVIDENCE` / bootstrap-only completion injection. |
 | 2026-07-01 | **§4 Unified planner assembly (P6):** All planner calls use `assemble_planner_prompt` — three parts (system, projected ledger, task envelope), two projection modes (`new_goal` / `mid_goal`). RFC-LOOP-015 continuation discriminator uses the same assembler. At `new_goal`, ledger includes plan + goal_completion phases (execute excluded by default); assess and generate share identical ledger prefix. Task envelope: plain `GOAL:` + optional `PRIOR GOALS:` nested list + `TASK:`; no inlined completion walls when ledger already carries them. Config: `new_goal_include_execute_tail`, `goal_preview_chars`. Design draft: `docs/archive/drafts/2026-07-01-unified-planner-prompt-projection-design.md`. |
+| 2026-12-08 | **§3.2 Step completion report field:** one fast-model structured call produces both the display-only cognition line and a detailed step report; the report is an independent typed field on `LoopAIMessage`, never part of `content`. Excludes eval, toolless, clarification-paused and failed steps. No projection into CoreAgent/plan/synthesis prompts, no new ledger phase or pair. §5 output-processing sequence updated. Implementation: IG-827. |

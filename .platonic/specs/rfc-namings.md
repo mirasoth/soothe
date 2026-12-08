@@ -2,7 +2,7 @@
 
 This document defines the terminology and naming conventions used in this project.
 
-**Last Updated**: 2026-12-02
+**Last Updated**: 2026-12-08
 
 > Note: Also covers start-phase intake & branch routing terms (RFC-LOOP-025),
 > LoopRail streaming slice / worktree terms (RFC-LOOP-017 §9, RFC-LOOP-018), and
@@ -164,6 +164,14 @@ This document defines the terminology and naming conventions used in this projec
 | `_update_prior_progress()` | Executor helper invoked from `_append_parallel_wave_ledger`. Reads the just-finished wave's `steps`, `gather_results`, and `step_messages`; writes `state.prior_progress`. Pure-function over wave outputs; no I/O. | RFC-LOOP-016 |
 | Digest staleness | The envelope omits `<PRIOR_PROGRESS>` when `prior_progress.iteration < state.iteration - 1`. Prevents showing a snapshot from a long-past iteration as if it described the current state. | RFC-LOOP-016 |
 | Assessment-reasoning contract | The `plan_assess_instructions.xml` paragraph requiring `StatusAssessment.assessment_reasoning` to (a) summarize `<PRIOR_PROGRESS>` evidence when present and (b) never restate the user query. Closes the RFC-LOOP-016 prompt gap. | RFC-LOOP-016 |
+
+### Step Completion Report Terms (RFC-LOOP-006 §3.2)
+
+| Term | Definition | Introduced In |
+|------|------------|---------------|
+| Step Completion Report | Detailed, self-contained account of one execute step: work performed, concrete outputs (paths/identifiers), verification results, unresolved items. Stored as the typed field `step_report` on `LoopAIMessage`, never in `content`. Persistence/audit only — not projected into CoreAgent, plan, or synthesis prompts. | RFC-LOOP-006 §3.2, IG-827 |
+| Step Completion Cognition Line | ≤50-word first-person TUI card line (`StepCompletionReport.summary`), display-only with no ledger mutation. Produced by the same fast-model request as the Step Completion Report. | IG-573, IG-827 |
+| `StepCompletionOutput` | Structured-output schema `{summary, report}` for the single merged fast-model call; `summary` feeds the display card, `report` feeds the ledger field. | IG-827 |
 
 ### Continuation Discriminator Terms (RFC-LOOP-015)
 

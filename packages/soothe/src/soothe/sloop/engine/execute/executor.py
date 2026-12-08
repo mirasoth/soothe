@@ -159,6 +159,7 @@ if TYPE_CHECKING:
     from soothe_nano.protocols.core_agent import CoreAgentProtocol
 
     from soothe.config import SootheConfig
+    from soothe.sloop.engine.execute.step_completion_report import StepCompletionOutput
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +171,10 @@ _IDENTICAL_REPEAT_EXEMPT: frozenset[str] = frozenset({"write_todos"})
 # Tail cap for the prior-hop AI text stashed in the step outcome; the report
 # validator consumes it as self-containedness context.
 _PRIOR_AI_OUTPUT_CAP = 4000
+
+# Per-key bound keeps one long outcome field from crowding out the tool heads
+# in the step-completion report producer input.
+_REPORT_OUTCOME_PART_CAP = 600
 
 _COMPLEXITY_LABELS = frozenset(tier.value for tier in TaskComplexity)
 
@@ -1910,6 +1915,7 @@ class Executor:
         state: LoopState,
         steps: list[StepAction],
         gather_results: list[Any],
+        reports: dict[str, str] | None = None,
     ) -> None:
         """Append Human/AI ledger pairs for each parallel step.
 
@@ -1921,6 +1927,7 @@ class Executor:
             steps: Ready steps for this wave (same order as `gather_results`).
             gather_results: Per-step payloads from parallel execute — each entry is
                 `None`, a :class:`BaseException`, or :class:`_ExecuteStepResult`.
+            reports: Detailed step completion reports keyed by step id.
         """
         from langchain_core.messages import AIMessage
 
@@ -1991,6 +1998,7 @@ class Executor:
                 step_kind=step.kind,
                 response_metadata=meta,
                 core_agent_message_id=result.ai_core_agent_message_id,
+                step_report=(reports or {}).get(step.id),
             )
             _record_ledger_message(self._context_engine, human_msg, "execute_step")
             _record_ledger_message(self._context_engine, ai_msg, "execute_step")
@@ -2150,31 +2158,53 @@ class Executor:
         )
         return human, ai
 
+    @staticmethod
+    def _step_report_outcome_content(result: _ExecuteStepResult) -> str:
+        """Return bounded outcome metadata and tool heads for report generation."""
+        outcome = getattr(result.step_result, "outcome", None) or {}
+        parts: list[str] = []
+        if isinstance(outcome, dict):
+            for key in ("step_input", "output_summary", "prior_ai_output", "execution_metrics"):
+                value = outcome.get(key)
+                if value:
+                    parts.append(f"{key}: {str(value)[:_REPORT_OUTCOME_PART_CAP]}")
+        heads: list[str] = []
+        for call in _aggregate_tool_calls_from_step_messages(result.messages):
+            if len(heads) >= 8:
+                break
+            name = (call.get("name") or "tool").strip()[:64]
+            head = _first_arg_head_for_tool_call(call)[:120]
+            heads.append(f"{name}({head})" if head else name)
+        if heads:
+            parts.append("tool calls: " + ", ".join(heads))
+        return "\n".join(parts)
+
     async def _step_completion_report(
         self,
         step: StepAction,
         result: _ExecuteStepResult,
         state: LoopState,
-    ) -> StepCompletionReport | None:
-        """Build the display-only step completion card payload.
+    ) -> tuple[StepCompletionReport | None, str | None]:
+        """Return the display card payload and the detailed ledger report.
 
-        Returns ``None`` when no summary line applies (eval steps, toolless
-        direct replies, empty pairs). ``last_agent_message`` carries the
-        ledger-resolved final assistant text (clipped to the display cap) so
-        the TUI can show the step's last agent message under the summary line.
-        Text fields are clipped at construction (see `StepCompletionReport`).
+        Returns ``(None, None)`` when no summary line applies (eval steps,
+        toolless direct replies, empty pairs). The report is absent for
+        excluded and failed steps; it never enters the display payload.
         """
-        summary = await self._summarize_step_completion_report(step, result, state)
-        if summary is None:
-            return None
-        human, ai = self._build_step_report_pair_content(step, result, state)
+        output = await self._summarize_step_completion_report(step, result, state)
+        if output is None:
+            return None, None
+        _, ai = self._build_step_report_pair_content(step, result, state)
         hit_tool_budget = bool(result.step_result and result.step_result.hit_tool_budget)
-        return StepCompletionReport(
-            step_id=step.id,
-            summary=summary,
-            iteration=state.iteration,
-            last_agent_message=ai,
-            reason=TOOL_BUDGET_EXHAUSTED if hit_tool_budget else None,
+        return (
+            StepCompletionReport(
+                step_id=step.id,
+                summary=output.summary,
+                iteration=state.iteration,
+                last_agent_message=ai,
+                reason=TOOL_BUDGET_EXHAUSTED if hit_tool_budget else None,
+            ),
+            output.report or None,
         )
 
     async def _summarize_step_completion_report(
@@ -2182,8 +2212,13 @@ class Executor:
         step: StepAction,
         result: _ExecuteStepResult,
         state: LoopState,
-    ) -> str | None:
-        """Generate a first-person TUI cognition summary from the step human/ai pair."""
+    ) -> StepCompletionOutput | None:
+        """Produce the structured display line and report, or None when excluded."""
+        from soothe.sloop.engine.execute.step_completion_report import (
+            StepCompletionOutput,
+            summarize_step_completion_report,
+        )
+
         if self._fast_model is None or self._config is None:
             return None
         # Eval steps close with a structured coverage_verdict that is already
@@ -2201,32 +2236,25 @@ class Executor:
             and not rec.subgraph_tool_call_count
         ):
             return None
-        # Skip the success-flavored summary when the step actually failed.
-        # The LLM otherwise sees partial output from a resumed checkpoint and
-        # produces a false "I have successfully ..." line before the failure
-        # is recorded. Inject the error so the summary reflects reality.
-        step_result = result.step_result
-        if step_result is not None and not step_result.success:
-            error_msg = step_result.error or "unknown error"
-            report = f"Step failed: {error_msg[:200]}"
-            if step_result.retry_attempt > 1:
-                report += (
-                    f" (after {step_result.retry_attempt} attempts; "
+        # A failed step keeps its deterministic line and carries no report.
+        if rec is not None and not rec.success:
+            error_msg = rec.error or "unknown error"
+            line = f"Step failed: {error_msg[:200]}"
+            if rec.retry_attempt > 1:
+                line += (
+                    f" (after {rec.retry_attempt} attempts; "
                     f"prior attempts made "
-                    f"{step_result.prior_attempts_tool_calls} tool calls over "
-                    f"{step_result.prior_attempts_duration_ms / 1000:.1f}s)"
+                    f"{rec.prior_attempts_tool_calls} tool calls over "
+                    f"{rec.prior_attempts_duration_ms / 1000:.1f}s)"
                 )
-            return report
+            return StepCompletionOutput(summary=line, report="")
         human, ai = self._build_step_report_pair_content(step, result, state)
         if not human.strip() and not ai.strip():
             return None
-        from soothe.sloop.engine.execute.step_completion_report import (
-            summarize_step_completion_report,
-        )
-
         return await summarize_step_completion_report(
             human_content=human,
             ai_content=ai,
+            outcome_content=self._step_report_outcome_content(result),
             fast_model=self._fast_model,
             soothe_config=self._config,
             goal_trace=self._goal_trace,
@@ -2427,7 +2455,10 @@ class Executor:
         live_queue: asyncio.Queue[_ParallelLiveQueueItem] = asyncio.Queue()
         gather_results: list[Any] = [None] * n_steps
         step_wave_index: dict[str, int] = {step.id: i for i, step in enumerate(steps)}
-        completion_report_tasks: dict[str, asyncio.Task[StepCompletionReport | None]] = {}
+        completion_report_tasks: dict[
+            str, asyncio.Task[tuple[StepCompletionReport | None, str | None]]
+        ] = {}
+        wave_reports: dict[str, str] = {}
 
         async def _run_parallel_step(step: StepAction) -> None:
             sid = step.id
@@ -2629,9 +2660,13 @@ class Executor:
                                     state,
                                 )
                             report_task = completion_report_tasks.pop(sid, None)
-                            report = await report_task if report_task is not None else None
-                            if report is not None:
-                                yield report
+                            pair = await report_task if report_task is not None else None
+                            if pair is not None:
+                                report, step_report = pair
+                                if step_report:
+                                    wave_reports[sid] = step_report
+                                if report is not None:
+                                    yield report
                             all_step_results.append(res.step_result)
                             # A clarification (tool_approval / ask_user) paused
                             # the step mid-stream — it resumes after the user
@@ -2669,7 +2704,7 @@ class Executor:
 
         # RFC-214: parallel waves must update the ledger so Plan-assess
         # receives prior execute evidence via `state.loop_messages`.
-        self._append_parallel_wave_ledger(state, steps, gather_results)
+        self._append_parallel_wave_ledger(state, steps, gather_results, wave_reports)
 
         parallel_multi = len(steps) > 1
         merged_parallel_delegate = "\n\n---\n\n".join(wave_delegate_parts)

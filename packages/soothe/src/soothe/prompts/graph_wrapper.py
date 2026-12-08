@@ -161,40 +161,49 @@ class GraphPromptWrapper:
         *,
         human_content: str,
         ai_content: str,
+        outcome_content: str = "",
         max_words: int = 50,
+        max_chars: int = 10000,
     ) -> list[BaseMessage]:
-        """Assemble messages for step-completion TUI cognition cards.
+        """Assemble messages for the structured step-completion call.
 
         Output shape::
 
             [
                 SystemMessage(step_completion_system),
-                HumanMessage(task + quoted step output),
+                HumanMessage(task + quoted step output + execution outcome),
             ]
         """
-        system = self._build_step_completion_system_fragment(None).format(max_words=max_words)
+        system = self._build_step_completion_system_fragment().format(
+            max_words=max_words, max_chars=max_chars
+        )
         human = (human_content or "").strip()[:8000]
         ai = (ai_content or "").strip()[:8000]
+        outcome = (outcome_content or "").strip()[:8000]
         # Quote the step output inside the user turn: a trailing AIMessage
         # invites the model to continue the step's text instead of summarizing.
         body = (
             f"Execution task:\n{human or '(no step input)'}\n\n"
             f"Assistant output:\n{ai or '(no step output)'}"
         )
+        if outcome:
+            body += f"\n\nExecution outcome:\n{outcome}"
         return [
             SystemMessage(content=system),
             HumanMessage(content=body),
         ]
 
-    def _build_step_completion_system_fragment(self, state: LoopState | None) -> str:
-        """Return the step-completion system-prompt template (with {max_words} placeholder)."""
-        _ = state
+    def _build_step_completion_system_fragment(self) -> str:
+        """Return the step-completion system-prompt template with limit placeholders."""
         return (
-            "You write brief step-completion updates for the user watching progress.\n"
-            "Given the execute-step input and assistant output, respond with exactly one "
-            "first-person sentence (I/we) of at most {max_words} words.\n"
-            "Describe what was produced or answered; never restate completion status.\n"
-            "No preamble, quotes, or bullet points."
+            "You report a completed execute step in two structured fields.\n"
+            "summary: exactly one first-person sentence (I/we) of at most {max_words} words "
+            "for the user watching progress. Describe what was produced or answered; "
+            "never restate completion status. No preamble, quotes, or bullet points.\n"
+            "report: a detailed, self-contained account of at most {max_chars} characters. "
+            "State the work performed, concrete outputs (paths, identifiers), "
+            "verification results, and unresolved items. No next-step recommendations, "
+            "no speculation, no restating the task brief."
         )
 
     def _render_synthesis_system_prompt(

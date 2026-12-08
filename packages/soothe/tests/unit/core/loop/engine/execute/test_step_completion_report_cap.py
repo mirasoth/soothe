@@ -14,6 +14,7 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from soothe.sloop.engine.execute.executor import Executor
+from soothe.sloop.engine.execute.step_completion_report import StepCompletionOutput
 from soothe.sloop.engine.execute.step_wave_types import (
     _CONTENT_CAP,
     _LAST_AGENT_MESSAGE_DISPLAY_CAP,
@@ -133,9 +134,13 @@ async def test_step_completion_report_clips_oversized_ai_content() -> None:
     with patch.object(
         executor,
         "_summarize_step_completion_report",
-        new=AsyncMock(return_value="I finished the step."),
+        new=AsyncMock(
+            return_value=StepCompletionOutput(
+                summary="I finished the step.", report="Detailed report."
+            )
+        ),
     ):
-        report = await executor._step_completion_report(
+        report, step_report = await executor._step_completion_report(
             StepAction(id="step-big", description="run a command", kind="action"),
             result,
             state,
@@ -143,6 +148,7 @@ async def test_step_completion_report_clips_oversized_ai_content() -> None:
 
     assert report is not None
     assert report.summary == "I finished the step."
+    assert step_report == "Detailed report."
     assert len(report.last_agent_message) == _LAST_AGENT_MESSAGE_DISPLAY_CAP
     assert report.last_agent_message == oversized[:_LAST_AGENT_MESSAGE_DISPLAY_CAP]
 
@@ -175,9 +181,11 @@ async def test_step_completion_report_clips_oversized_summary() -> None:
     with patch.object(
         executor,
         "_summarize_step_completion_report",
-        new=AsyncMock(return_value=oversized_summary),
+        new=AsyncMock(
+            return_value=StepCompletionOutput(summary=oversized_summary, report="Detailed.")
+        ),
     ):
-        report = await executor._step_completion_report(
+        report, _ = await executor._step_completion_report(
             StepAction(id="step-big-summary", description="run a command", kind="action"),
             result,
             state,

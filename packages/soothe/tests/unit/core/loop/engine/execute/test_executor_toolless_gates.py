@@ -187,10 +187,19 @@ async def test_summarize_step_completion_report_runs_for_tool_step() -> None:
     from soothe.sloop.state.schemas import LoopState
 
     state = LoopState(thread_id="t1", goal="say hello")
-    summary = await executor._summarize_step_completion_report(_plain_step(), result, state)
+    invoke = AsyncMock(
+        return_value={"summary": "I edited the file.", "report": "Edited config.py."}
+    )
+    with patch(
+        "soothe.sloop.engine.execute.step_completion_report.ainvoke_structured_traced",
+        new=invoke,
+    ):
+        output = await executor._summarize_step_completion_report(_plain_step(), result, state)
 
-    assert summary == "I edited the file."
-    model.ainvoke.assert_awaited_once()
+    assert output is not None
+    assert output.summary == "I edited the file."
+    assert output.report == "Edited config.py."
+    invoke.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -210,11 +219,18 @@ async def test_step_completion_report_carries_last_agent_message() -> None:
     from soothe.sloop.state.schemas import LoopState
 
     state = LoopState(thread_id="t1", goal="say hello")
-    report = await executor._step_completion_report(_plain_step(), result, state)
+    with patch(
+        "soothe.sloop.engine.execute.step_completion_report.ainvoke_structured_traced",
+        new=AsyncMock(
+            return_value={"summary": "I edited the file.", "report": "Edited binding.py."}
+        ),
+    ):
+        report, step_report = await executor._step_completion_report(_plain_step(), result, state)
 
     assert report is not None
     assert report.summary == "I edited the file."
     assert report.last_agent_message == final_text
+    assert step_report == "Edited binding.py."
 
 
 class _ExecuteStepResultForTest:

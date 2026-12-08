@@ -59,6 +59,7 @@ class TestSootheConfig:
         assert cfg.agent.loop.dispatch_idle_seconds == 240.0
         assert cfg.agent.loop.dispatch_idle_backoff_factor == 1.25
         assert cfg.agent.loop.dispatch_idle_backoff_cap_seconds == 600.0
+        assert cfg.agent.loop.step_completion_report_max_chars == 10000
         assert cfg.agent.middleware.llm_rate_limit.enabled is True
         assert len(cfg.vector_stores) == 1
         assert cfg.vector_stores[0].name == "sqlite_vec_default"

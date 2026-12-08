@@ -275,8 +275,9 @@ class LoopAIMessage(AIMessage):
 
     Extends AIMessage to preserve response_metadata for token extraction,
     usage_metadata for standardized counts, tool_calls, and StrangeLoop
-    context (iteration, phase, CoreAgent dedup id). Rarely directly
-    instantiated — CoreAgent returns AIMessage/AIMessageChunk from `.astream()`.
+    context (iteration, phase, CoreAgent dedup id) and an optional detailed
+    step completion report. Rarely directly instantiated — CoreAgent returns
+    AIMessage/AIMessageChunk from `.astream()`.
     """
 
     # StrangeLoop context fields (optional)
@@ -284,6 +285,7 @@ class LoopAIMessage(AIMessage):
     iteration: int | None = None
     phase: str | None = None
     wave_id: str | None = None
+    step_report: str | None = None
     # RFC-214: Reference to original CoreAgent message for dedup during ledger projection
     core_agent_message_id: str | None = None
 

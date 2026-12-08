@@ -1275,6 +1275,13 @@ class StrangeLoopConfig(BaseModel):
         le=100,
     )
 
+    step_completion_report_max_chars: int = Field(
+        default=10000,
+        description="Max characters for the detailed execute-step ledger report",
+        ge=200,
+        le=20000,
+    )
+
     step_brief_hydration_enabled: bool = Field(
         default=True,
         description=(

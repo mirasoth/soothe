@@ -2,7 +2,7 @@
 
 This document tracks the chronological evolution of RFCs in the Soothe project.
 
-**Last Updated**: 2026-12-04
+**Last Updated**: 2026-12-08
 **Total RFCs**: 100 (81 active + 19 archived)
 
 > Summary statistics (by status and kind) live in [rfc-index.md](rfc-index.md).
@@ -11,6 +11,16 @@ This document tracks the chronological evolution of RFCs in the Soothe project.
 > `rfc-index.md`.
 
 ## Recent Changes
+
+### 2026-12-08 (impl archive rotation)
+
+- **Pre-IG-800 guides archived**: the 47 flat implementation guides numbered
+  IG-751–IG-799 (IG-772 / IG-773 stay permanently reserved) moved with
+  `git mv` from `.platonic/impl/` to `.platonic/archive/impl/`, joining the
+  earlier archive (previously max IG-750). Active `.platonic/impl/` now holds
+  IG-800 onward; the single flat numbering sequence and the next-guide rule
+  from the 2026-12-04 flattening entry are unchanged. Links in `.agents/rules/`
+  and `docs/wiki/protocols/planner.md` were repointed to the archive path.
 
 ### 2026-12-04 (impl flattening reorg)
 
@@ -1616,3 +1626,18 @@ No IDs, statuses, or content were changed. `docs/archive/impl/` stays in place
 (historical IG records). Live references across rules files, benchmarks, code
 docstrings, and wiki were rewritten; archived IGs and CHANGELOG entries keep
 their historical paths.
+
+### 2026-12-08 - Step Completion Report Field (RFC-LOOP-006)
+
+RFC-LOOP-006 (RFC-214) amended with §3.2 "Step Completion Report Field" and an
+update to §5 "Output Processing and Ledger Recording":
+
+- One fast-model structured call produces both the display-only step-completion
+  cognition line (IG-573) and a detailed step report.
+- The report is an independent typed field on `LoopAIMessage`; `content` stays the
+  final assistant text. The one-pair-per-step ledger invariant, Slice A/B/C
+  projection, and §4.3 read-side caps are unchanged.
+- Eval, toolless, clarification-paused, and failed steps are excluded. No new
+  ledger phase. No projection into CoreAgent/plan/synthesis prompts in this revision.
+
+Status unchanged (Implemented (partial)). Implementation guide: IG-827.

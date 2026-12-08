@@ -23,6 +23,7 @@ from soothe.sloop.clarification.detector import ClarificationDetector
 from soothe.sloop.clarification.origins import ORIGIN_TOOL_APPROVAL
 from soothe.sloop.clarification.protocol import ClarificationRequest, LoopStateView
 from soothe.sloop.engine.execute.executor import Executor
+from soothe.sloop.engine.execute.step_completion_report import StepCompletionOutput
 from soothe.sloop.engine.execute.step_wave_types import (
     StepCompletionReport,
     _ExecuteStepResult,
@@ -315,7 +316,11 @@ class TestClarificationPauseSkipsCompletionLLMCalls:
             patch.object(
                 executor,
                 "_summarize_step_completion_report",
-                new=AsyncMock(return_value="I did it."),
+                new=AsyncMock(
+                    return_value=StepCompletionOutput(
+                        summary="I did it.", report="Ran the command; output Done."
+                    )
+                ),
             ) as mock_summary,
         ):
             from soothe.sloop.state.schemas import LoopState
@@ -336,3 +341,11 @@ class TestClarificationPauseSkipsCompletionLLMCalls:
         # The ledger AI content (final assistant text) rides the report so the
         # TUI can show the step's last agent message under the summary line.
         assert report.last_agent_message == "Done."
+        # The detailed report rides only the ledger AI row, never the card.
+        recorded_ai = [
+            call.args[0]
+            for call in executor._context_engine.ledger.record_message.call_args_list
+            if type(call.args[0]).__name__ == "LoopAIMessage"
+        ]
+        assert recorded_ai
+        assert recorded_ai[0].step_report == "Ran the command; output Done."
