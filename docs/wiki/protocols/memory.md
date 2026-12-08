@@ -139,7 +139,7 @@ Resolved via `resolve_memory(config)` → returns a `MemoryProtocol` instance (c
 
 - **RFC-303**: Memory Protocol Architecture
 - **RFC-000**: System Conceptual Design (Principle 4: unbounded context, bounded projection)
-- **[RFC-300](../../specs/archive/RFC-300-context-memory-protocols.md)**: Context and Memory Architecture Design (archived, superseded by RFC-302)
+- **[RFC-300](../../../.platonic/archive/specs/RFC-300-context-memory-protocols.md)**: Context and Memory Architecture Design (archived, superseded by RFC-302)
 
 ## Related Documentation
 

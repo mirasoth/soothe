@@ -58,7 +58,7 @@ embedding_profile:
 
 agent:
   loop:
-    max_iterations: 10        # hard stop during dev (shared with Autopilot)
+    max_iterations: 10        # hard stop during dev (shared with rail-governed workers)
 
 observability:
   verbosity: debug
@@ -98,14 +98,13 @@ Each tool group is a block with an `enabled: bool`; set the ones you want off to
 
 ## Autonomous Mode Tradeoffs
 
-Autonomous mode turns Soothe into a 24/7 goal-runner. Autopilot scheduling is **on by default** (`agent.autopilot.enabled: true`); set it to `false` to opt out. The other knobs are ceilings — they exist to prevent runaway cost and infinite loops. Bound `agent.loop.max_iterations` (StrangeLoop budget, shared with Autopilot workers), `agent.autopilot.max_parallel_goals`, and `max_loops` (loop pool size). Set `goal_deadline_seconds` (default **14 days** / `1209600`) for autopilot hang detection. For interactive CLI/TUI turns, the daemon enforces the same wall-clock bound via `daemon.yml` → `thread_pool.request_timeout_seconds` (also default **14 days**). Enable `dreaming_enabled` for long-running agents that should consolidate memory when idle; leave it off for short-lived ones. Raise `protocols.durability.thread_inactivity_timeout_hours` (e.g. 168 for a week) so threads survive between runs.
+Autonomous mode turns Soothe into a 24/7 goal-runner. Rail-governed goals run loop-native through `agent.rail` (e.g. `default_rail`, `rail_auto_pick`). The remaining knobs are ceilings — they exist to prevent runaway cost and infinite loops. Bound `agent.loop.max_iterations` (StrangeLoop budget, shared with rail-governed workers) and `max_loops` (loop pool size). The daemon enforces the wall-clock bound via `daemon.yml` → `thread_pool.request_timeout_seconds` (default **14 days**). Raise `protocols.durability.thread_inactivity_timeout_hours` (e.g. 168 for a week) so threads survive between runs.
 
 **Key decisions:**
-- `agent.autopilot.max_parallel_goals` × `agent.loop.max_iterations` ≈ your worst-case concurrent LLM load. Size `checkpointer_pool_size` accordingly.
-- `dreaming_enabled` runs memory consolidation when goals complete — useful for long-running agents, pure overhead for short-lived ones.
+- `agent.loop.max_iterations` bounds every worker's iteration budget — size `checkpointer_pool_size` for your worst-case concurrent load.
 - Autonomous mode *requires* durable persistence (Postgres). SQLite will bottleneck under parallel goals.
 
-For a "controlled" variant, lower every ceiling and disable dreaming/scheduling — this gives you autonomous *capability* with manual *cadence*.
+For a "controlled" variant, lower every ceiling — this gives you autonomous *capability* with manual *cadence*.
 
 ## Vector Stores by Scale
 

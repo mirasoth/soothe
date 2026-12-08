@@ -132,10 +132,10 @@ The server exposes tools via the MCP protocol; Soothe discovers them on connecti
 
 | RFC | Title |
 |-----|-------|
-| [RFC-412](../../specs/RFC-412-mcp-management.md) | MCP Management |
-| [RFC-105](../../specs/RFC-105-progressive-skill-loading.md) | Progressive Skill Loading |
-| [RFC-305](../../specs/RFC-305-policy-protocol-architecture.md) | Policy Protocol |
-| [RFC-600](../../specs/RFC-600-plugin-extension-system.md) | Plugin Extension System |
+| [RFC-412](../../../.platonic/specs/daemon/RFC-DAEM-003-mcp-management.md) | MCP Management |
+| [RFC-105](../../../.platonic/specs/coreagent/RFC-CORE-006-progressive-skill-loading.md) | Progressive Skill Loading |
+| [RFC-305](../../../.platonic/specs/protocol/RFC-PROT-005-policy-protocol-architecture.md) | Policy Protocol |
+| [RFC-600](../../../.platonic/specs/plugin/RFC-PLUG-001-plugin-extension-system.md) | Plugin Extension System |
 
 ---
 

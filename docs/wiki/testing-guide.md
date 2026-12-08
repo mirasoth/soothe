@@ -14,11 +14,10 @@ Comprehensive testing guide for Soothe monorepo.
 
 ## Testing Architecture
 
-Soothe uses a **multi-package monorepo** with five packages:
+Soothe uses a **multi-package monorepo** with three packages:
 
 ```
 packages/
-├── soothe-sdk/        # Shared SDK (protocol types, decorators)
 ├── soothe-cli/        # CLI + TUI
 ├── soothe/            # Agent core (library)
 └── soothe-daemon/     # Daemon server
@@ -69,7 +68,7 @@ cd packages/soothe-daemon
 uv run pytest tests/
 ```
 
-External packages (`soothe-sdk`, `soothe-nano`, clients) run tests in their own repos.
+External packages (`soothe-nano`, clients) run tests in their own repos.
 
 ---
 
@@ -698,4 +697,4 @@ pytest -m slow
 - **[Contributing Guide](contributing-guide.md)** - Development workflow and code standards
 - **[Configuration Guide](configuration-guide/index.md)** - Test configuration settings
 - **[Architecture Overview](architecture/index.md)** - System architecture for test design
-- **[RFC-000](../specs/RFC-000-system-conceptual-design.md)** - Conceptual design for test planning
+- **[RFC-000](../../.platonic/specs/RFC-000-system-conceptual-design.md)** - Conceptual design for test planning

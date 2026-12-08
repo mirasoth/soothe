@@ -65,4 +65,4 @@ soothe -p "List all Python files in the current directory and count lines of cod
 
 - **[GitHub](https://github.com/mirasoth/soothe)** — Source code and issues
 - **[PyPI](https://pypi.org/project/soothe/)** — Python package index
-- **[RFC Specifications](specs/)** — Design documents for each component
+- **[RFC Specifications](../.platonic/specs/rfc-index.md)** — Design documents for each component

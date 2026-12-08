@@ -22,17 +22,21 @@ providers:
     provider_type: openai
     api_key: "${OPENAI_API_KEY}"
 
-router:
-  default: "openai:gpt-4o-mini"
-  fast: "openai:gpt-4o-mini"
-  think: "openai:o3"
+router_profiles:
+  - name: default
+    router:
+      default: "openai:gpt-4o-mini"
+      fast: "openai:gpt-4o-mini"
+      think: "openai:o3"
 
-workspace:
-  root: "."
+active_router_profile: default
 
 persistence:
   default_backend: sqlite  # or postgresql
 ```
+
+> Top-level `router:` was removed — use `router_profiles` + `active_router_profile`.
+> Templates: `config/templates/nano.yml` (nano-owned) and `config/templates/soothe.yml` (host overlay).
 
 ## Next Steps
 

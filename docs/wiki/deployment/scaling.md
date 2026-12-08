@@ -153,11 +153,13 @@ workspace_mount:
 
 **Concurrency tuning**:
 ```yaml
+# daemon.yml — loop runner pool (per node)
+loop_runner:
+  thread_pool:
+    max_pool_size: 32       # Concurrent loops per node
+
+# nano.yml — in-loop parallelism
 agent:
-  autonomous:
-    max_parallel_goals: 10  # Per-node limit
-    max_loops: 8            # Worker pool size
-    
   loop:
     concurrency:
       max_parallel_tools: 30
@@ -380,10 +382,6 @@ persistence:
     vectors_pool_size: 24
   
 agent:
-  autonomous:
-    max_loops: 8              # Worker pool per node
-    max_parallel_goals: 10    # Concurrent goal execution
-    
   loop:
     concurrency:
       max_parallel_tools: 30  # Tool call parallelism
@@ -395,8 +393,7 @@ agent:
 **Pool sizing formula**:
 - `persistence.postgres.pool_min_size`: 4 × number of nodes
 - `persistence.postgres.checkpoints_pool_size`: 24 × number of nodes
-- `max_loops`: CPU cores × 2
-- `max_parallel_goals`: max_loops ÷ 2
+- `loop_runner.thread_pool.max_pool_size` (per node): CPU cores × 2
 
 ### LLM Rate Limiting
 
@@ -424,10 +421,10 @@ agent:
 
 ### Thread Capacity Estimation
 
-**Formula**: Max concurrent threads = max_loops × max_parallel_goals × nodes
+**Formula**: Max concurrent threads = `loop_runner.thread_pool.max_pool_size` × nodes
 
 **Example**:
-- 3 nodes × 8 loops × 10 parallel goals = 240 concurrent threads
+- 3 nodes × 32 pooled threads = 96 concurrent threads
 
 **Database capacity**:
 - PostgreSQL: 300 max_connections recommended

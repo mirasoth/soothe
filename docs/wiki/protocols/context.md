@@ -10,7 +10,7 @@ description: Within-thread context and working memory — planned protocol desig
 
 **RFC**: 302 (Protocol Specifications series, draft)
 **Status**: **Not implemented** — `ContextProtocol` class does not exist in the codebase
-**Supersedes**: [RFC-300](../../specs/archive/RFC-300-context-memory-protocols.md) (archived)
+**Supersedes**: [RFC-300](../../../.platonic/archive/specs/RFC-300-context-memory-protocols.md) (archived)
 
 > ⚠️ `ContextProtocol` is defined in RFC-302 (draft) but was **never implemented**. The `ContextProtocol` class does not exist in `packages/soothe/src/soothe/protocols/`. Context management is handled by `ContextEngine` (`soothe.context`), a concrete engine class — not a protocol abstraction. This article describes the *planned* protocol design and explains how context works today.
 
@@ -99,11 +99,11 @@ Subagents receive projections, not ledger access. They get a bounded, goal-scope
 ## Specification Reference
 
 - **RFC-302**: ContextProtocol: Unbounded Knowledge & Goal-Centric Retrieval (draft)
-- **[RFC-300](../../specs/archive/RFC-300-context-memory-protocols.md)**: Context and Memory Architecture Design (archived, superseded by RFC-302)
+- **[RFC-300](../../../.platonic/archive/specs/RFC-300-context-memory-protocols.md)**: Context and Memory Architecture Design (archived, superseded by RFC-302)
 
 ## Related Documentation
 
-- [RFC-302 Draft](../../specs/RFC-302-context-protocol-architecture.md)
+- [RFC-302 Draft](../../../.platonic/specs/protocol/RFC-PROT-002-context-protocol-architecture.md)
 - [Memory Protocol](memory.md) — current cross-thread memory
 - [Loop Protocols](loop-protocols.md) — current bounded scratchpad
 - [Planner Protocol](planner.md) — consumes bounded context for planning

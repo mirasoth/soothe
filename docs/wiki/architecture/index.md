@@ -63,52 +63,34 @@ ContextEngine manages the goal DAG (priorities, dependencies, decomposition). St
 
 ## Module Map
 
-Soothe is a monorepo of five owned packages with a one-way dependency DAG: `soothe-sdk` (leaf) → `soothe` (host) → `soothe-autopilot` → `soothe-daemon` → `soothe-cli`. Community plugins ship from the external `mirasoth/soothe-plugins` repository.
+Soothe is a monorepo of three owned packages with a one-way dependency DAG: `soothe` (host) → `soothe-daemon` → `soothe-cli`. Shared contracts live in the PyPI `soothe-nano` package (plugin API, protocols, core events); language clients are consumed as submodules under `client/`. Community plugins ship from the external `mirasoth/soothe-plugins` repository.
 
 | Package | Purpose | Key Modules |
 |---------|---------|-------------|
-| **soothe** | Core runtime & host | `coreagent/` (CoreAgent factory, builder), `sloop/` (StrangeLoop: engine, cognition, stages, orchestrator), `context/` (ContextEngine: engine, projection, ledger, DAG, stores), `runner/` (SootheRunner, resolver, thread manager), `protocols/` (loop_planner, loop_working_memory, runner), `subagents/` (planner, deep_research, browser_use, veritas), `identity/`, `workspace/`, `events/`, `persistence/`, `security/`, `prompts/`, `config/` |
-| **soothe-autopilot** | Goal orchestration | `dispatch/`, `monitor/`, `verify/`, `rails/`, `intake/`, `jobs/`, `sla/`, `workers/`, `notify/` |
-| **soothe-daemon** | Process lifecycle & server | `server/` (HTTP/WS), `channels/`, `cron/`, `runtime/`, `bootstrap/`, `health/`, `query/`, `events/`, `display/`, `skillify/`, `persistence/`, `admin_rpc.py` |
+| **soothe** | Core runtime & host | `coreagent/` (CoreAgent factory, builder), `sloop/` (StrangeLoop: engine, stations, orchestrator), `context/` (ContextEngine: engine, projection, ledger, DAG, stores), `runner/` (SootheRunner, resolver, thread manager), `protocols/` (runner), `rails/` (LoopRail), `subagents/` (veritas), `identity/`, `workspace/`, `events/`, `persistence/`, `security/`, `prompts/`, `config/` |
+| **soothe-daemon** | Process lifecycle & server | `server/` (WS), `channels/`, `cron/`, `runtime/`, `bootstrap/`, `health/`, `query/`, `events/`, `display/`, `notify/`, `protocol/`, `persistence/`, `admin_rpc.py` |
 | **soothe-cli** | CLI / TUI | `cli/` (Typer commands), `tui/` (Textual UI), `runtime/`, `config/` |
-| **soothe-sdk** | Shared contracts (leaf) | Wire events, display contracts, plugin protocols |
+
+> The former `soothe-sdk` package was dissolved (2026-10-13): contracts moved to `soothe-nano` (PyPI), host copies in `soothe.wire` / `soothe.display` / `soothe.ux`, and client contracts to `soothe-client-python`. The former `soothe-autopilot` package was removed (2026-09-10): autopilot runs loop-native through rails (`agent.rail`).
 
 ---
 
 ## Protocol Architecture
 
-Soothe follows a **protocol-first, runtime-second** design. Every module is defined as a protocol (abstract interface). Default implementations use langchain/langgraph, but protocols carry no runtime dependency.
-
-### Core Protocols
+Soothe follows a **protocol-first, runtime-second** design. Every module is defined as a protocol (abstract interface) inheriting from a common `Protocol` ABC. Default implementations use langchain/langgraph, but protocols carry no runtime dependency.
 
 | Protocol | Purpose | RFC |
 |----------|---------|-----|
-| **MemoryProtocol** | Memory management (keyword, vector) | [RFC-300](../../specs/archive/RFC-300-context-memory-protocols.md) (archived), RFC-303 |
-| **PlannerProtocol** | Planning and goal decomposition | RFC-304 |
-| **PolicyProtocol** | Security policy enforcement | RFC-305 |
-| **DurabilityProtocol** | State persistence and recovery | RFC-306 |
-| **VectorStoreProtocol** | Vector database abstraction | RFC-301 |
-| **LoopWorkingMemoryProtocol** | Working memory for StrangeLoop | RFC-224 |
-| **LoopPlannerProtocol** | Planning within StrangeLoop | RFC-226 |
-| **CoreAgentProtocol** | CoreAgent runtime contract | RFC-100 |
-| **OperationSecurityProtocol** | Operation-level security | RFC-901 |
+| **MemoryProtocol** | Memory management (keyword, vector) | [RFC-PROT-003](../../../.platonic/specs/protocol/RFC-PROT-003-memory-protocol-architecture.md) |
+| **PlannerProtocol** | Planning and goal decomposition | [RFC-PROT-004](../../../.platonic/specs/protocol/RFC-PROT-004-planner-protocol-architecture.md) |
+| **PolicyProtocol** | Security policy enforcement | [RFC-PROT-005](../../../.platonic/specs/protocol/RFC-PROT-005-policy-protocol-architecture.md) |
+| **DurabilityProtocol** | State persistence and recovery | [RFC-PROT-006](../../../.platonic/specs/protocol/RFC-PROT-006-durability-protocol-architecture.md) |
+| **VectorStoreProtocol** | Vector database abstraction | [RFC-PROT-001](../../../.platonic/specs/protocol/RFC-PROT-001-protocol-registry.md) |
+| **LoopWorkingMemoryProtocol** | Working memory for StrangeLoop | `soothe.protocols.loop_working_memory` |
+| **CoreAgentProtocol** | CoreAgent runtime contract | [RFC-CORE-001](../../../.platonic/specs/coreagent/RFC-CORE-001-coreagent-runtime.md) |
+| **OperationSecurityProtocol** | Operation-level security | [RFC-CORE-008](../../../.platonic/specs/coreagent/RFC-CORE-008-operation-security-protocol.md) |
 
 > **Note**: `ContextProtocol` (RFC-302 draft) was never implemented. Context management is handled by `ContextEngine` (`soothe.context`) directly, not via a protocol abstraction.
-
-### Protocol Hierarchy
-
-```
-Protocol (ABC)
-    ├── MemoryProtocol
-    ├── PlannerProtocol
-    ├── PolicyProtocol
-    ├── DurabilityProtocol
-    ├── VectorStoreProtocol
-    ├── LoopWorkingMemoryProtocol
-    ├── LoopPlannerProtocol
-    ├── CoreAgentProtocol
-    └── OperationSecurityProtocol
-```
 
 ---
 
@@ -136,45 +118,26 @@ Protocol (ABC)
 
 ## Related RFCs
 
-| RFC | Title |
-|-----|-------|
-| [RFC-000](../../specs/RFC-000-system-conceptual-design.md) | System Conceptual Design |
-| [RFC-001](../../specs/RFC-001-core-modules-architecture.md) | Core Modules Architecture |
-| [RFC-100](../../specs/RFC-100-coreagent-runtime.md) | CoreAgent Runtime |
-| [RFC-101](../../specs/RFC-101-tool-interface.md) | Tool Interface & Event Naming |
-| [RFC-102](../../specs/RFC-102-security-filesystem-policy.md) | Secure Filesystem Path Handling |
-| [RFC-103](../../specs/RFC-103-thread-aware-workspace.md) | Thread-Aware Workspace |
-| [RFC-104](../../specs/RFC-104-dynamic-system-context.md) | Dynamic System Context |
-| [RFC-105](../../specs/RFC-105-progressive-skill-loading.md) | Progressive Skill Loading |
-| [RFC-200](../../specs/archive/RFC-200-autonomous-goal-management.md) | Autonomous Goal Management (archived → RFC-624/625) |
-| [RFC-201](../../specs/RFC-201-strangeloop-plan-execute-loop.md) | StrangeLoop Plan-Execute Loop |
-| [RFC-203](../../specs/archive/RFC-203-strangeloop-state-memory.md) | StrangeLoop State Memory (archived) |
-| [RFC-204](../../specs/RFC-204-autopilot-mode.md) | Autopilot Mode |
-| [RFC-206](../../specs/RFC-206-prompt-architecture.md) | Prompt Architecture |
-| [RFC-217](../../specs/RFC-217-goal-context-management.md) | Goal Context Management |
-| [RFC-220](../../specs/RFC-220-langgraph-agent-loop-orchestrator.md) | LangGraph Agent Loop Orchestrator |
-| [RFC-624](../../specs/RFC-624-context-engine.md) | Context Engine |
-| [RFC-625](../../specs/RFC-625-autopilot-monitor-context-engine-unification.md) | Autopilot-Monitor-ContextEngine Unification |
-| [RFC-300](../../specs/archive/RFC-300-context-memory-protocols.md) | Context & Memory Protocols (archived) |
-| [RFC-301](../../specs/RFC-301-protocol-registry.md) | Protocol Registry |
-| [RFC-303](../../specs/RFC-303-memory-protocol-architecture.md) | Memory Protocol Architecture |
-| [RFC-304](../../specs/RFC-304-planner-protocol-architecture.md) | Planner Protocol Architecture |
-| [RFC-305](../../specs/RFC-305-policy-protocol-architecture.md) | Policy Protocol Architecture |
-| [RFC-306](../../specs/RFC-306-durability-protocol-architecture.md) | Durability Protocol Architecture |
-| [RFC-450](../../specs/RFC-450-daemon-communication-protocol.md) | Daemon Communication Protocol |
-| [RFC-401](../../specs/RFC-401-event-processing.md) | Event Processing |
-| [RFC-403](../../specs/RFC-403-unified-event-naming.md) | Unified Event Naming |
-| [RFC-600](../../specs/RFC-600-plugin-extension-system.md) | Plugin Extension System |
-| [RFC-601](../../specs/RFC-601-built-in-agents.md) | Built-in Agents |
+Key specs by area (see the [full RFC index](../../../.platonic/specs/rfc-index.md) for the complete catalog):
 
-> See the [full RFC index](../../specs/rfc-index.md) for the complete catalog.
+| Area | RFCs |
+|------|------|
+| Conceptual | [RFC-000](../../../.platonic/specs/RFC-000-system-conceptual-design.md), [RFC-001](../../../.platonic/specs/RFC-001-core-modules-architecture.md) |
+| CoreAgent (100s) | [RFC-CORE-001](../../../.platonic/specs/coreagent/RFC-CORE-001-coreagent-runtime.md) runtime, [RFC-CORE-002](../../../.platonic/specs/coreagent/RFC-CORE-002-tool-interface.md) tools, [RFC-CORE-003](../../../.platonic/specs/coreagent/RFC-CORE-003-security-filesystem-policy.md) filesystem policy |
+| Loop (200s) | [RFC-LOOP-001](../../../.platonic/specs/loop/RFC-LOOP-001-strangeloop-plan-execute-loop.md) Plan-Execute, [RFC-LOOP-002](../../../.platonic/specs/loop/RFC-LOOP-002-prompt-architecture.md) prompts, [RFC-LOOP-010](../../../.platonic/specs/loop/RFC-LOOP-010-langgraph-agent-loop-orchestrator.md) orchestrator |
+| ContextEngine | [RFC-SDK-002](../../../.platonic/specs/sdk/RFC-SDK-002-context-engine.md) (supersedes archived RFC-200/625) |
+| Protocols (300s) | [RFC-PROT-001](../../../.platonic/specs/protocol/RFC-PROT-001-protocol-registry.md) registry, memory / planner / policy / durability architecture RFCs |
+| Daemon (400s) | [RFC-DAEM-001](../../../.platonic/specs/daemon/RFC-DAEM-001-event-processing.md) events, [RFC-DAEM-002](../../../.platonic/specs/daemon/RFC-DAEM-002-unified-event-naming.md) naming, [RFC-DAEM-005](../../../.platonic/specs/daemon/RFC-DAEM-005-daemon-communication-protocol.md) protocol |
+| Plugins (600s) | [RFC-PLUG-001](../../../.platonic/specs/plugin/RFC-PLUG-001-plugin-extension-system.md) plugins, [RFC-PLUG-002](../../../.platonic/specs/plugin/RFC-PLUG-002-built-in-agents.md) built-in agents |
+
+> Archived RFCs (200/203/204/300/625) live in `.platonic/archive/specs/`; old→new ID mapping is in `rfc-history.md`.
 
 ---
 
 ## See Also
 
 - **[Core Module Overview](../core/index.md)** — Core module architecture details
-- **[RFC Index](../../specs/rfc-index.md)** — Complete RFC catalog
+- **[RFC Index](../../../.platonic/specs/rfc-index.md)** — Complete RFC catalog
 - **[Implementation Guides](../../../.platonic/impl/)** — Implementation tracking
 - **[User Guides](../user-guides/index.md)** — End-user documentation
 - **[Debugging Guide](../howto_debug.md)** — Debug and diagnostics

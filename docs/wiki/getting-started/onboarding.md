@@ -54,23 +54,22 @@ This repo **owns three packages** (format/lint/test/publish here):
 ```
 packages/
 ├── soothe-cli/        # CLI + TUI (Typer + Textual)
-├── soothe/            # StrangeLoop / Autopilot / host composition (library)
-└── soothe-daemon/     # soothed process (WebSocket + HTTP transports)
+├── soothe/            # StrangeLoop / rails / host composition (library)
+└── soothe-daemon/     # soothed process (WebSocket transport)
 ```
 
-Submodules (`client/{python,go,typescript,rust}`, `soothe-sdk`) are
+Submodules (`client/{python,go,typescript,rust}`) are
 **consumed as code** — do not format, lint, test, or release them here.
 `soothe-nano` and `soothe-deepagents` are PyPI dependencies, not vendored.
 
 ### 1.4 Dependency direction (one-way DAG)
 
 ```text
-soothe-sdk            ← shared contracts (PyPI; leaf)
 soothe-deepagents     ← deepagents fork (PyPI; leaf)
         ↓
 soothe-nano           ← Coding CoreAgent (PyPI)
         ↓
-soothe                ← host: StrangeLoop, Autopilot, CE, cron, runner   ← OWNED
+soothe                ← host: StrangeLoop, rails, CE, cron, runner   ← OWNED
         ↓
 soothe-daemon         ← soothed process                                 ← OWNED
         ↑
@@ -79,9 +78,9 @@ soothe-cli            ← Typer + Textual TUI                             ← OW
 
 | Package | May import | Must NOT import |
 |---------|------------|-----------------|
-| `soothe` | `soothe-sdk`, `soothe-nano`, `soothe-deepagents` | `soothe_daemon`, `soothe_cli` |
-| `soothe-daemon` | `soothe`, `soothe-nano`, `soothe-sdk` | `soothe_cli`, `soothe_client` (runtime) |
-| `soothe-cli` | `soothe-sdk`, `soothe-client-python` | `soothe`, `soothe_daemon` (use WebSocket) |
+| `soothe` | `soothe-nano`, `soothe-deepagents` | `soothe_daemon`, `soothe_cli`, `soothe_sdk` (dissolved) |
+| `soothe-daemon` | `soothe`, `soothe-nano` | `soothe_cli`, `soothe_client` (runtime), `soothe_sdk` (dissolved) |
+| `soothe-cli` | `soothe-client-python` | `soothe`, `soothe_daemon` (use WebSocket), `soothe_sdk` (dissolved) |
 
 Boundaries are enforced by `scripts/check_module_import_boundaries.sh`, which
 runs inside `./scripts/verify_finally.sh`. Reversing an arrow fails CI.
@@ -260,11 +259,10 @@ confirm wall-clock vs configured cap:
 rg 'request timeout|Request exceeded|cancelled after' \
    ~/.soothe/logs/daemon.log ~/.soothe/data/loops/*/runner.log
 grep -A2 'request_timeout_seconds' ~/.soothe/config/daemon.yml
-grep -A2 'goal_deadline_seconds' ~/.soothe/config/nano.yml
 ```
 
-Defaults (template): **1209600s (14 days)** for both daemon request timeout and
-autopilot goal deadline. Resume/re-run with a higher cap if the goal legitimately
+Defaults (template): **1209600s (14 days)** for the daemon request timeout.
+Resume/re-run with a higher cap if the goal legitimately
 needs more wall-clock time.
 
 **Stale worker_pool subprocesses**: enable `worker_pool` + `stale_worker_reap`
@@ -291,5 +289,5 @@ workflows), see the [Debug Guide](../howto_debug.md).
   (YAML reference, env vars, provider setup).
 - **Reference**: [CLI Reference](../cli-reference.md),
   [TUI Guide](../tui-guide.md), [API Reference](../api-reference/index.md).
-- **Specs**: [RFC Index](../../specs/rfc-index.md) for design context
+- **Specs**: [RFC Index](../../../.platonic/specs/rfc-index.md) for design context
   (internal-only references — never surfaced to users in runtime strings).

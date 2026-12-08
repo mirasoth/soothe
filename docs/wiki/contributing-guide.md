@@ -77,7 +77,6 @@ packages/
 
 Submodules are **consumed only** (do not format, lint, test, or release them here):
 
-- `packages/soothe-sdk` — [mirasoth/soothe-sdk](https://github.com/mirasoth/soothe-sdk)
 - `client/{python,go,typescript,rust}` — language clients
 
 PyPI-only first-party deps (not vendored in this tree):
@@ -89,14 +88,14 @@ Community plugins ship from [mirasoth/soothe-plugins](https://github.com/mirasot
 
 **Dependency order** (imports):
 ```
-soothe-sdk → soothe-nano (PyPI) → soothe → soothe-daemon
-soothe-sdk → soothe-client-python → soothe-cli
+soothe-nano (PyPI) → soothe → soothe-daemon
+soothe-client-python → soothe-cli
 ```
 
 **Rules** (owned packages):
-- **CLI**: Can import SDK + client, **NOT** soothe/daemon
-- **soothe**: Can import SDK + nano, **NOT** daemon
-- **daemon**: Can import soothe + SDK (+ nano via soothe); **NOT** CLI/client
+- **CLI**: Can import client, **NOT** soothe/daemon
+- **soothe**: Can import nano, **NOT** daemon
+- **daemon**: Can import soothe (+ nano via soothe); **NOT** CLI/client
 
 ---
 
@@ -354,7 +353,7 @@ Each module registers its own events:
 
 ```python
 from soothe.events import register_event
-from soothe_sdk.core.events import SootheEvent
+from soothe_nano.core.events import SootheEvent
 
 class MyCustomEvent(SootheEvent):
     type: str = "soothe.my_module.custom.event"
@@ -466,10 +465,10 @@ Explain **why** the change was made:
 ```
 feat(agent): add autonomous goal scheduling
 
-Add RFC-222 AutopilotService for background goal execution.
+Add the rail-governed goal dispatch path for background goal execution.
 Enables 24/7 autonomous operation without human intervention.
 
-- AutopilotService manages goal queue
+- The rail engine manages the goal queue
 - Worker pool dispatches goals to StrangeLoop
 - Context projection for parent→child lineage
 
@@ -603,7 +602,7 @@ make daemon-publish
 
 - **[Architecture Overview](architecture/index.md)** - System design
 - **[Testing Guide](testing-guide.md)** - Testing instructions
-- **[RFC-000](../specs/RFC-000-system-conceptual-design.md)** - Conceptual design
+- **[RFC-000](../../.platonic/specs/RFC-000-system-conceptual-design.md)** - Conceptual design
 - **[AGENTS.md](../../AGENTS.md)** - AI agent instructions
 
 ### Communication
@@ -634,4 +633,4 @@ Before submitting PR:
 - **[Testing Guide](testing-guide.md)** - Testing workflow and best practices
 - **[Configuration Guide](configuration-guide/index.md)** - Development configuration
 - **[Architecture Overview](architecture/index.md)** - System architecture
-- **[RFC-000](../specs/RFC-000-system-conceptual-design.md)** - Conceptual design
+- **[RFC-000](../../.platonic/specs/RFC-000-system-conceptual-design.md)** - Conceptual design

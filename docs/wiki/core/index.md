@@ -22,7 +22,7 @@ The `soothe` package implements a protocol-orchestrated agent runtime with **no 
 CLI / Daemon  →  soothe (core runtime)  →  Protocols / Backends / LangGraph
 ```
 
-The core package is intentionally decoupled from how queries arrive (CLI, WebSocket, autopilot dispatch) and from where state is stored (SQLite, PostgreSQL). This separation lets the same runtime power one-shot CLI commands, long-running daemon sessions, and autonomous multi-goal workflows.
+The core package is intentionally decoupled from how queries arrive (CLI, WebSocket, rail-governed dispatch) and from where state is stored (SQLite, PostgreSQL). This separation lets the same runtime power one-shot CLI commands, long-running daemon sessions, and autonomous multi-goal workflows.
 
 ---
 
@@ -76,12 +76,12 @@ These modules don't have dedicated knowledge articles but are referenced through
 
 | RFC | Title | Primary Module |
 |-----|-------|----------------|
-| [RFC-100](../../specs/RFC-100-coreagent-runtime.md) | CoreAgent Runtime | agent |
-| [RFC-200](../../specs/archive/RFC-200-autonomous-goal-management.md) | Autonomous Goal Management (archived — superseded by RFC-624/625) | context |
-| [RFC-624](../../specs/RFC-624-context-engine.md) | Context Engine | context |
-| [RFC-625](../../specs/RFC-625-autopilot-monitor-context-engine-unification.md) | Autopilot-Monitor-ContextEngine Unification | context |
-| [RFC-201](../../specs/RFC-201-strangeloop-plan-execute-loop.md) | StrangeLoop Plan-Execute Loop | loop |
-| [RFC-001](../../specs/RFC-001-core-modules-architecture.md) | Core Protocol Modules | multiple |
+| [RFC-100](../../../.platonic/specs/coreagent/RFC-CORE-001-coreagent-runtime.md) | CoreAgent Runtime | agent |
+| [RFC-200](../../../.platonic/archive/specs/RFC-200-autonomous-goal-management.md) | Autonomous Goal Management (archived — superseded by RFC-624/625) | context |
+| [RFC-624](../../../.platonic/specs/sdk/RFC-SDK-002-context-engine.md) | Context Engine | context |
+| [RFC-625](../../../.platonic/archive/specs/RFC-625-autopilot-monitor-context-engine-unification.md) | Autopilot-Monitor-ContextEngine Unification | context |
+| [RFC-201](../../../.platonic/specs/loop/RFC-LOOP-001-strangeloop-plan-execute-loop.md) | StrangeLoop Plan-Execute Loop | loop |
+| [RFC-001](../../../.platonic/specs/RFC-001-core-modules-architecture.md) | Core Protocol Modules | multiple |
 
 ---
 
@@ -111,4 +111,4 @@ Use `create_soothe_agent` directly for CoreAgent-only execution (tests, CLI one-
 
 - **[Architecture Overview](../architecture/index.md)** — Protocol definitions
 - **[Backends](../backends/index.md)** — Protocol implementations
-- **[RFC Index](../../specs/)** — All RFCs
+- **[RFC Index](../../../.platonic/specs/rfc-index.md)** — All RFCs

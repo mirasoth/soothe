@@ -30,7 +30,7 @@ This is enforced as string constants in `constants.py` — the single source of 
 
 The critical design split is between two namespaces:
 
-- **Client-facing** (`soothe.<domain>.*`) — events that may reach WebSocket clients. Domains include `cognition` (goal/plan/strange_loop), `system` (autopilot status), and `error`.
+- **Client-facing** (`soothe.<domain>.*`) — events that may reach WebSocket clients. Domains include `cognition` (goal/plan/strange_loop), `system` (config), and `error`.
 - **Internal** (`soothe.internal.*`) — **never** broadcast to clients. These cover iteration lifecycle, checkpointing, recovery, loop lifecycle, memory/policy protocol internals, daemon heartbeats, plugin lifecycle, and branch internals.
 
 This split exists because the daemon, workers, and internal tooling need fine-grained observability that clients shouldn't see (implementation details, high-frequency checkpoints, internal state transitions). Mixing them into one namespace would require filtering logic everywhere; the prefix makes the intent explicit at the constant definition site.
@@ -47,17 +47,16 @@ Rather than enumerate all 60+ constants, here are the domains and what they repr
 | **Plan cognition** | `soothe.cognition.plan.*` | created, reflected |
 | **StrangeLoop** | `soothe.cognition.strange_loop.*` | started, completed, step started/queued/completed, plan decision, reasoned, context compacted |
 | **Branch** | `soothe.cognition.branch.*` | created, retry started |
-| **Autopilot** | `soothe.system.autopilot.*` | status changed, goal created/progress/completed/suspended/blocked, dreaming |
-| **Intent** | `soothe.cognition.intent.*` | classified (IG-518) |
+| **Relay** | `soothe.cognition.relay.*` | captured, reconciled, recovered (RFC-622 clarification relay) |
 | **Error** | `soothe.error.*` | general failures |
 | **LLM retry** | `soothe.cognition.llm.retry.*` | retry attempts (IG-504) |
-| **Internal** | `soothe.internal.*` | iteration, checkpoint, recovery, loop, memory, policy, daemon, plugin, plan DAG, skill, MCP, branch analysis, autopilot details |
+| **Internal** | `soothe.internal.*` | iteration, checkpoint, recovery, loop, memory, policy, daemon, plugin, plan DAG, skill, MCP, branch analysis |
 
 ---
 
 ## The Registry Pattern
 
-Event models (Pydantic subclasses of `SootheEvent` from `soothe_sdk`) are registered in an `EventRegistry` at import time. The registry provides:
+Event models (Pydantic subclasses of `SootheEvent` from `soothe_nano`) are registered in an `EventRegistry` at import time. The registry provides:
 
 - **O(1) lookup** by event type string — used by the daemon's delivery pipeline to check visibility and verbosity.
 - **Summary templates** — string templates (e.g., `"Goal {goal_id} created"`) that interpolate event fields for human-readable summaries.
@@ -148,4 +147,4 @@ Internal events (`soothe.internal.*`) never appear on the WebSocket. The visibil
 - **[SootheRunner](runner.md)** — yields the canonical event stream
 - **[StrangeLoop](strangeloop.md)** — emits cognition events during execution
 - **[ContextEngine](context-engine.md)** — emits goal lifecycle events
-- **[RFC-401](../../specs/RFC-401-event-processing.md)** — event processing spec
+- **[RFC-401](../../../.platonic/specs/daemon/RFC-DAEM-001-event-processing.md)** — event processing spec

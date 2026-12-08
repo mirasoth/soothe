@@ -89,8 +89,8 @@ file is missing but the port is live it prints
 │           │ PID                │ 12345                       │
 │           │ Started            │ 2026-07-28T08:46:22+00:00   │
 │           │ Active Threads     │ 3                           │
-│           │ Daemon Version     │ 0.7.0                       │
-│           │ Core Version       │ 0.7.0                       │
+│           │ Daemon Version     │ 1.4.12                      │
+│           │ Core Version       │ 1.4.12                      │
 │           │ Readiness          │ ready                       │
 └───────────┴────────────────────┴──────────────────────────────┘
 ```

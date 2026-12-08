@@ -85,7 +85,7 @@ Before creating a custom tool, ask: **does langchain already provide this?** If 
 A minimal example:
 
 ```python
-from soothe_sdk.plugin import plugin, tool
+from soothe_nano.plugin import plugin, tool
 
 @plugin(name="my-tools", version="1.0.0")
 class MyToolsPlugin:
@@ -112,9 +112,9 @@ Tools are resolved at agent-build time via `resolve_tools()`, which takes tool g
 
 | RFC | Title |
 |-----|-------|
-| [RFC-101](../../specs/RFC-101-tool-interface.md) | Tool Interface & Event Naming |
-| [RFC-600](../../specs/RFC-600-plugin-extension-system.md) | Plugin Extension System (`@tool` decorator) |
-| [RFC-901](../../specs/RFC-901-operation-security-protocol.md) | Operation Security Protocol |
+| [RFC-101](../../../.platonic/specs/coreagent/RFC-CORE-002-tool-interface.md) | Tool Interface & Event Naming |
+| [RFC-600](../../../.platonic/specs/plugin/RFC-PLUG-001-plugin-extension-system.md) | Plugin Extension System (`@tool` decorator) |
+| [RFC-901](../../../.platonic/specs/coreagent/RFC-CORE-008-operation-security-protocol.md) | Operation Security Protocol |
 
 ---
 

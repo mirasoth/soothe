@@ -83,11 +83,11 @@ Define chat/image routing in **`router_profiles`** and select with **`active_rou
 
 ## Agent
 
-The largest section. `AgentConfig` consolidates identity (`name`, `system_prompt`), `autopilot`, `loop`, and `protocols`. Goal-completion behavior (`goal_completion_mode`: llm_only/heuristic_only/hybrid) lives under `agent.loop`. Completion strategy (`LEDGER_DIRECT` vs `SYNTHESIZE`) is determined automatically from DAG topology and typesafe report validation — no manual mode toggle.
+The largest section. `AgentConfig` consolidates identity (`name`, `system_prompt`), `rail`, `loop`, and `protocols`. Goal-completion behavior (`goal_completion_mode`: llm_only/heuristic_only/hybrid) lives under `agent.loop`. Completion strategy (`LEDGER_DIRECT` vs `SYNTHESIZE`) is determined automatically from DAG topology and typesafe report validation — no manual mode toggle.
 
-### Autopilot (`agent.autopilot`)
+### Rail (`agent.rail`)
 
-Controls 24/7 self-running. Fields are scheduling / lifecycle ceilings (not StrangeLoop knobs). Key ones: `enabled`, `max_retries`, `max_parallel_goals`, `max_loops`, `goal_deadline_seconds` (wall-clock budget per dispatched goal, default **14 days** / `1209600`), `monitor_model_role` (AutopilotMonitor LLM reasoners), `consensus_model_role` (RFC-204 goal acceptance), `dreaming_enabled`, `scheduler_enabled`, `max_scheduled_tasks`, `webhooks`. Iteration budget is **`agent.loop.max_iterations`** (shared). See [Autonomous Mode](../autonomous-mode.md) for detail.
+Loop-native rail selection and goal-execution configuration. Key ones: `default_rail` (LoopRail id applied when submit omits `rail_id`), `rail_auto_pick` (LLM rail selection), `intake_scope` (forced StrangeLoop intake scope), `max_send_backs`, `max_engine_recoveries`, lifecycle reclamation knobs, `webhooks`, and `notify` (job lifecycle multi-channel notify push — see [Monitoring](../deployment/monitoring.md#job-lifecycle-notify-tuning)). Iteration budget is **`agent.loop.max_iterations`** (shared). See [Autonomous Mode](../autonomous-mode.md) for detail.
 
 ### Loop (`agent.loop`)
 
@@ -95,7 +95,7 @@ CoreAgent / StrangeLoop tuning. Notable sub-sections:
 
 | Sub-section | Purpose |
 |-------------|---------|
-| `max_iterations`, `context_window_limit` | Hard stops for the agent loop (also used by Autopilot workers) |
+| `max_iterations`, `context_window_limit` | Hard stops for the agent loop (shared by all workers) |
 | `concurrency` | `max_parallel_steps`, `max_parallel_subagents`, `global_max_llm_calls`, `step_parallelism` |
 | `llm_rate_limit` | RPM, concurrency, timeouts, 429/timeout retry policy |
 | `tool_call_limit` | Per-thread and per-run tool call caps |
@@ -171,7 +171,7 @@ Separate from `nano.yml` — loaded as `SootheDaemonConfig`. Controls transports
 | `thread_pool.idle_timeout_seconds` | Idle thread shutdown | 120s |
 | `process_pool.stuck_worker_timeout_seconds` | Heartbeat-based stuck worker detection | 180s |
 
-Interactive CLI/TUI goals and autopilot dispatches share the thread-pool request timeout. Set `0` only when you accept unbounded worker occupancy.
+Interactive CLI/TUI goals and rail-governed dispatches share the thread-pool request timeout. Set `0` only when you accept unbounded worker occupancy.
 
 ## Minimal Configs
 

@@ -3,12 +3,12 @@ title: "Execution Protocols"
 parent: Protocols
 grand_parent: Wiki
 nav_order: 8
-description: LoopRunner and Autopilot dispatch protocols for protocol-orchestrated agent execution.
+description: LoopRunner and rail-governed dispatch protocols for protocol-orchestrated agent execution.
 ---
 
 # Execution Protocols
 
-**RFC**: 221 (LoopRunner), 222 revised (Autopilot dispatch)
+**RFC**: 221 (LoopRunner), 222 revised (rail-governed goal dispatch)
 **Location**: `packages/soothe/src/soothe/protocols/runner.py`
 **Status**: Implemented
 
@@ -54,11 +54,11 @@ Key fields and their purposes:
 - **`user_input`** — the user's query or instruction.
 - **`client_workspace` / `user_id` / `client_workspace_id`** — workspace resolution. If `client_workspace` is set, it's used directly; otherwise the runner computes `$SOOTHE_HOME/workspaces/<normalized_user_id>/ws_<hash>`.
 - **`max_iterations`** — StrangeLoop iteration budget comes from
-  `agent.loop.max_iterations` (shared with Autopilot workers).
+  `agent.loop.max_iterations` (shared with rail-governed workers).
 - **`timeout_seconds`** — worker pool timeout for cancellation.
 - **`intent_hint`** — daemon-only non-agent turns (``text_completion``, ``image_to_text``, ``ocr``, ``embed``).
 - **`clarification_mode` / `clarification_answer` / `clarification_answers`** (RFC-622) — when `clarification_answer=True`, the runner treats `user_input` as the answer to a pending clarification interrupt and resumes the graph via `Command(resume=...)` rather than starting a new turn. The runner verifies against the loop's persisted `pending_clarification` state.
-- **`autopilot_job`** (RFC-222 revised) — when set, this request is dispatched by the daemon's `AutopilotService`; the worker hydrates from a context bundle instead of `user_input`.
+- **`autopilot_job`** (RFC-222 revised) — when set, this request is dispatched by the daemon's rail-governed goal path; the worker hydrates from a context bundle instead of `user_input`.
 
 ### GoalDispatchEnvelope
 

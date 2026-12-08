@@ -41,18 +41,18 @@ Use autonomous mode for tasks that:
 # In TUI
 /autopilot Optimize the simulation parameters
 
-# With custom iteration limit
-/autopilot 15 Research and improve model performance
+# With a builtin rail (e.g. hotfix, feature-dev, spike)
+/autopilot hotfix Fix the login bug
 ```
 
-### Autopilot Command
+### Headless Command
 
 ```bash
-# Dedicated autopilot command
-soothe autopilot run "Research quantum error correction advances"
+# Headless single-prompt mode (runs the StrangeLoop directly)
+soothe -p "Research quantum error correction advances"
 
 # Iteration budget is agent.loop.max_iterations (shared StrangeLoop config)
-soothe autopilot run "Build a web scraper"
+soothe -p "Build a web scraper"
 ```
 
 ## Progress Events
@@ -72,29 +72,18 @@ Set defaults in your configuration file:
 ```yaml
 agent:
   loop:
-    # Shared StrangeLoop iteration budget (interactive + Autopilot workers)
+    # Shared StrangeLoop iteration budget (interactive + rail-governed workers)
     max_iterations: 99
 
-  autopilot:
-    # Enable autopilot scheduling loop (default true; starts on daemon startup)
-    enabled: true
-
-    # Maximum retries per goal on failure (default: 2)
-    max_retries: 2
-
-    # Wall-clock budget per dispatched goal (default: 1209600 = 14 days)
-    goal_deadline_seconds: 1209600
+  rail:
+    # Optional LoopRail id applied when submit omits rail_id
+    default_rail: feature-dev
 ```
-
-Set `goal_deadline_seconds: null` to disable autopilot deadline enforcement (not recommended for unattended 24/7 runs).
 
 ### Environment Variables
 
 ```bash
-export SOOTHE_AGENT_AUTOPILOT_ENABLED=true
 export SOOTHE_AGENT__LOOP__MAX_ITERATIONS=99
-export SOOTHE_AGENT_AUTOPILOT_MAX_RETRIES=3
-export SOOTHE_AGENT__AUTOPILOT__GOAL_DEADLINE_SECONDS=1209600
 ```
 
 ## How It Works
@@ -112,7 +101,7 @@ export SOOTHE_AGENT__AUTOPILOT__GOAL_DEADLINE_SECONDS=1209600
 Autonomous mode stops when:
 - The goal is achieved
 - Maximum iterations reached
-- Wall-clock deadline exceeded (`goal_deadline_seconds`, default 14 days)
+- Wall-clock deadline exceeded (`thread_pool.request_timeout_seconds`, default 14 days)
 - User cancels with `/cancel` or `Ctrl+C`
 - Critical error occurs
 
@@ -121,7 +110,7 @@ Autonomous mode stops when:
 ### Optimization Task
 
 ```bash
-soothe autopilot run "Optimize the database queries for better performance"
+soothe -p "Optimize the database queries for better performance"
 ```
 
 Soothe will:
@@ -134,7 +123,7 @@ Soothe will:
 ### Research Task
 
 ```bash
-soothe autopilot run "Research and document the best practices for REST API design"
+soothe -p "Research and document the best practices for REST API design"
 ```
 
 Soothe will:
@@ -147,7 +136,7 @@ Soothe will:
 ### Development Task
 
 ```bash
-soothe autopilot run "Build a comprehensive test suite for the authentication module"
+soothe -p "Build a comprehensive test suite for the authentication module"
 ```
 
 Soothe will:

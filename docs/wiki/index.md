@@ -86,6 +86,7 @@ Welcome to the Soothe documentation. This wiki provides comprehensive guides for
 ### 🛠️ Troubleshooting
 
 - **[Troubleshooting](troubleshooting.md)** - Common issues, error messages, and solutions
+- **[Debug Guide](howto_debug.md)** - Log locations, verbose output, diagnostic strategies
 - **[Query Processing Flow](query-processing-flow.md)** - How queries flow through the system
 
 ### 📚 Reference & Community
@@ -103,115 +104,20 @@ Also in this wiki:
 
 ---
 
-## 🏗️ Architecture
+## 🏗️ Architecture at a Glance
 
-### Three-Level Execution Model
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│ ContextEngine: Autonomous Goal Management (RFC-624)        │
-│ • Manages goal DAGs, delegates single goals to StrangeLoop   │
-│ • Loop: Goal/Goals → PLAN → PERFORM → REFLECT → Update     │
-└─────────────────────────────────────────────────────────────┘
-                          ↓ PERFORM (full delegation)
-┌─────────────────────────────────────────────────────────────┐
-│ StrangeLoop: Agentic Goal Execution (RFC-201)                 │
-│ • Executes single goals through Plan → Execute iterations   │
-│ • Loop: Plan → Execute (max ~8 iterations)                 │
-└─────────────────────────────────────────────────────────────┘
-                          ↓ EXECUTE (step execution)
-┌─────────────────────────────────────────────────────────────┐
-│ CoreAgent: Runtime (RFC-100)                                │
-│ • Model → Tools → Model loop (LangGraph native)            │
-│ • Foundation: create_soothe_agent() → CompiledStateGraph    │
-└─────────────────────────────────────────────────────────────┘
-```
-
-**Key Principles:**
-- **Protocol-first design** - All modules defined as protocols with pluggable implementations
-- **Durable by default** - Agent state persists and recovers from crashes
-- **Plan-driven execution** - Complex goals decomposed into plans with steps
-- **Least-privilege delegation** - Fine-grained permissions for tools and subagents
-
-**Learn more:** [Architecture Overview](architecture/index.md) | [RFC-000](../specs/RFC-000-system-conceptual-design.md)
-
-### Framework Stack
-
-```
-+------------------------------------------------------+
-|  Soothe (orchestration framework)                    |
-|  - ContextEngine: Autonomous Goal Management         |
-|  - StrangeLoop: Agentic Goal Execution                 |
-|  - CoreAgent: Runtime                                |
-|  - MemoryProtocol, PlannerProtocol,                 |
-|    PolicyProtocol, DurabilityProtocol               |
-+------------------------------------------------------+
-|  deepagents (agent framework)                        |
-|  - BackendProtocol, AgentMiddleware,                 |
-|    SubAgent/CompiledSubAgent, SummarizationMiddleware|
-+------------------------------------------------------+
-|  langchain / langgraph (runtime layer)               |
-|  - BaseChatModel, BaseTool, StateGraph,              |
-|    Checkpointer, BaseStore, RemoteGraph              |
-+------------------------------------------------------+
-```
-
-### Plan → Execute Loop
-
-```
-User Query
-    ↓
-PLAN (LLM plans, assesses progress, decides steps)
-    ↓
-EXECUTE (execute tools, collect results)
-    ↓
-Assess Progress → More steps needed? → PLAN
-                  ↓
-              Complete → Return Result
-```
-
-**Benefits:**
-- Automatic strategy adjustment
-- Structured tool outputs for reliable evaluation
-- Sub-second responses for simple queries
-- Intelligent iteration for complex tasks
-
----
-
-## 🔌 Plugin System
-
-Extend Soothe with custom tools and subagents:
-
-```python
-from soothe_sdk.plugin import plugin, tool
-
-@plugin(name="my-plugin", version="1.0.0")
-class MyPlugin:
-    @tool(name="my_tool", description="Custom tool")
-    def my_tool(self, arg: str) -> str:
-        return f"Result: {arg}"
-```
-
-**Learn more:** [RFC-600: Plugin Extension System](../specs/RFC-600-plugin-extension-system.md)
+Soothe runs a three-level execution model — **ContextEngine** (multi-goal DAGs) delegates single goals to **StrangeLoop** (Plan → Execute, max ~8 iterations), which delegates steps to **CoreAgent** (Model → Tools → Model, LangGraph native). See [Architecture Overview](architecture/index.md) for the full model, framework stack, and design principles.
 
 ---
 
 ## 📚 Additional Resources
 
-- **[Architecture Overview](architecture/index.md)** - Detailed system design
-- **[RFC Index](../specs/rfc-index.md)** - All specifications (73 RFCs)
-- **[Implementation Guides](../../.platonic/impl/)** - Implementation tracking
-- **[Debugging Guide](howto_debug.md)** - Debug and diagnostics
-- **[User Guides](user-guides/index.md)** - Comprehensive user documentation
-
----
-
-## 🆘 Getting Help
-
-- **Documentation**: You're here! Browse the guides above.
-- **Troubleshooting**: See [Troubleshooting Guide](troubleshooting.md)
-- **Issues**: Report bugs on GitHub Issues
-- **Community**: Join discussions on GitHub Discussions
+- **[User Guides](user-guides/index.md)** - Comprehensive usage guide with detailed examples
+- **[RFCs & Specifications](../../.platonic/specs/)** - Technical architecture and design documents
+- **[Implementation Guides](../../.platonic/impl/)** - Development documentation
+- **[PyPI Package](https://pypi.org/project/soothe/)** - Install the latest version
+- **[GitHub Repository](https://github.com/mirasoth/soothe)** - Source code and issues
+- **[DeepWiki](https://deepwiki.com/mirasoth/soothe)** - AI-powered documentation search
 
 ---
 
@@ -219,44 +125,22 @@ class MyPlugin:
 
 | Feature | Status | Documentation |
 |---------|--------|---------------|
-| **Intelligent Execution Loop** | ✅ Production Ready | [RFC-201](../specs/RFC-201-strangeloop-plan-execute-loop.md) |
-| **Research Subagent** | ✅ Production Ready | [Subagents Guide](subagents.md#research-subagent) |
-| **Plugin System** | ✅ Production Ready | [RFC-600](../specs/RFC-600-plugin-extension-system.md) |
+| **Intelligent Execution Loop** | ✅ Production Ready | [RFC-201](../../.platonic/specs/loop/RFC-LOOP-001-strangeloop-plan-execute-loop.md) |
+| **Deep Research Subagent** | ✅ Production Ready | [Subagents Guide](subagents.md#deep-research-deep_research) |
+| **Plugin System** | ✅ Production Ready | [RFC-600](../../.platonic/specs/plugin/RFC-PLUG-001-plugin-extension-system.md) |
 | **Multi-Transport Daemon** | ✅ Production Ready | [Multi-Transport Setup](multi-transport.md) |
 | **Thread Management** | ✅ Production Ready | [Thread Management](thread-management.md) |
-| **Security Policies** | ✅ Production Ready | [RFC-102](../specs/RFC-102-security-filesystem-policy.md) |
+| **Security Policies** | ✅ Production Ready | [RFC-102](../../.platonic/specs/coreagent/RFC-CORE-003-security-filesystem-policy.md) |
 | **Autonomous Mode** | 🚧 Experimental | [Autonomous Mode](autonomous-mode.md) |
 
 ---
 
-## Additional Resources
+## 🆘 Getting Help
 
-### 📖 Extended Documentation
-
-- **[User Guides](user-guides/index.md)** - Comprehensive usage guide with detailed examples
-- **[RFCs & Specifications](../specs/)** - Technical architecture and design documents
-- **[Implementation Guides](../../.platonic/impl/)** - Development documentation
-
-### 🔗 External Links
-
-- **[PyPI Package](https://pypi.org/project/soothe/)** - Install the latest version
-- **[GitHub Repository](https://github.com/mirasoth/soothe)** - Source code and issues
-- **[DeepWiki](https://deepwiki.com/mirasoth/soothe)** - AI-powered documentation search
-
----
-
-## Getting Help
-
-### Common Issues
-
-- **API key errors**: See [Configuration](configuration.md#api-keys)
-- **Connection errors**: See [Troubleshooting](troubleshooting.md#connection-errors)
-- **Performance issues**: See [Troubleshooting](troubleshooting.md#performance)
-
-### Community
-
-- **Report issues**: [GitHub Issues](https://github.com/mirasoth/soothe/issues)
-- **Ask questions**: Use GitHub Discussions or check the Troubleshooting guide
+- **Documentation**: You're here! Browse the guides above.
+- **Troubleshooting**: See the [Troubleshooting Guide](troubleshooting.md)
+- **Issues**: Report bugs on [GitHub Issues](https://github.com/mirasoth/soothe/issues)
+- **Community**: Join discussions on GitHub Discussions
 
 ---
 
@@ -265,5 +149,4 @@ class MyPlugin:
 Interested in contributing to Soothe? See:
 
 - **[AGENTS.md](../../AGENTS.md)** - Development guide for AI agents
-- **[RFCs](../specs/)** - Architecture design documents
-- **[Implementation Guides](../../.platonic/impl/)** - Development documentation
+- **[Contributing Guide](contributing-guide.md)** - Development workflow and code standards

@@ -378,17 +378,12 @@ transports:
 
 ### Request timeouts
 
-Long agent turns (multi-hour builds, large refactors) are bounded by `thread_pool.request_timeout_seconds` in `daemon.yml` (default **1209600** = 14 days). Autopilot goals use the parallel wall-clock knob `agent.autopilot.goal_deadline_seconds` in `nano.yml` (same default). Set either to `0` / `null` only when you accept unbounded runs.
+Long agent turns (multi-hour builds, large refactors) are bounded by `thread_pool.request_timeout_seconds` in `daemon.yml` (default **1209600** = 14 days). Set to `0` only when you accept unbounded runs.
 
 ```yaml
 # daemon.yml
 thread_pool:
   request_timeout_seconds: 1209600  # 14d; 0 = no timeout
-
-# nano.yml
-agent:
-  autopilot:
-    goal_deadline_seconds: 1209600  # 14d; null disables
 ```
 
 ### Firewall Rules
@@ -677,10 +672,9 @@ security:
 
 agent:
   loop:
-    max_iterations: 15   # shared StrangeLoop budget (interactive + Autopilot)
-  autopilot:
-    enabled: false
-    max_parallel_goals: 2
+    max_iterations: 15   # shared StrangeLoop budget (interactive + rail-governed)
+  rail:
+    default_rail: feature-dev
 ```
 
 ## Next Steps

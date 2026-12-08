@@ -190,8 +190,10 @@ providers:
     api_base_url: "http://localhost:11434"
     models: [llama3.2]
 
-router:
-  default: "ollama:llama3.2"
+router_profiles:
+  - name: default
+    router:
+      default: "ollama:llama3.2"
 ```
 
 See [Configuration Guide - Provider Setup](configuration-guide/provider-setup.md#ollama).
@@ -226,15 +228,12 @@ Autonomous mode allows multi-step autonomous execution:
 ```yaml
 agent:
   loop:
-    max_iterations: 99   # shared StrangeLoop budget (interactive + Autopilot)
-  autopilot:
-    enabled: true
-    max_retries: 2
+    max_iterations: 99   # shared StrangeLoop budget (interactive + rail-governed)
 ```
 
 **Or per-request**:
 ```bash
-soothe autopilot run "Research AI safety papers and summarize findings"
+soothe -p "Research AI safety papers and summarize findings"
 ```
 
 See [Autonomous Mode Guide](autonomous-mode.md).
@@ -418,8 +417,10 @@ export OPENAI_API_KEY=sk-...
 
 **Invalid model name**:
 ```yaml
-router:
-  default: "openai:gpt-4o-mini"  # Check model exists
+router_profiles:
+  - name: default
+    router:
+      default: "openai:gpt-4o-mini"  # Check model exists
 ```
 
 **Provider not configured**:
@@ -544,7 +545,7 @@ make test-integration
 **Use `@tool` decorator**:
 
 ```python
-from soothe_sdk.plugin import tool
+from soothe_nano.plugin import tool
 
 @tool(name="my_tool", description="Does something")
 def my_tool(arg: str) -> str:
@@ -561,7 +562,7 @@ def my_tool(arg: str) -> str:
 
 **Register via plugin**:
 ```python
-from soothe_sdk.plugin import plugin
+from soothe_nano.plugin import plugin
 
 @plugin(name="my-plugin", version="1.0.0")
 class MyPlugin:
@@ -577,7 +578,7 @@ See [Extension Patterns](capabilities/extension-patterns.md).
 **Use `@subagent` decorator**:
 
 ```python
-from soothe_sdk.plugin import subagent
+from soothe_nano.plugin import subagent
 from soothe_deepagents import CompiledSubAgent
 
 @subagent(name="my_agent", description="Custom agent")

@@ -130,14 +130,12 @@ For custom protocol injection (e.g., a test-memory backend), use `AgentBuilder` 
 
 ### SootheRunner
 
-`SootheRunner` wraps `create_soothe_agent()` with protocol pre/post-processing and the agentic loop. It is decomposed into four mixins:
+`SootheRunner` wraps `create_soothe_agent()` with protocol pre/post-processing and the agentic loop. It is decomposed into two mixins:
 
 | Mixin | Phase |
 |-------|-------|
 | `PhasesMixin` | Pre-stream: thread binding, policy setup, memory recall, plan bootstrap |
-| `StrangeLoopMixin` | The Reason→Act iterative loop (RFC-201, RFC-220) |
-| `AutopilotWorkerMixin` | Single-goal worker entry for daemon-dispatched goals (RFC-222) |
-| `CheckpointMixin` | Progressive checkpointing, artifacts, reports (RFC-220) |
+| `StrangeLoopMixin` | The Reason→Act iterative loop (RFC-201, RFC-220), including the daemon-dispatched single-goal path (`autopilot_job`) |
 
 The runner's `astream()` method yields `StreamChunk` objects — a normalized `(namespace, mode, data)` tuple that extends the raw LangGraph stream with `soothe.*` custom events for protocol observability. Namespaces include `assistant` (model output), `tool` (tool execution), and `soothe` (protocol-level events like memory recall or policy checks).
 
@@ -149,9 +147,9 @@ There are two distinct identifiers that are easy to confuse:
 
 The daemon's command handlers receive `loop_id` on the wire but internally bind it to a `checkpoint_thread_id` before executing. See `packages/soothe-daemon/src/soothe_daemon/server/commands.py` for the binding logic.
 
-### Gotcha: Autopilot is Daemon-Owned
+### Gotcha: Rail-Governed Goals Are Daemon-Owned
 
-The legacy in-process autonomous multi-goal loop has been removed (RFC-222 Phase D). Autopilot goals are dispatched *by the daemon* and arrive through `LoopRunRequest.autopilot_job`, routing to the single-goal worker path. You cannot run autopilot from a bare `SootheRunner` — it requires the daemon's goal dispatch infrastructure.
+The legacy in-process autonomous multi-goal loop and the standalone `soothe-autopilot` package have been removed. Rail-governed goals are dispatched *by the daemon* and arrive through `LoopRunRequest.autopilot_job`, routing to the single-goal worker path. You cannot run them from a bare `SootheRunner` — it requires the daemon's goal dispatch infrastructure.
 
 ---
 
@@ -186,4 +184,4 @@ The resolver functions (`resolve_memory`, `resolve_durability`, `resolve_planner
 - [SDK API](sdk-api.md) — Client and plugin development
 - [Protocols Layer](../protocols/index.md) — Protocol specifications
 - [Configuration Guide](../configuration-guide/index.md) — Full config reference
-- [RFC-000 System Design](../../specs/RFC-000-system-conceptual-design.md) — Architecture RFCs
+- [RFC-000 System Design](../../../.platonic/specs/RFC-000-system-conceptual-design.md) — Architecture RFCs

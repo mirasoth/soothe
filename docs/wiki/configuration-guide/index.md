@@ -32,7 +32,7 @@ Agent config uses a **split layout**:
 | File | Role |
 |------|------|
 | `nano.yml` | Providers, router, tools, persistence, security (nano-owned) |
-| `soothe.yml` | Optional host overlay (`agent.loop`, autopilot, cron, skillify) |
+| `soothe.yml` | Optional host overlay (`agent.loop`, `agent.rail`, cron, skillify) |
 | `daemon.yml` | Daemon transports / pools (separate model) |
 
 Soothe resolves the agent base file in this order:

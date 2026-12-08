@@ -26,7 +26,7 @@ Type these commands in the interactive prompt:
 |---------|-------------|
 | `/help` | Show all commands and available subagents |
 | `/keymaps` | Show keyboard shortcuts |
-| `/autopilot <prompt>` | Submit an Autopilot job |
+| `/autopilot [rail] <prompt>` | Submit a rail-governed goal (loop-native path) |
 | `/cancel` | Cancel the current running job |
 | `/plan` | Show the current task plan |
 | `/memory` | Show memory statistics |
@@ -138,7 +138,7 @@ The TUI shows real-time progress through:
 
 ## Step Cards
 
-Step cards (`CognitionStepMessage`) show progress for each plan step during StrangeLoop execution. **Normative spec: [RFC-628](../specs/RFC-628-step-card-display-refactor.md).**
+Step cards (`CognitionStepMessage`) show progress for each plan step during StrangeLoop execution. **Normative spec: [RFC-628](../../.platonic/specs/client/RFC-CLNT-009-step-card-display-refactor.md).**
 
 ### Layout
 

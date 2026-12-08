@@ -586,9 +586,9 @@ Three thresholds control alert behavior and are fully configurable.
 
 | Threshold | Config Key | Default | Range | Effect |
 |-----------|-----------|---------|-------|--------|
-| Suspend escalation multiplier | `agent.autopilot.notify.suspend_escalation_multiplier` | `2.0` | 1.0–10.0 | Multiplies `suspend_after_seconds` (default 2700s) to set the WARNING→ERROR escalation point. At 2.0, a job suspended ≥5400s escalates to ERROR severity. Lower for faster escalation (1.5 = 4050s), higher for more tolerance (3.0 = 8100s). |
-| Dedup TTL | `agent.autopilot.notify.dedup_ttl_seconds` | `86400` (24h) | 0+ | Dedup keys (`{job_id}:{kind}:{generation}`) expire after TTL, allowing long-running jobs to re-notify when state changes past the window. Set `0` to disable expiry (keys persist indefinitely — original behavior). |
-| Email rate limit | `agent.autopilot.notify.sinks.email.rate_limit_seconds` | `5.0` | 0.0–300.0 | Minimum seconds between email sends to the same recipient (per job+kind+address key). Set `0` to disable rate-limiting. |
+| Suspend escalation multiplier | `agent.rail.notify.suspend_escalation_multiplier` | `2.0` | 1.0–10.0 | Multiplies `suspend_after_seconds` (default 2700s) to set the WARNING→ERROR escalation point. At 2.0, a job suspended ≥5400s escalates to ERROR severity. Lower for faster escalation (1.5 = 4050s), higher for more tolerance (3.0 = 8100s). |
+| Dedup TTL | `agent.rail.notify.dedup_ttl_seconds` | `86400` (24h) | 0+ | Dedup keys (`{job_id}:{kind}:{generation}`) expire after TTL, allowing long-running jobs to re-notify when state changes past the window. Set `0` to disable expiry (keys persist indefinitely — original behavior). |
+| Email rate limit | `agent.rail.notify.sinks.email.rate_limit_seconds` | `5.0` | 0.0–300.0 | Minimum seconds between email sends to the same recipient (per job+kind+address key). Set `0` to disable rate-limiting. |
 
 ### Severity Classification
 
@@ -606,7 +606,7 @@ heuristics per RFC-630):
 **Tighten escalation (noisier alerts)**:
 ```yaml
 agent:
-  autopilot:
+  rail:
     notify:
       suspend_escalation_multiplier: 1.5  # Escalate at 4050s instead of 5400s
       dedup_ttl_seconds: 3600             # Re-notify after 1h instead of 24h
@@ -615,7 +615,7 @@ agent:
 **Loosen escalation (fewer alerts)**:
 ```yaml
 agent:
-  autopilot:
+  rail:
     notify:
       suspend_escalation_multiplier: 3.0  # Tolerate up to 8100s before escalation
       dedup_ttl_seconds: 172800          # 48h dedup window
@@ -624,7 +624,7 @@ agent:
 **High-volume SMTP provider (rate limit)**:
 ```yaml
 agent:
-  autopilot:
+  rail:
     notify:
       sinks:
         email:
@@ -634,7 +634,7 @@ agent:
 **Disable rate-limiting entirely**:
 ```yaml
 agent:
-  autopilot:
+  rail:
     notify:
       sinks:
         email:
@@ -643,7 +643,7 @@ agent:
 
 ### Deployment Steps
 
-1. **Edit config**: Override thresholds in `config/develop/soothe.yml` (dev) or your production config file. All three keys live under `agent.autopilot.notify`.
+1. **Edit config**: Override thresholds in `config/develop/soothe.yml` (dev) or your production config file. All three keys live under `agent.rail.notify`.
 
 2. **Restart daemon**:
    ```bash
@@ -661,7 +661,7 @@ agent:
 
 4. **Test alert delivery**: Submit a test job and verify email/webhook receipt:
    ```bash
-   soothe autopilot submit "test alert routing"
+   soothe -p "test alert routing" --rail feature-dev
    # Watch logs for NotifyIntent dispatch
    tail -f ~/.soothe/logs/soothed.log | grep -i notify
    ```

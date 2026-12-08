@@ -28,7 +28,7 @@ Without a dedicated thread lifecycle abstraction, thread management scatters acr
 - **Metadata** — tags, labels, policy profiles, priority attached to each thread
 - **Querying** — filter threads by status, tags, priority, time ranges
 
-This separation lets the daemon manage many concurrent threads (interactive, autopilot, background) with a uniform interface, regardless of backend.
+This separation lets the daemon manage many concurrent threads (interactive, rail-governed, background) with a uniform interface, regardless of backend.
 
 ## Thread Lifecycle State Machine
 

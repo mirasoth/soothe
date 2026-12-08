@@ -133,12 +133,6 @@ Daemon transport, concurrency, and paths use prefix `SOOTHE_DAEMON_` and nested 
 | `soothe_config_path` | `SOOTHE_DAEMON_SOOTHE_CONFIG_PATH` |
 | `memory_profiling.enabled` | `SOOTHE_DAEMON_MEMORY_PROFILING__ENABLED` |
 
-Agent config (`nano.yml`) nested autopilot deadline:
-
-| YAML path | Env var |
-|-----------|---------|
-| `agent.autopilot.goal_deadline_seconds` | `SOOTHE_AGENT__AUTOPILOT__GOAL_DEADLINE_SECONDS` |
-
 The production Docker image sets `SOOTHE_DAEMON_TRANSPORTS__WEBSOCKET__HOST=0.0.0.0`. WebSocket is the sole transport; HTTP REST was removed in 0.6.x.
 
 If `soothe_config_path` points to a missing file, the daemon loads agent defaults (zero-config bootstrap). Do **not** mount a config file when running env-only.
@@ -341,10 +335,10 @@ Sensitive YAML fields accept **either** a plain string **or** `${ENV_VAR}` (expa
 | `observability.langfuse.public_key` / `secret_key` / `host` | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST` | Unresolved/`null` also reads env at Langfuse init |
 | `tools.deepxiv.token` | `DEEPXIV_API_KEY` / `DEEPXIV_TOKEN` | Unresolved/`null` falls back to env |
 | `vector_stores[].dsn` / `api_key` / `url` | (operator-chosen) | Plain or `${ENV}` |
-| `agent.autopilot.notify.sinks.email.smtp_username` | `SOOTHE_SMTP_USERNAME` | Host overlay (`soothe.yml`) |
-| `agent.autopilot.notify.sinks.email.smtp_password` | `SOOTHE_SMTP_PASSWORD` | Host overlay |
-| `agent.autopilot.notify.sinks.feishu.app_id` | `FEISHU_APP_ID` | Host overlay |
-| `agent.autopilot.notify.sinks.feishu.app_secret` | `FEISHU_APP_SECRET` | Host overlay |
+| `agent.rail.notify.sinks.email.smtp_username` | `SOOTHE_SMTP_USERNAME` | Host overlay (`soothe.yml`) |
+| `agent.rail.notify.sinks.email.smtp_password` | `SOOTHE_SMTP_PASSWORD` | Host overlay |
+| `agent.rail.notify.sinks.feishu.app_id` | `FEISHU_APP_ID` | Host overlay |
+| `agent.rail.notify.sinks.feishu.app_secret` | `FEISHU_APP_SECRET` | Host overlay |
 | `identity.tokens.jwt_signing_key` | `SOOTHE_JWT_KEY` | Daemon; dedicated env fallback when YAML is null |
 
 ```yaml

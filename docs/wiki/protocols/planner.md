@@ -13,7 +13,7 @@ description: >-
 
 **RFCs**: 304 (Planner protocol), 633 (planner subagent: readonly recon → solution report → human review), 904 (recursive decomposition spine, Proposed)
 **Locations**:
-- `packages/soothe-sdk/src/soothe_sdk/protocols/planner.py` — `PlannerProtocol` interface + plan data models
+- `soothe-nano` (PyPI): `soothe_nano/protocols/planner.py` — `PlannerProtocol` interface + plan data models
 - `packages/soothe/src/soothe/runner/resolver/__init__.py` — `resolve_planner()` (host resolution)
 - `soothe-nano` (PyPI): `subagents/plan/` — the live intake-only planner subagent
 **Status**: Interface defined, no host implementation. `resolve_planner` returns `None`. Live planning is delegated to the nano wire subagent (RFC-633) and the proposed recursive decomposition spine (RFC-904).
@@ -33,7 +33,7 @@ Soothe no longer has an in-process host planner driving a plan/eval/execute
 spine. After the RFC-904 DISPATCH cutover, planning splits into two surfaces:
 
 1. **`PlannerProtocol`** (interface only) — a marker protocol in
-   `soothe_sdk.protocols.planner` that CoreAgent / runner builders may accept.
+   `soothe_nano.protocols.planner` that CoreAgent / runner builders may accept.
    The host provides **no implementation**: `resolve_planner()` returns `None`.
    The protocol exists to keep the `planner=` builder parameter and the plan
    data models (`Plan`, `PlanStep`, `StepResult`, `Reflection`, …) stable across
@@ -50,7 +50,7 @@ spine. After the RFC-904 DISPATCH cutover, planning splits into two surfaces:
 
 ### Location
 
-`packages/soothe-sdk/src/soothe_sdk/protocols/planner.py`
+`soothe_nano/protocols/planner.py` (soothe-nano, PyPI)
 
 `PlannerProtocol` is a `@runtime_checkable` marker `Protocol` — it declares no
 methods. It marks "a planner implementation attached to CoreAgent." The same
@@ -58,7 +58,7 @@ module ships the plan data models the rest of the system still references:
 
 - `Plan` / `PlanStep` — structured decomposition with DAG `depends_on` and
   `execution_hint` (`tool` | `subagent` | `remote` | `auto`).
-- `ConcurrencyPolicy` (from `soothe_sdk.protocols.concurrency`) — parallelism
+- `ConcurrencyPolicy` (from `soothe_nano.protocols.concurrency`) — parallelism
   knobs carried on `Plan.concurrency`.
 - `StepResult` / `StepReport` / `GoalReport` — execution evidence and reports.
 - `PlanContext` — context bundle (recent messages, capabilities, completed
@@ -79,7 +79,7 @@ callers receive `None` and proceed without a host planner.
 
 The active planner is an **intake-only nano wire subagent** defined in
 `soothe-nano` (`subagents/plan/`, layout per IG-659). It is invoked from
-StrangeLoop pass2/slash via `invoke_wired_subagent(planner)` and runs a
+StrangeLoop slash routing via `invoke_wired_subagent(planner)` and runs a
 **readonly grounding → solution report → human review** workflow:
 
 1. **Readonly recon** — the planner may bind readonly filesystem tools
@@ -120,8 +120,8 @@ RFC-904 replaces the rigid plan/exec/eval station spine with **recursive,
 LLM-driven step decomposition**, where the Context Engine (CE) is the active
 source of truth for a goal's `StepDAG`.
 
-- After intake **pass1** (chitchat vs task — retained), a task becomes the
-  **root step** of its StepDAG.
+- Every user input becomes the **root step** of its StepDAG (no pre-loop
+  intake classification — deleted by IG-SLP-010).
 - Each step thread either **completes** or calls executor-bound
   **`decompose_task`**, which emits a `DecompositionProposal`.
 - CE **reconciles** proposals (deterministic by default; LLM only on conflict)
@@ -129,12 +129,13 @@ source of truth for a goal's `StepDAG`.
   wait on the reconcile barrier.
 - Interior failure uses **B-lazy** replacement nodes. Coverage is an
   engine-injected **Eval** step when required
-  ([RFC-905](../../specs/RFC-905-sloop-eval-thread.md)): fresh readonly
+  ([RFC-905](../../../.platonic/specs/sloop/RFC-SLP-003-sloop-eval-thread.md)): fresh readonly
   CoreAgent thread plus `decompose_task`. GapResult new-root re-dispatch is
   withdrawn.
-- **Pass2** (trivial/simple/complex) is **removed**. **Pass1** is **retained**.
+- **Pass2** (trivial/simple/complex) is **removed**. **Pass1** (chitchat vs
+  task) is also **removed** (IG-SLP-010) — every input enters the loop.
 - CoreAgent **`write_todos`** remains intra-step UX and **must not** create
-  StepDAG nodes. Autopilot goal-level decomposition (`apply_llm_subgoals`) is
+  StepDAG nodes. Goal-level decomposition (`apply_llm_subgoals`) is
   unchanged and unmerged.
 
 ### Implementation status (2026-08-19)
@@ -198,6 +199,7 @@ Mid-loop follow-ups coordinated an **intake label** with optional
 
 `assess_continuation()` was the continuation discriminator (`bootstrap` vs
 `plan_generate`) for `trivial` and `simple` follow-ups. RFC-904 removes pass2
-(trivial/simple/complex) entirely; pass1 chitchat gating is retained. The
+(trivial/simple/complex) entirely; pass1 chitchat gating was later removed by
+IG-SLP-010 (no pre-loop intake classification). The
 `plan_assess` / `plan_generate` / `assess_route` / `plan_route` graph channels
 were collapsed by IG-753.

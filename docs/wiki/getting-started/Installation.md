@@ -90,7 +90,6 @@ Soothe is organized as a monorepo with multiple packages:
 | **soothe** | `soothe` | Core agent runtime, protocols, backends, tools | Yes |
 | **soothe-cli** | `soothe-cli` | `soothe` command (TUI, one-shot prompts) | Recommended |
 | **soothe-daemon** | `soothe-daemon` | `soothed` command (background daemon) | Optional |
-| **soothe-sdk** | `soothe-sdk` | Shared protocol types, decorators | Auto-installed |
 | **soothe-plugins** | `soothe-plugins` | Community plugins | Optional |
 
 ### Built-in Capabilities
@@ -161,7 +160,7 @@ This writes:
 ~/.soothe/                    # SOOTHE_HOME (default location)
 ├── config/
 │   ├── nano.yml              # Nano-owned agent configuration
-│   ├── soothe.yml            # Host overlay (StrangeLoop / autopilot / cron)
+│   ├── soothe.yml            # Host overlay (StrangeLoop / rails / cron)
 │   └── daemon.yml            # Daemon transports and concurrency
 ├── .env                      # Optional: API keys written by setup
 ├── runs/                     # Thread execution data (created at runtime)
@@ -364,7 +363,7 @@ Check the [CHANGELOG](https://github.com/mirasoth/soothe/releases) for breaking 
 
 ```bash
 # Remove all packages
-pip uninstall soothe soothe-cli soothe-daemon soothe-sdk
+pip uninstall soothe soothe-cli soothe-daemon
 
 # Remove configuration (optional)
 rm -rf ~/.soothe

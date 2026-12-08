@@ -11,7 +11,7 @@ description: >-
 
 The **Plugin System** (RFC-600) provides a decorator-based API for extending Soothe with custom tools, subagents, and event types. This guide covers the design decisions, patterns, and gotchas for building extensions that integrate cleanly with Soothe's architecture.
 
-→ SDK Source: `packages/soothe-sdk/src/soothe_sdk/plugin/`
+→ Plugin API Source: `soothe_nano/plugin/` (soothe-nano, PyPI)
 
 ## Design Philosophy
 
@@ -80,7 +80,7 @@ For **optional dependencies** (features that work with or without a library), us
 ## Minimal Plugin Example
 
 ```python
-from soothe_sdk.plugin import plugin, tool
+from soothe_nano.plugin import plugin, tool
 
 @plugin(name="my-tools", version="1.0.0", trust_level="standard")
 class MyToolsPlugin:
@@ -156,9 +156,9 @@ Run `./scripts/verify_finally.sh` after changes — this is Soothe's standard ve
 
 | RFC | Title |
 |-----|-------|
-| [RFC-600](../../specs/RFC-600-plugin-extension-system.md) | Plugin Extension System |
-| [RFC-601](../../specs/RFC-601-built-in-agents.md) | Built-in Plugin Agents |
-| [RFC-101](../../specs/RFC-101-tool-interface.md) | Tool Interface (single-purpose design) |
+| [RFC-600](../../../.platonic/specs/plugin/RFC-PLUG-001-plugin-extension-system.md) | Plugin Extension System |
+| [RFC-601](../../../.platonic/specs/plugin/RFC-PLUG-002-built-in-agents.md) | Built-in Plugin Agents |
+| [RFC-101](../../../.platonic/specs/coreagent/RFC-CORE-002-tool-interface.md) | Tool Interface (single-purpose design) |
 | [IG-047](../../../.platonic/archive/impl/IG-047-module-self-containment-refactoring-FINAL.md) | Module Self-Containment |
 
 ---

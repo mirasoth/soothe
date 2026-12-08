@@ -21,7 +21,7 @@ The `soothe_daemon` package is the SootheDaemon tier of the Soothe architecture 
 
 ### SootheDaemon
 
-`SootheDaemon` is the main server class. It owns the `SootheRunner`, the `ChannelManager`, the `EventBus`, the `ClientSessionManager`, and all background services (autopilot, cron, memory profiler).
+`SootheDaemon` is the main server class. It owns the `SootheRunner`, the `ChannelManager`, the `EventBus`, the `ClientSessionManager`, and all background services (rail-governed goal dispatch, cron, memory profiler).
 
 The daemon follows a strict startup sequence:
 
@@ -60,14 +60,14 @@ A common confusion: the daemon uses **two separate config files**:
 
 | File | Config Class | Controls |
 |------|-------------|----------|
-| `nano.yml` | `SootheConfig` | Agent core — providers, models, protocols, tools, `agent.autopilot.goal_deadline_seconds` (default 14d) |
+| `nano.yml` | `SootheConfig` | Agent core — providers, models, protocols, tools, `agent.rail` (loop-native rails) |
 | `daemon.yml` | `SootheDaemonConfig` | Server — transports, thread/worker pools, `request_timeout_seconds` (default 14d), channels, TLS |
 
 The agent config can be shared across daemon and non-daemon (embedded) deployments. The daemon config is server-specific.
 
 ### Stream termination ordering
 
-Loop subscribers must finalize UI on **`stream_terminal=true`** content frames and **`soothe.stream.end`** (`scope=turn`), not on `chunk_position=last` or `status: idle` alone. See [RFC-614 stream termination](../../specs/RFC-614-unified-streaming-messaging.md#stream-termination-ig-556) for the full wire contract. Clients send `notification` / `delivery_ack` after terminal frames are applied.
+Loop subscribers must finalize UI on **`stream_terminal=true`** content frames and **`soothe.stream.end`** (`scope=turn`), not on `chunk_position=last` or `status: idle` alone. See [RFC-614 stream termination](../../../.platonic/specs/client/RFC-CLNT-008-unified-streaming-messaging.md#stream-termination-ig-556) for the full wire contract. Clients send `notification` / `delivery_ack` after terminal frames are applied.
 
 Loop-scoped frames carry **`turn_id`** (`{loop_id}:{generation}`) and monotonic **`seq`**. Long-lived `loop_events` subscriptions stay open across goals; turn end is `stream.end` + `idle` (not per-goal subscription `complete`). Clients should ignore frames with a mismatched `turn_id` or `seq` at/below the prior turn's end seq.
 
@@ -105,7 +105,7 @@ Streaming channels receive `send_delta()` and `send_reasoning_delta()` calls; no
 
 ### WebSocket Channel
 
-The primary transport. Runs a FastAPI/uvicorn server with WebSocket endpoint. Supports multiple concurrent clients, TLS, CORS, and configurable max frame size (default 10 MiB). Also hosts command handlers for autopilot, cron, and memory profiling.
+The primary transport. Runs a FastAPI/uvicorn server with WebSocket endpoint. Supports multiple concurrent clients, TLS, CORS, and configurable max frame size (default 10 MiB). Also hosts command handlers for rail-governed goals (`job_create`), cron, and memory profiling.
 
 ```yaml
 transport:
@@ -196,7 +196,7 @@ Default vitals (progressive text diagnosis):
 | `persistence` | daemon `persistence/health_check` | SQLite home **or** PostgreSQL when `default_backend=postgresql` |
 | `providers` | `soothe_nano.diagnose` | Credentials for configured providers (`--live-llm` for invoke) |
 | `observability` | `soothe_nano.diagnose` | Langfuse package/credentials/health when enabled |
-| `host` | `soothe.diagnose` | Cron / skillify / autopilot / StrangeLoop import + config |
+| `host` | `soothe.diagnose` | Cron / skillify / rails / StrangeLoop import + config |
 | `daemon` | daemon `daemon_check` | Process, WebSocket, readiness (`--require-running` to fail offline) |
 
 Deep / optional (`soothed doctor --deep` or explicit `--category`):
@@ -232,4 +232,4 @@ CLI: `soothed doctor` (vitals + progressive), `--deep`, `--live-llm`, `--require
 - [SDK API](sdk-api.md) — WebSocket client for connecting to this daemon
 - [Daemon Management Guide](../daemon-management.md) — Operational lifecycle
 - [Multi-Transport Communication](../multi-transport.md) — Channel architecture deep-dive
-- [RFC-302 Daemon Communication](../../specs/RFC-302-daemon-communication.md) — Specification
+- [RFC-450 Daemon Communication](../../../.platonic/specs/daemon/RFC-DAEM-005-daemon-communication-protocol.md) — Specification

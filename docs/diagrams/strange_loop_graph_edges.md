@@ -10,7 +10,6 @@ Regenerate: ``python scripts/visualize_strange_loop_graph.py``
 ## Nodes
 
 - `__start__`
-- `intake`
 - `enter_loop`
 - `delegate`
 - `dispatch`
@@ -20,17 +19,20 @@ Regenerate: ``python scripts/visualize_strange_loop_graph.py``
 - `root_eval`
 - `finalize`
 - `await_user`
+- `plan_review`
 - `__end__`
 
 ## All edges
 
 Solid arrows in Mermaid/SVG are unconditional; dashed are conditional.
 
-- `__start__` → `intake`
+- `__start__` → `enter_loop`
 - `await_user` → `__end__`
 - `await_user` → `delegate`
 - `await_user` → `dispatch`
 - `await_user` → `execute`
+- `await_user` → `finalize`
+- `await_user` → `plan_review`
 - `delegate` → `__end__`
 - `delegate` → `await_user`
 - `delegate` → `dispatch`
@@ -38,18 +40,19 @@ Solid arrows in Mermaid/SVG are unconditional; dashed are conditional.
 - `dispatch` → `__end__`
 - `dispatch` → `execute`
 - `dispatch` → `root_eval`
-- `enter_loop` → `__end__`
 - `enter_loop` → `delegate`
 - `enter_loop` → `dispatch`
-- `execute` → `__end__`
 - `execute` → `await_user`
+- `execute` → `finalize`
 - `execute` → `record_progress`
-- `intake` → `enter_loop`
+- `plan_review` → `__end__`
+- `plan_review` → `await_user`
+- `plan_review` → `finalize`
 - `reconcile` → `dispatch`
 - `reconcile` → `root_eval`
-- `record_progress` → `__end__`
 - `record_progress` → `finalize`
 - `record_progress` → `reconcile`
 - `root_eval` → `dispatch`
 - `root_eval` → `finalize`
+- `root_eval` → `plan_review`
 - `finalize` → `__end__`

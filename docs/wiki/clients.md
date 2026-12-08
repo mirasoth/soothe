@@ -25,7 +25,7 @@ Default endpoint: `ws://127.0.0.1:8765`.
 | Need | Entry point |
 |------|-------------|
 | One conversation, stream replies | `DaemonSession` / appkit |
-| Jobs / cron / autopilot one-shots | `CommandClient` / `AsyncCommandClient` |
+| Jobs / cron / rail-governed one-shots | `CommandClient` / `AsyncCommandClient` |
 | Raw protocol / custom RPCs | `Client` |
 | Multi-user HTTP backend | `ConnectionPool` + `TurnRunner` |
 
@@ -38,7 +38,7 @@ Route specialists with `preferred_subagent` (`deep_research`, `browser_use`, `pl
 - [soothe-client-go](https://github.com/mirasoth/soothe-client-go)
 - [soothe-client-rust](https://github.com/mirasoth/soothe-client-rust)
 
-Monorepo checkouts live under [`client/`](../../client/). Wire contract: [AsyncAPI](../specs/asyncapi.yaml) / [Daemon API](api-reference/daemon-api.md).
+Monorepo checkouts live under [`client/`](../../client/). Wire contract: [AsyncAPI](../../.platonic/specs/asyncapi.yaml) / [Daemon API](api-reference/daemon-api.md).
 
 ## Related
 

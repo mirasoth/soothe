@@ -38,7 +38,7 @@ The design is intentionally **not** a generic plugin/dispatch system. Each proto
 | Protocol | Implementation | Notes |
 |----------|---------------|-------|
 | Memory | `MemUMemory` | Semantic search + keyword indexing; `None` if disabled |
-| Planner | `LLMPlanner` | Unified (IG-150 consolidation); always instantiated |
+| Planner | `None` | Host planner deleted (IG-753); the loop plans inline (RFC-904) |
 | Policy | `ConfigDrivenPolicy` | Profile-based; always instantiated |
 | Durability | `SQLiteDurability` / `PostgreSQLDurability` | Binary choice, no fallback |
 
@@ -89,7 +89,12 @@ Returns `MemUMemory(config)` if `config.agent.protocols.memory.enabled` is `True
 
 ### Planner (`resolve_planner`)
 
-Always returns an `LLMPlanner` instance — there is no "disabled" state for the planner. The model is resolved with a fallback chain: first the provided `model` argument, then `config.create_chat_model(planner_role)` (default role: `think`), then `config.create_chat_model("default")`. If all fail, the planner is created with `model=None` (it will degrade at runtime).
+Always returns `None` — the host `LLMPlanner` was deleted (IG-753) after the
+RFC-904 DISPATCH cutover. The function is kept as a stable API for runner /
+CoreAgent builder callers that still pass `planner=` into nano
+`AgentBuilder`; those callers receive `None` and proceed without a host
+planner. Planning is owned by the CE StepDAG and executor-bound
+`decompose_task`.
 
 ### Policy (`resolve_policy`)
 
@@ -165,4 +170,4 @@ Tool and subagent configs live under their own top-level keys (`tools:` and `sub
 - **[Agent Factory](agent-factory.md)** — consumes resolved protocols
 - **[SootheRunner](runner.md)** — consumes checkpointer and durability
 - **[Configuration Guide](../configuration-guide/index.md)** — config schema
-- **[RFC-001](../../specs/RFC-001-core-modules-architecture.md)** — architecture spec
+- **[RFC-001](../../../.platonic/specs/RFC-001-core-modules-architecture.md)** — architecture spec

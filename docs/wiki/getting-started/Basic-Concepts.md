@@ -564,14 +564,14 @@ Now that you understand the basics:
 1. **[Configuration Guide](../configuration.md)** - Customize Soothe for your needs
 2. **[Autonomous Mode](../autonomous-mode.md)** - Enable autonomous execution
 3. **[Architecture Overview](../architecture/index.md)** - Deep dive into design
-4. **[RFC Specifications](../../specs/)** - Technical specifications
+4. **[RFC Specifications](../../../.platonic/specs/rfc-index.md)** - Technical specifications
 
 ---
 
 ## Further Reading
 
-- **[RFC-000: System Conceptual Design](../../specs/RFC-000-system-conceptual-design.md)** - Complete architecture
-- **[RFC-624: Context Engine](../../specs/RFC-624-context-engine.md)** - ContextEngine (autonomous goal management)
-- **[RFC-200: Autonomous Goal Management](../../specs/archive/RFC-200-autonomous-goal-management.md)** - ContextEngine details (archived, superseded by RFC-624)
-- **[RFC-201: StrangeLoop](../../specs/RFC-201-strangeloop-plan-execute-loop.md)** - Execution loop details
+- **[RFC-000: System Conceptual Design](../../../.platonic/specs/RFC-000-system-conceptual-design.md)** - Complete architecture
+- **[RFC-624: Context Engine](../../../.platonic/specs/sdk/RFC-SDK-002-context-engine.md)** - ContextEngine (autonomous goal management)
+- **[RFC-200: Autonomous Goal Management](../../../.platonic/archive/specs/RFC-200-autonomous-goal-management.md)** - ContextEngine details (archived, superseded by RFC-624)
+- **[RFC-201: StrangeLoop](../../../.platonic/specs/loop/RFC-LOOP-001-strangeloop-plan-execute-loop.md)** - Execution loop details
 - **[Architecture Overview](../architecture/index.md)** - Visual guides and explanations

@@ -154,5 +154,5 @@ This means policy enforcement happens at two layers: operation security (workspa
 - **[PolicyProtocol](../protocols/policy.md)** — Protocol interface definition
 - **[Backends Overview](index.md)** — Backend layer introduction
 - **[Workspace Management](../core/workspace.md)** — Workspace security boundaries
-- **[RFC-102](../../specs/RFC-102-security-filesystem-policy.md)** — Security policy spec
-- **[RFC-001](../../specs/RFC-001-core-modules-architecture.md)** — Policy protocol spec
+- **[RFC-102](../../../.platonic/specs/coreagent/RFC-CORE-003-security-filesystem-policy.md)** — Security policy spec
+- **[RFC-001](../../../.platonic/specs/RFC-001-core-modules-architecture.md)** — Policy protocol spec

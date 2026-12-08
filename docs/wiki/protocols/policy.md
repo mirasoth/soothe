@@ -9,14 +9,14 @@ description: Permission-based access control protocol for security boundaries an
 # PolicyProtocol
 
 **RFC**: 305 (Protocol Specifications series)
-**Location**: `packages/soothe/src/soothe/protocols/policy.py` (re-exported from `packages/soothe-sdk/src/soothe_sdk/protocols/policy.py`)
+**Location**: `soothe_nano/protocols/policy.py` (soothe-nano, PyPI)
 **Status**: Implemented
 
 ## What PolicyProtocol Is
 
 PolicyProtocol defines the interface for **permission-based access control** in Soothe. It implements the least-privilege delegation principle (RFC-000 Principle 7): before any action — a tool call, a subagent spawn, an MCP connection — the runtime asks PolicyProtocol "is this permitted?" and proceeds only on an `allow` verdict.
 
-The protocol is defined in the SDK package (`soothe_sdk`) for reusability and re-exported from the main `soothe` package for backwards compatibility.
+The protocol is defined in the `soothe-nano` package (`soothe_nano.protocols`) for reuse across the host, daemon, and clients.
 
 ## Why It Exists
 
@@ -161,7 +161,7 @@ Named profiles (`readonly`, `standard`, `privileged`) are far more intuitive tha
 - **`need_approval` blocks execution** — if no approval mechanism is wired up, `need_approval` effectively becomes a deny. Ensure the enforcement middleware handles the approval flow.
 - **Narrowing is intersection, not union** — `narrow(allowed)` returns `parent ∩ allowed`, not `parent ∪ allowed`. If `allowed` contains permissions the parent doesn't have, those are silently dropped.
 - **Exclusion scope is per-permission** — `shell:execute:!rm` only denies `rm`. You still need `shell:execute:*` (or specific allows) for other commands to work.
-- **Profiles are defined in SDK** — the `PolicyProtocol` and its data models live in `soothe_sdk.protocols.policy`. The `soothe.protocols.policy` module re-exports them. Import from either; the SDK path is canonical.
+- **Profiles are defined in soothe-nano** — the `PolicyProtocol` and its data models live in `soothe_nano.protocols.policy`. Import from `soothe_nano.protocols`; the former `soothe_sdk` and `soothe.protocols.policy` re-export paths were removed with the dissolved `soothe-sdk` package.
 
 ## Specification Reference
 

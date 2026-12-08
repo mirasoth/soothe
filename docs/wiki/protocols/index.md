@@ -128,10 +128,10 @@ Each database has its own connection pool, backup strategy, and ownership bounda
 
 ## Source Reference
 
-Protocol interfaces live in `packages/soothe/src/soothe/protocols/`. Several are re-exported from the SDK package (`packages/soothe-sdk/src/soothe_sdk/protocols/`) for reuse across packages. See individual protocol docs for specific file locations.
+Protocol interfaces live in `packages/soothe/src/soothe/protocols/` (agent-axis contracts re-exported from the PyPI `soothe-nano` package). See individual protocol docs for specific file locations.
 
 ## Related Documentation
 
-- [RFC-000](../../specs/) — System Conceptual Design (protocol philosophy)
-- [RFC-802](../../specs/) — Persistence Architecture Refactor
+- [RFC-000](../../../.platonic/specs/RFC-000-system-conceptual-design.md) — System Conceptual Design (protocol philosophy)
+- [RFC-802](../../../.platonic/specs/persist/RFC-PERS-002-persistence-architecture-refactor.md) — Persistence Architecture Refactor
 - [Backend Implementation Guide](../backends/index.md)

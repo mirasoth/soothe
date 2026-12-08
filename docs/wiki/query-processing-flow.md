@@ -106,35 +106,37 @@ Broadcast events → EventBus → Subscribed clients
 `SootheRunner.astream()` is the central orchestration point:
 
 ```
-SootheRunner.astream(text, thread_id, autonomous, subagent)
+SootheRunner.astream(text, thread_id, preferred_subagent, intake_scope)
     ↓
 ┌─────────────────────────────────────┐
-│         Initial Classification      │
-│   UnifiedClassifier.classify()     │
+│  Routing classification (forced)    │
+│  intake_scope / preferred_subagent  │
+│  → RoutingClassification or None    │
 └─────────────────────────────────────┘
                  ↓
     ┌────────────┼────────────┐
     ↓            ↓            ↓
-quiz        agentic      subagent?
+autopilot_job  wired        default
+    ↓          subagent      ↓
     ↓            ↓            ↓
-quiz        default      direct
-response    mode         execution
-                ↓
-        _run_strange_loop()
+worker loop   delegate   _run_strange_loop()
 ```
+
+There is no pre-loop intent classification (IG-SLP-010 deleted the
+`IntentClassifier` / quiz fast path). Every query enters the StrangeLoop
+loop; conversational turns finish as a toolless single leaf.
 
 **Routing Logic:**
 
 | Condition | Path | Description |
 |-----------|------|-------------|
-| `subagent` specified | Direct | Route directly to subagent |
-| `autonomous=True` | Autonomous | Goal-driven execution |
+| `autopilot_job` specified | Worker | Daemon-dispatched goal execution |
+| `preferred_subagent` (slash routing) | Delegate | Direct intake-only specialist invocation |
 | Default | Agentic Loop | Iterative observe-act-verify |
 
 **Key files:**
 - `packages/soothe/src/soothe/runner/__init__.py` — Runner package entry
 - `packages/soothe/src/soothe/runner/_runner_strange_loop.py` — Agentic loop
-- `packages/soothe/src/soothe/runner/_runner_autonomous.py` — Autonomous mode
 
 ## 4. Agentic Loop (RFC-624)
 
@@ -143,7 +145,7 @@ The default execution mode follows an iterative observe-act-verify cycle:
 ```
 ┌─────────────────────────────────────────────────────┐
 │                  AGENTIC LOOP                       │
-│           (max_iterations: default 3)              │
+│          (max_iterations: default 99)              │
 └─────────────────────────────────────────────────────┘
                         │
          ┌──────────────┼──────────────┐
@@ -163,41 +165,41 @@ The default execution mode follows an iterative observe-act-verify cycle:
 ### Observe Phase
 
 ```python
-# _agentic_observe()
+# _run_strange_loop()
 - Context projection from context ledger
 - Memory recall from memory backend
-- Unified classification of task
 ```
 
 ### Act Phase
 
 ```python
-# _agentic_act()
-- Delegate to `StrangeLoop` (`packages/soothe/src/soothe/sloop/engine/strange_loop.py`)
-- Plan via `LLMPlanner` (`packages/soothe/src/soothe/sloop/cognition/planner.py`, RFC-604 two-phase assess + generate)
-- Execute plan (single step or multi-step DAG via `packages/soothe/src/soothe/sloop/engine/executor.py`)
+# StrangeLoop graph (packages/soothe/src/soothe/sloop/strange_loop.py)
+- DISPATCH claims ready CE steps (RFC-904)
+- EXECUTE runs CoreAgent thread waves; threads may call decompose_task
+- Multi-step DAG via packages/soothe/src/soothe/sloop/engine/execute/executor.py
 ```
 
 ### Verify Phase
 
 ```python
-# _agentic_verify()
-- Planner reflection on results
-- Decision: continue to next iteration or complete
+# ROOT_EVAL
+- Action-tree green → finalize (or Eval step when required, RFC-905)
+- Gap → re-dispatch
 ```
 
 **Key files:**
 - `packages/soothe/src/soothe/runner/_runner_strange_loop.py` — Agentic loop
 - `packages/soothe/src/soothe/runner/_runner_phases.py` — Phase helpers
 
-## 5. Planning (StrangeLoop + LLMPlanner)
+## 5. Planning (StrangeLoop — no host planner)
 
-Planning is implemented inside **StrangeLoop**, not a separate `cognition/planning` package. **`LLMPlanner`** (`packages/soothe/src/soothe/sloop/cognition/planner.py`, RFC-604) performs:
+Planning is implemented inside **StrangeLoop**, not a separate `cognition/planning` package. The host `LLMPlanner` was deleted (IG-753); `resolve_planner()` returns `None`. Decomposition is owned by the CE StepDAG: DISPATCH claims ready steps, threads call executor-bound `decompose_task`, and RECONCILE commits proposals (RFC-904).
 
-1. **StatusAssessment** — structured `status`, `goal_progress`, `confidence`, `require_goal_completion`
-2. **PlanGeneration** (when not `done`) — `plan_action`, `AgentDecision` steps, `next_action`
-
-Routing (quiz fast path vs agentic vs subagent) happens earlier in **`SootheRunner`** / unified classification. Historical **AutoPlanner / SimplePlanner / ClaudePlanner** routers have been removed (IG-150 consolidation).
+Routing happens earlier in **`SootheRunner`**: a client-forced `intake_scope` /
+`preferred_subagent` maps onto `RoutingClassification`; unforced turns enter
+the loop unclassified (the decompose gate decides). Historical
+**AutoPlanner / SimplePlanner / ClaudePlanner** routers and the pre-loop
+intent classifier have been removed (IG-150 consolidation; IG-SLP-010).
 
 ### Plan structure (conceptual)
 
@@ -215,9 +217,9 @@ class PlanStep(BaseModel):
 ```
 
 **Key files:**
-- `packages/soothe/src/soothe/sloop/cognition/planner.py` — `LLMPlanner`
-- `packages/soothe/src/soothe/sloop/cognition/phase.py` — Plan phase wiring
-- `packages/soothe/src/soothe/sloop/prompts/builder.py` — `PromptBuilder` for assess/generate prompts
+- `packages/soothe/src/soothe/sloop/stations/decompose/dispatch.py` — DISPATCH station
+- `packages/soothe/src/soothe/sloop/decompose/reconcile.py` — proposal reconciliation
+- `packages/soothe/src/soothe/sloop/state/schemas.py` — `PlanResult`, `AgentDecision`
 
 ## 6. Step Execution (DAG-based)
 
@@ -337,29 +339,19 @@ async for event in daemon_client.subscribe_thread(thread_id):
             # Render based on event type
 ```
 
-## 9. Autonomous Mode (RFC-624)
+## 9. Autonomous Mode (RFC-222 revised)
 
-When `autonomous=True`, the system uses explicit goal-driven execution:
+The legacy in-process autonomous multi-goal loop has been **removed**
+(RFC-222 Phase D). Autopilot is daemon-owned: goals dispatched by the daemon
+arrive through `LoopRunRequest.autopilot_job` and route to the single-goal
+worker path (`_run_autopilot_job`, overridden by the daemon runner subclass).
 
 ```
-_run_autonomous()
+astream(autopilot_job=...)
     ↓
-_context_engine.create_goal(user_input)
+_run_autopilot_job()
     ↓
-GoalCreatedEvent
-    ↓
-┌─────────────────────────────────────┐
-│      GOAL EXECUTION LOOP            │
-└─────────────────────────────────────┘
-    ↓
-ready_goals = context_engine.list_goals()
-    ↓
-_execute_autonomous_goal() per goal
-    ↓
-- Plan creation
-- Step loop execution
-- Reflection
-- Goal directives processing
+Single StrangeLoop goal run (hydrated from the dispatch bundle)
     ↓
 GoalCompletedEvent / GoalFailedEvent
     ↓
@@ -367,8 +359,8 @@ FinalReportEvent
 ```
 
 **Key files:**
-- `packages/soothe/src/soothe/runner/_runner_autonomous.py`
-- `packages/soothe/src/soothe/context/engine.py`
+- `packages/soothe/src/soothe/runner/__init__.py` — `astream` dispatch + worker hook
+- `packages/soothe/src/soothe/runner/_runner_strange_loop.py` — StrangeLoop execution
 
 ## 10. Event Flow Summary
 
@@ -392,12 +384,12 @@ User Query
     │
     ▼
 ┌─────────────┐
-│ Classify    │  Unified routing (intent, complexity, workspace, …)
+│ Classify    │  Forced routing only (intake_scope / preferred_subagent)
 └─────────────┘
     │
     ▼
 ┌─────────────┐
-│ Plan        │  `LLMPlanner` / StrangeLoop Plan phase
+│ Plan        │  StrangeLoop DISPATCH / decompose_task (RFC-904)
 └─────────────┘
     │
     ▼
@@ -429,14 +421,14 @@ User Query
 | Daemon | `packages/soothe-daemon/src/soothe_daemon/server/handlers.py` | Query handling |
 | Runner | `packages/soothe/src/soothe/runner/__init__.py` | Runner package |
 | Runner | `packages/soothe/src/soothe/runner/_runner_strange_loop.py` | Agentic loop |
-| Runner | `packages/soothe/src/soothe/runner/_runner_phases.py` | Pre-stream (thread, policy, memory, plan bootstrap) |
-| Planning | `packages/soothe/src/soothe/sloop/cognition/planner.py` | `LLMPlanner` (RFC-604) |
+| Runner | `packages/soothe/src/soothe/runner/_runner_phases.py` | Pre-stream (thread, checkpointer init) |
+| Planning | `packages/soothe/src/soothe/sloop/stations/decompose/dispatch.py` | DISPATCH station (RFC-904) |
 | Agent | `packages/soothe/src/soothe/coreagent/builder.py` | CoreAgent factory (`AgentBuilder`, `create_soothe_agent`) |
 
 ### RFC References
 
-- [RFC-201](../specs/RFC-201-strangeloop-plan-execute-loop.md) — StrangeLoop plan–execute (observe / act / verify)
-- [RFC-624](../specs/RFC-624-context-engine.md) — Autonomous goal management (ContextEngine)
-- [RFC-200](../specs/archive/RFC-200-autonomous-goal-management.md) — Autonomous goal management (archived, superseded by RFC-624)
-- [RFC-604](../specs/RFC-604-reason-phase-robustness.md) — Two-phase plan assess and generation (`LLMPlanner`)
-- [RFC-450](../specs/RFC-450-daemon-communication-protocol.md) — Daemon communication
+- [RFC-201](../../.platonic/specs/loop/RFC-LOOP-001-strangeloop-plan-execute-loop.md) — StrangeLoop plan–execute (observe / act / verify)
+- [RFC-624](../../.platonic/specs/sdk/RFC-SDK-002-context-engine.md) — Autonomous goal management (ContextEngine)
+- [RFC-200](../../.platonic/archive/specs/RFC-200-autonomous-goal-management.md) — Autonomous goal management (archived, superseded by RFC-624)
+- [RFC-604](../../.platonic/specs/loop/RFC-LOOP-021-reason-phase-robustness.md) — Two-phase plan assess and generation (`LLMPlanner`)
+- [RFC-450](../../.platonic/specs/daemon/RFC-DAEM-005-daemon-communication-protocol.md) — Daemon communication

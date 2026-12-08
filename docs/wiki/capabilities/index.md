@@ -90,13 +90,13 @@ All capabilities are configured via `nano.yml`. Subagents and MCP servers have t
 
 | RFC | Title |
 |-----|-------|
-| [RFC-600](../../specs/RFC-600-plugin-extension-system.md) | Plugin Extension System |
-| [RFC-601](../../specs/RFC-601-built-in-agents.md) | Built-in Plugin Agents |
-| [RFC-618](../../specs/RFC-618-plan-subagent-delegation.md) | Plan Subagent |
-| [RFC-619](../../specs/RFC-619-deep-research-subagent.md) | Deep Research Subagent |
-| [RFC-622](../../specs/RFC-622-veritas-auto-clarification.md) | Veritas Auto-Clarification |
-| [RFC-101](../../specs/RFC-101-tool-interface.md) | Tool Interface (single-purpose design) |
-| [RFC-412](../../specs/RFC-412-mcp-management.md) | MCP Management |
+| [RFC-600](../../../.platonic/specs/plugin/RFC-PLUG-001-plugin-extension-system.md) | Plugin Extension System |
+| [RFC-601](../../../.platonic/specs/plugin/RFC-PLUG-002-built-in-agents.md) | Built-in Plugin Agents |
+| [RFC-618](../../../.platonic/specs/plugin/RFC-PLUG-003-plan-subagent-delegation.md) | Plan Subagent |
+| [RFC-619](../../../.platonic/specs/plugin/RFC-PLUG-004-deep-research-subagent.md) | Deep Research Subagent |
+| [RFC-622](../../../.platonic/specs/loop/RFC-LOOP-023-coreagent-clarification-relay.md) | Veritas Auto-Clarification |
+| [RFC-101](../../../.platonic/specs/coreagent/RFC-CORE-002-tool-interface.md) | Tool Interface (single-purpose design) |
+| [RFC-412](../../../.platonic/specs/daemon/RFC-DAEM-003-mcp-management.md) | MCP Management |
 
 ## Decision Guide: When to Use What
 

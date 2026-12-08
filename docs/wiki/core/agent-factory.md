@@ -19,7 +19,7 @@ The agent factory (`soothe.core.agent`) builds Soothe's CoreAgent — a thin wra
 
 The central entry point is `create_soothe_agent(config)`, which delegates to an `AgentBuilder` that resolves protocols, assembles tools/subagents, wires middlewares, compiles the LangGraph, and attaches protocol instances as typed properties.
 
-**RFC**: [RFC-100](../../specs/RFC-100-coreagent-runtime.md)
+**RFC**: [RFC-100](../../../.platonic/specs/coreagent/RFC-CORE-001-coreagent-runtime.md)
 **Source**: `packages/soothe/src/soothe/coreagent/_builder.py`, `_core.py`
 
 ---
@@ -40,7 +40,7 @@ This separation means you can reason about *what the agent does* (CoreAgent) ind
 The builder assembles components in a deliberate order:
 
 1. **Config propagation** — `config.propagate_env()` applies environment overrides before anything reads config values.
-2. **Protocol resolution** — delegates to `soothe.runner.resolver` for memory (MemU), planner (LLMPlanner), and policy (ConfigDrivenPolicy). Each can return `None` if disabled.
+2. **Protocol resolution** — delegates to `soothe.runner.resolver` for memory (MemU), planner (always `None` — host planner deleted, IG-753), and policy (ConfigDrivenPolicy). Each can return `None` if disabled.
 3. **Tool/subagent assembly** — built-in tools (execution, websearch, research) plus configured subagents (planner, deep_research, browser_use, veritas) plus plugin and MCP tools. Semantic skill search uses the daemon `SkillifyService` via `search_skills`.
 4. **Middleware wiring** — `build_soothe_middleware_stack()` assembles the Soothe middleware stack (identity, policy, system prompt, rate limiting, workspace context, per-turn model, filesystem, code interpreter, MCP tool search, tool timeout — see [Core Modules](index.md) for the full list).
 5. **Graph compilation** — calls `create_deep_agent()` with the assembled model, tools, subagents, middlewares, and checkpointer.
@@ -145,4 +145,4 @@ For protocol-orchestrated execution (policy validation, memory persistence, even
 - **[SootheRunner](runner.md)** — protocol orchestration around CoreAgent
 - **[Protocol Resolver](resolver.md)** — how protocols are resolved from config
 - **[StrangeLoop](strangeloop.md)** — the middle tier that delegates to CoreAgent
-- **[RFC-100](../../specs/RFC-100-coreagent-runtime.md)** — full specification
+- **[RFC-100](../../../.platonic/specs/coreagent/RFC-CORE-001-coreagent-runtime.md)** — full specification

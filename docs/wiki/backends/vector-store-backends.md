@@ -187,4 +187,4 @@ Memory backends (MemUMemory) use vector stores indirectly — MemU maintains its
 - **[VectorStoreProtocol & AsyncPersistStore](../protocols/vector-store-persistence.md)** — Protocol interface definitions
 - **[Backends Overview](index.md)** — Backend layer introduction
 - **[Memory Backends](memory-backends.md)** — Memory semantic search integration
-- **[RFC-001](../../specs/RFC-001-core-modules-architecture.md)** — Vector store protocol spec
+- **[RFC-001](../../../.platonic/specs/RFC-001-core-modules-architecture.md)** — Vector store protocol spec

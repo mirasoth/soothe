@@ -18,7 +18,7 @@ These articles explain the *why* and *how* of each Soothe package — architectu
 |---------|---------|------|-----------|
 | [Core API](core-api.md) | `soothe` | CoreAgent & SootheRunner: configuration, protocols, agent construction, runner | ⚠️ Beta |
 | [Daemon API](daemon-api.md) | `soothe_daemon` | SootheDaemon: background server, multi-transport, goal dispatch | ⚠️ Alpha |
-| [SDK API](sdk-api.md) | `soothe_sdk` | Plugin & contracts: decorators, events, wire, paths | ✅ Stable |
+| [SDK API](sdk-api.md) | `soothe_nano` (former `soothe_sdk`) | Plugin & contracts: decorators, events, wire, paths — dissolved 2026-10-13, migration table inside | ✅ Stable |
 | [TS Client API](ts-client/) | `@mirasoth/soothe-client` | TypeScript WebSocket client: DaemonSession, CommandClient, ConnectionPool | ✅ Stable |
 
 ### Core (`soothe`) — Framework Foundation
@@ -27,11 +27,11 @@ The configuration model, protocol abstractions, agent construction pipeline, and
 
 ### Daemon (`soothe_daemon`) — Server Infrastructure
 
-Long-running background server hosting `SootheRunner` instances. Manages WebSocket IPC, 15 messaging platform channels, client sessions, RPC commands, health checks, and daemon-owned autopilot goal dispatch.
+Long-running background server hosting `SootheRunner` instances. Manages WebSocket IPC, 15 messaging platform channels, client sessions, RPC commands, health checks, and daemon-owned rail-governed goal dispatch.
 
-### SDK (`soothe_sdk`) — Client & Plugin API
+### SDK (`soothe_sdk`) — Client & Plugin API — DISSOLVED
 
-Public API for plugin authors (decorators for tools, subagents, events) and shared contracts (wire, paths, display). Transport clients live in the language SDKs — see **[Language Clients](../clients.md)**.
+The former `soothe-sdk` package was dissolved on 2026-10-13; its contracts moved to `soothe-nano` (plugin API, protocols, core events) and `soothe-client-python` (client contracts). See **[SDK API](sdk-api.md)** for the migration table. Transport clients live in the language SDKs — see **[Language Clients](../clients.md)**.
 
 ## Architectural Tiers
 
@@ -49,12 +49,13 @@ Each tier has a strict contract: CoreAgent knows nothing about goals; SootheRunn
 |---------|----------------|
 | `soothe` | `from soothe.config import SootheConfig` · `from soothe.core.agent import CoreAgent, create_soothe_agent` · `from soothe.runner import SootheRunner` · `from soothe.protocols import MemoryProtocol, DurabilityProtocol` |
 | `soothe_daemon` | `from soothe_daemon import SootheDaemon, run_daemon` · `from soothe_daemon.bootstrap import pid_path` |
-| `soothe_sdk` | `from soothe_sdk.plugin import plugin, tool, subagent` · `from soothe_sdk.core.events import SootheEvent` · `from soothe_sdk.wire import ProtocolError` · `from soothe_sdk.protocols import AsyncPersistStore, VectorStoreProtocol` · transport: `from soothe_client import WebSocketClient` |
+| `soothe_nano` | `from soothe_nano.plugin import plugin, tool, subagent` · `from soothe_nano.core.events import SootheEvent` · `from soothe_nano.protocols import AsyncPersistStore, VectorStoreProtocol` · transport: `from soothe_client import WebSocketClient` |
 
 ## Version Compatibility
 
 - **Python**: `>=3.11`
-- **SDK version constraint**: `soothe-sdk>=1.0.0,<2.0.0`
+- **soothe**: `1.4.12`
+- **soothe-nano**: `>=2.1.13`
 - **LangChain**: Compatible with `langchain-core`, `langchain-community`
 
 ## Related Documentation
@@ -63,4 +64,4 @@ Each tier has a strict contract: CoreAgent knows nothing about goals; SootheRunn
 - [Protocols Layer](../protocols/index.md) — Protocol specifications
 - [Capabilities Layer](../capabilities/index.md) — Subagents, tools, MCP
 - [Configuration Guide](../configuration-guide/index.md) — Configuration reference
-- [RFC Specifications](../../specs/) — Detailed RFCs for each component
+- [RFC Specifications](../../../.platonic/specs/rfc-index.md) — Detailed RFCs for each component

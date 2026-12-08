@@ -20,7 +20,7 @@ ContextEngine (`soothe.context`) is the **top tier** of Soothe's execution model
 
 ContextEngine composes five subsystems into a single interface: `GoalStepDAG` (goal/step graph), `LedgerManager` (message history), `SemanticLoader` (file/context loading), `ProjectionEngine` (bounded context for prompts), and a pluggable persistence backend (SQLite or PostgreSQL).
 
-**RFC**: [RFC-624](../../specs/RFC-624-context-engine.md), [RFC-625](../../specs/RFC-625-autopilot-monitor-context-engine-unification.md)
+**RFC**: [RFC-624](../../../.platonic/specs/sdk/RFC-SDK-002-context-engine.md), [RFC-625](../../../.platonic/archive/specs/RFC-625-autopilot-monitor-context-engine-unification.md)
 **Source**: `packages/soothe/src/soothe/context/engine.py`, `models.py`
 
 ---
@@ -104,24 +104,24 @@ The async API manages goal state transitions:
 - `create_goal(description, priority=, depends_on=)` — creates a pending goal with optional dependencies.
 - `activate_goal(goal_id, loop_id=)` — transitions pending → active, assigning it to a StrangeLoop instance.
 - `complete_goal(goal_id)` — terminal transition to completed.
-- `fail_goal(goal_id, error=, evidence=)` — terminal failure (retry/backoff is applied by AutopilotMonitor / consensus, not by CE itself).
+- `fail_goal(goal_id, error=, evidence=)` — terminal failure (retry/backoff is applied by the rail engine / consensus, not by CE itself).
 - `suspend_goal(goal_id, reason)` / `block_goal(goal_id)` / `unblock_goal(goal_id)` — temporary pauses.
 - `cancel_goal(goal_id, reason=)` — terminal cancellation.
-- `absorb_guidance(goal_id, text, scope=, *, source=)` — async; accumulates operator guidance for the next autopilot dispatch (prefer `soothe.autopilot.intake.absorb_*` for typed intake).
+- `absorb_guidance(goal_id, text, scope=, *, source=)` — async; accumulates operator guidance for the next rail-governed dispatch.
 
 ### Retry and Backoff
 
-`GoalNode` tracks `retry_count`, `max_retries` (default 2), `send_back_count`, and `max_send_backs` (default 3). Automatic retry-from-failed is **not** performed inside `fail_goal` today — Autopilot consensus `send_back` and monitor backoff (IG-678) own re-queue policy.
+`GoalNode` tracks `retry_count`, `max_retries` (default 2), `send_back_count`, and `max_send_backs` (default 3). Automatic retry-from-failed is **not** performed inside `fail_goal` today — rail consensus `send_back` and engine recovery budgets own re-queue policy.
 
 ### Dreaming (RFC-625)
 
-Goals have `topic` and `findings` fields for "cross-loop dreaming." AutopilotMonitor currently emits dreaming/awake **events only**; per-mode LLM distillation is deferred.
+Goals have `topic` and `findings` fields for "cross-loop dreaming." The rail engine currently emits dreaming/awake **events only**; per-mode LLM distillation is deferred.
 
 ---
 
 ## Lifecycle observers
 
-ContextEngine does **not** expose an in-process `.on()` callback API. Autopilot coordinates via the daemon EventBus (`soothe.internal.goal.completed` / `.failed` / `.state_changed`, etc.). See AutopilotService / AutopilotMonitor.
+ContextEngine does **not** expose an in-process `.on()` callback API. The rail engine coordinates via the daemon EventBus (`soothe.internal.goal.completed` / `.failed` / `.state_changed`, etc.).
 
 ---
 
@@ -135,7 +135,7 @@ A non-obvious detail: `StepDAG.ready_steps()` uses **dependency token expansion*
 
 - **StrangeLoop** — ContextEngine activates goals and assigns them to StrangeLoop instances via `loop_id`. StrangeLoop reports back via `complete_goal`/`fail_goal`.
 - **SootheRunner** — the runner creates loop-scoped ContextEngine instances (RFC-624 Phase 4) and uses projection for prompt context injection.
-- **Autopilot** — the daemon-owned autopilot system dispatches goals through ContextEngine, arriving via `LoopRunRequest.autopilot_job`.
+- **Rail engine** — the daemon dispatches rail-governed goals through ContextEngine, arriving via `LoopRunRequest.autopilot_job`.
 
 ---
 
@@ -152,5 +152,5 @@ A non-obvious detail: `StepDAG.ready_steps()` uses **dependency token expansion*
 
 - **[StrangeLoop](strangeloop.md)** — single-goal execution (middle tier)
 - **[SootheRunner](runner.md)** — runner orchestration
-- **[RFC-624](../../specs/RFC-624-context-engine.md)** — Context Engine specification
-- **[RFC-625](../../specs/RFC-625-autopilot-monitor-context-engine-unification.md)** — unification spec
+- **[RFC-624](../../../.platonic/specs/sdk/RFC-SDK-002-context-engine.md)** — Context Engine specification
+- **[RFC-625](../../../.platonic/archive/specs/RFC-625-autopilot-monitor-context-engine-unification.md)** — unification spec

@@ -18,7 +18,7 @@ StrangeLoop (`soothe.sloop`) is the **middle tier** of Soothe's three-level exec
 
 The name comes from the core insight: the agent decomposes, executes, reconciles, and re-dispatches in a loop — a "strange loop" of self-referential refinement. The loop is bounded (default max iterations from config) and converges when the StepDAG is green.
 
-**RFC**: [RFC-904](../../specs/RFC-904-sloop-recursive-decomposition.md) (topology); [RFC-905](../../specs/RFC-905-sloop-eval-thread.md) (Eval thread); [RFC-201](../../specs/RFC-201-strangeloop-plan-execute-loop.md) (historical Plan-Execute framing)
+**RFC**: [RFC-904](../../../.platonic/specs/sloop/RFC-SLP-002-sloop-recursive-decomposition.md) (topology); [RFC-905](../../../.platonic/specs/sloop/RFC-SLP-003-sloop-eval-thread.md) (Eval thread); [RFC-201](../../../.platonic/specs/loop/RFC-LOOP-001-strangeloop-plan-execute-loop.md) (historical Plan-Execute framing)
 **Source**: `packages/soothe/src/soothe/sloop/strange_loop.py`, `state/schemas.py`, `orchestrator/`
 
 ---
@@ -32,11 +32,11 @@ and resume from checkpoints.
 
 The graph orchestrates a clear **main stem**:
 
-1. **Preprocess** — `intake` → `enter_loop` (Pass-1 social vs task + branch).
+1. **Preprocess** — `enter_loop` (loop-graph entry; no intake classifier).
 2. **Dispatch** — claim CE ready steps (root StepNode on first entry).
 3. **Execute** — CoreAgent thread wave; optional `decompose_task` proposals.
 4. **Record → Reconcile** — persist wave outcomes; commit proposals into the StepDAG.
-5. **Root eval** — action-tree green → insert **Eval** step when required ([RFC-905](../../specs/RFC-905-sloop-eval-thread.md)), else **finalize**.
+5. **Root eval** — action-tree green → insert **Eval** step when required ([RFC-905](../../../.platonic/specs/sloop/RFC-SLP-003-sloop-eval-thread.md)), else **finalize**.
 
 Station nodes live under
 `sloop/stations/{preprocess,decompose,execute,completion,sidecars}/`
@@ -46,8 +46,11 @@ and ledger dual-read tags are in `sloop/orchestrator/stations.py`.
 
 Primary diagram: [strange_loop_stem.mmd](../../diagrams/strange_loop_stem.mmd).
 
-Routing (`route_after_preprocess`): chitchat → END; wired intake specialist →
-`delegate`; all task labels → `dispatch`.
+Routing (`route_after_enter`): wired intake specialist → `delegate`;
+everything else → `dispatch`. There is no chitchat fast path — the pre-loop
+intake classifier was deleted (IG-SLP-010), so every user input enters the
+loop. Conversational turns finish as a toolless single leaf and stream out
+through LEDGER_DIRECT with a structural ROOT_EVAL skip.
 
 ---
 
@@ -73,7 +76,7 @@ CE StepDAG:
 
 1. **DISPATCH** claims ready steps (or grounds an Approve plan / creates the root).
 2. Threads may call executor-bound **`decompose_task`**; completions land immediately.
-3. **RECONCILE** commits proposals; **ROOT_EVAL** inserts an Eval step when required ([RFC-905](../../specs/RFC-905-sloop-eval-thread.md)) or finalizes.
+3. **RECONCILE** commits proposals; **ROOT_EVAL** inserts an Eval step when required ([RFC-905](../../../.platonic/specs/sloop/RFC-SLP-003-sloop-eval-thread.md)) or finalizes.
 
 Budgets: `agent.loop.decompose.*` (always on for step THREADS).
 THREAD prompt copy: `soothe.prompts` / `fragments/decompose/` (do-or-decompose).
@@ -131,7 +134,7 @@ This context is injected into execute / synthesis prompts, giving the LLM awaren
 
 ## Convergence and Iteration Bounds
 
-The loop is bounded by `agent.loop.max_iterations` (default **99**, from `DEFAULT_STRANGE_LOOP_MAX_ITERATIONS`). The same budget applies to Autopilot workers. Convergence is detected when **ROOT_EVAL** skips Eval or the last Eval step completes with no children (RFC-905), or a terminal one-step `PlanResult` routes `record_progress` → `finalize`.
+The loop is bounded by `agent.loop.max_iterations` (default **99**, from `DEFAULT_STRANGE_LOOP_MAX_ITERATIONS`). The same budget applies to rail-governed workers. Convergence is detected when **ROOT_EVAL** skips Eval or the last Eval step completes with no children (RFC-905), or a terminal one-step `PlanResult` routes `record_progress` → `finalize`.
 
 The `terminal_after_execute` flag (RFC-226) provides an optimization: when a one-step plan asserts it completes the goal, the graph skips RECONCILE / ROOT_EVAL for that turn.
 
@@ -140,7 +143,7 @@ The `terminal_after_execute` flag (RFC-226) provides an optimization: when a one
 ## Integration Points
 
 - **ContextEngine** — StrangeLoop is instantiated with a `core_agent`. ContextEngine owns the StepDAG; StrangeLoop DISPATCH / RECONCILE / ROOT_EVAL drive it. StrangeLoop reports goal completion via finalize / CE goal APIs.
-- **SootheRunner** — the runner's `StrangeLoopMixin` creates and drives StrangeLoop, passing intent classification, workspace, and routing hints.
+- **SootheRunner** — the runner's `StrangeLoopMixin` creates and drives StrangeLoop, passing workspace, routing classification (client-forced `intake_scope` / `preferred_subagent`), and clarification policy.
 - **CoreAgent** — step execution delegates to `agent.astream()` or `agent.execution_astream()` (the checkpointer-free twin for high-volume streaming).
 
 ### Skill Handling
@@ -152,7 +155,7 @@ A non-obvious behavior: StrangeLoop parses slash-skill invocations from the goal
 ## Minimal Usage
 
 ```python
-from soothe.sloop.engine.strange_loop import StrangeLoop
+from soothe.sloop.strange_loop import StrangeLoop
 
 loop = StrangeLoop(core_agent=agent, config=config)
 async for event_type, event_data in loop.run_with_progress(
@@ -163,7 +166,7 @@ async for event_type, event_data in loop.run_with_progress(
         result = event_data["result"]  # PlanResult
 ```
 
-In practice, you rarely instantiate StrangeLoop directly — the runner handles it. The runner passes `intent`, `routing_classification`, `workspace`, and `clarification_policy`.
+In practice, you rarely instantiate StrangeLoop directly — the runner handles it. The runner passes `routing_classification`, `preferred_subagent`, `workspace`, and `clarification_policy`.
 
 ---
 
@@ -182,4 +185,4 @@ In practice, you rarely instantiate StrangeLoop directly — the runner handles 
 - **[ContextEngine](context-engine.md)** — goal management (top tier)
 - **[Agent Factory](agent-factory.md)** — execution runtime (CoreAgent)
 - **[SootheRunner](runner.md)** — runner that drives StrangeLoop
-- **[RFC-201](../../specs/RFC-201-strangeloop-plan-execute-loop.md)** — full specification
+- **[RFC-201](../../../.platonic/specs/loop/RFC-LOOP-001-strangeloop-plan-execute-loop.md)** — full specification

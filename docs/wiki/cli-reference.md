@@ -221,8 +221,8 @@ soothe status --json
 │           │ PID                │ 12345                       │
 │           │ Started            │ 2026-07-28T08:46:22+00:00   │
 │           │ Active Threads     │ 3                           │
-│           │ Daemon Version     │ 0.7.0                       │
-│           │ Core Version        │ 0.7.0                       │
+│           │ Daemon Version     │ 1.4.12                      │
+│           │ Core Version        │ 1.4.12                      │
 │           │ Readiness          │ ready                       │
 └───────────┴────────────────────┴──────────────────────────────┘
 ```
@@ -435,92 +435,6 @@ Restart the Soothe daemon.
 soothed restart
 ```
 
-## Autopilot Mode
-
-Run tasks in autonomous mode without user interaction. Submit tasks to the
-daemon's autopilot scheduler and manage goals/jobs. Requires a running daemon
-(`soothed start`). Alias: `soothe ap ...`.
-
-### soothe autopilot submit
-
-Submit a task for asynchronous autonomous execution.
-
-**Usage**: `soothe autopilot submit [task] [options]`
-
-**Arguments**:
-- `task` - Task description (omit to use `--file` or `GOAL.md` in cwd; `-` for stdin)
-
-**Options**:
-- `--file, -f <path>` - Read task from a file (default: `GOAL.md` when task omitted)
-- `--priority, -p <n>` - Goal priority (0–100, default: 50)
-- `--workspace, -w <dir>` - Workspace directory (default: cwd)
-- `--rail <id>` - LoopRail id (e.g. `feature-dev`, `greenfield-system`, `spike`)
-- `--wait` - Wait until the goal completes (synchronous)
-
-**Examples**:
-```bash
-soothe autopilot submit "Refactor the auth module and add tests"
-soothe ap submit --file goal.md --rail feature-dev
-soothe autopilot submit "Run benchmarks" --wait
-```
-
-### soothe autopilot status
-
-Show autopilot state and job summary.
-
-**Usage**: `soothe autopilot status`
-
-### soothe autopilot jobs
-
-List all autopilot jobs.
-
-**Usage**: `soothe autopilot jobs`
-
-### soothe autopilot goals
-
-List all autopilot goals.
-
-**Usage**: `soothe autopilot goals`
-
-### soothe autopilot job
-
-Show job details and goal DAG for a specific job.
-
-**Usage**: `soothe autopilot job <job-id>`
-
-### soothe autopilot goal
-
-Show details for a specific goal.
-
-**Usage**: `soothe autopilot goal <goal-id>`
-
-### soothe autopilot stop
-
-Stop a goal, a job subtree, or all open goals. Specify exactly one of:
-`goal-id`, `--all`, or `--job <id>`.
-
-**Usage**: `soothe autopilot stop [goal-id] [options]`
-
-**Options**:
-- `--all` - Stop all open goals
-- `--job <job-id>` - Stop a job and its descendants
-
-### soothe autopilot resume
-
-Resume a suspended or blocked goal.
-
-**Usage**: `soothe autopilot resume <goal-id>`
-
-### soothe autopilot guide
-
-Absorb operator guidance into ContextEngine for the next dispatch. Does not
-create or inject goals.
-
-**Usage**: `soothe autopilot guide <job-id> <text> [options]`
-
-**Options**:
-- `--goal, -g <goal-id>` - Optional goal under the job (default: job-wide scope)
-
 ## Global Options
 
 These options apply to all commands:
@@ -540,7 +454,7 @@ soothe -p "Analyze the performance bottlenecks in this codebase"
 ### Autonomous Optimization
 
 ```bash
-soothe autopilot submit "Optimize the database queries"
+soothe -p "Optimize the database queries" --rail feature-dev
 ```
 
 ### Resume Previous Work
@@ -596,7 +510,6 @@ If you were using the old flat command syntax, here's how to migrate:
 | `soothe thread -d <id>` | `soothe loop delete <id>` |
 | `soothe thread -e <id>` | `soothe loop show <id>` |
 | `soothe config` | `soothe config reload` |
-| `soothe autopilot "task"` | `soothe autopilot submit "task"` |
 
 ## Related Guides
 

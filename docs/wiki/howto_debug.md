@@ -288,10 +288,9 @@ rg 'request timeout|Request exceeded|cancelled after' ~/.soothe/logs/daemon.log 
 2. Check active settings:
 ```bash
 grep -A2 'request_timeout_seconds' ~/.soothe/config/daemon.yml
-grep -A2 'goal_deadline_seconds' ~/.soothe/config/nano.yml
 ```
 
-Defaults (template): **1209600s (14 days)** for both daemon request timeout and autopilot goal deadline. Prior default was **7200s (2 hours)**.
+Defaults (template): **1209600s (14 days)** for the daemon request timeout. Prior default was **7200s (2 hours)**.
 
 3. Resume or re-run with a higher cap if the goal legitimately needs more wall-clock time (see [Troubleshooting — Request exceeded timeout](../troubleshooting/index.md#error-request-exceeded--timeout--step-cancelled-after-14-days)).
 
@@ -537,7 +536,7 @@ rm -rf ~/.soothe/data/threads/*
 
 ## WavePlan / catalog stall (greenfield / migration)
 
-Symptoms: Autopilot job on `greenfield-system`, `migration`, or any rail with
+Symptoms: Rail-governed job on `greenfield-system`, `migration`, or any rail with
 `require_plan` has a **completed** architecture/planner goal, **zero** maker
 goals, and the job root stays `pending`. Logs show
 `wave_plan_ready=False` / `architecture_ready` unmatched on `dag_idle`, or
@@ -570,7 +569,7 @@ Recovery:
 1. Confirm daemon is current: after upgrading soothe packages, run
    `soothed restart` so the architecture WavePlan gate and streaming spawn
    are live.
-2. Inspect: `soothe autopilot job {job_id}`, architecture goal findings, and
+2. Inspect: `soothe loop show {loop_id}`, architecture goal findings, and
    `~/.soothe/data/jobs/{job_id}/rail_state.json` (`wave_slices`,
    `spawned_slices`, `job_branch`, `wave_plan_source_path`). Also check
    suggested dumps: `jobs/{job_id}/wave-plan.json` and
@@ -588,14 +587,14 @@ Recovery:
 **Continue / resume jobs:** If a recommended dump (or
 `wave_plan_source_path`) already makes the plan ready at `job_start`,
 `plan_milestones` spawns a **pending verify planner** with
-`intake_scope=trivial` (StrangeLoop 1-step: accept via `wave_plan_path` /
+`intake_scope=minimal` (StrangeLoop 1-step: accept via `wave_plan_path` /
 inline `wave_plan`, or rewrite). The host does **not** auto-complete
 architecture or spawn makers from a dump alone — stale workspace dumps from
 prior jobs must be validated first. After the verify planner completes and
 consensus/host ingest accepts a flat WavePlan, `spawn_wave_makers` runs as
 usual. Keep `independence` a plain string (not a nested object).
 
-Forensics: `.agents/skills/inspect-autopilot-job/SKILL.md`.
+Forensics: `.agents/skills/soothe-diagnose-loop/SKILL.md`.
 
 ---
 
@@ -608,12 +607,12 @@ a proof-only re-dispatch spun without product progress.
 Current host behavior: consensus judges **goal text vs StrangeLoop wire
 response only** (no host workspace probes). Prefer **accept** when
 StrangeLoop completed; do not re-dispatch a second proof mission on the
-same goal. After accept, AutopilotMonitor evaluates CE DAG
+same goal. After accept, the rail engine evaluates CE DAG
 (completed/active/failed/pending) and may rewire or wait; LoopRail reacts
 to `goal_completed` / `dag_idle`.
 
-Inspect: `soothe autopilot goal {id}`, consensus finalize logs
-(`decision=accept|send_back|fail`), Monitor post-completion / DAG health
+Inspect: `soothe loop show {loop_id}`, consensus finalize logs
+(`decision=accept|send_back|fail`), rail post-completion / DAG health
 lines, and rail trace. Do not expect `mission=collect_evidence` or
 “Collect workspace proof” goal texts after package upgrades (restart
 daemon).
@@ -625,8 +624,8 @@ daemon).
 - [Troubleshooting Guide](troubleshooting.md) - Common issues and solutions
 - [Configuration Guide](configuration-guide/index.md) - Configuration reference
 - [Daemon Management](daemon-management.md) - Daemon lifecycle
-- [RFC-302](../specs/RFC-302-context-protocol-architecture.md) - Progress event protocol
-- [RFC-401](../specs/RFC-401.md) - Event filtering and verbosity
+- [RFC-302](../../.platonic/specs/protocol/RFC-PROT-002-context-protocol-architecture.md) - Progress event protocol
+- [RFC-401](../../.platonic/specs/daemon/RFC-DAEM-001-event-processing.md) - Event filtering and verbosity
 
 ---
 

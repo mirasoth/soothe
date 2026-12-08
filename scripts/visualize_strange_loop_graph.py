@@ -54,7 +54,6 @@ def create_mock_runtime_context() -> LoopRuntimeContext:
     mock_state_manager = MagicMock()
     mock_state_manager.loop_id = "test_loop"
 
-    mock_goal_context_manager = MagicMock()
     mock_plan_manager = MagicMock()
 
     from soothe.sloop.state.checkpoint import StrangeLoopCheckpoint, ThreadHealthMetrics
@@ -86,17 +85,19 @@ def create_mock_runtime_context() -> LoopRuntimeContext:
         max_iterations=5,
     )
 
+    async def _emit(_event_type: str, _data: object) -> None:
+        return None
+
     ctx = LoopRuntimeContext(
         strange_loop=mock_strange_loop,
         state_manager=mock_state_manager,
-        goal_context_manager=mock_goal_context_manager,
         plan_manager=mock_plan_manager,
         checkpoint=checkpoint,
         goal_record=goal_record,
         continue_loop_mode=False,
         recovery_valid_resume=False,
         loop_state=state,
-        emit=lambda event_type, data: None,
+        emit=_emit,
         scratch=LoopPhaseScratch(),
     )
 
@@ -113,7 +114,6 @@ def get_mermaid_output(graph) -> str:
 # initial ordering; declaring them in spine order cuts edge crossings.
 _STATION_LAYOUT_ORDER: tuple[str, ...] = (
     "__start__",
-    stations.INTAKE,
     stations.ENTER_LOOP,
     stations.DELEGATE,
     stations.DISPATCH,
@@ -121,6 +121,7 @@ _STATION_LAYOUT_ORDER: tuple[str, ...] = (
     stations.RECORD_PROGRESS,
     stations.RECONCILE,
     stations.ROOT_EVAL,
+    stations.PLAN_REVIEW,
     stations.AWAIT_USER,
     stations.FINALIZE,
     "__end__",

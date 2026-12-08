@@ -6,13 +6,11 @@ config:
     htmlLabels: true
 ---
 flowchart TD
-  START([START]) --> intake[intake]
-  intake --> enter_loop[enter_loop]
-  enter_loop --> routePre{{route_after_preprocess}}
+  START([START]) --> enter_loop[enter_loop]
+  enter_loop --> routePre{{route_after_enter}}
 
-  routePre -->|chitchat fast_path| END1([END])
   routePre -->|wired_subagent| delegate[delegate]
-  routePre -->|task| dispatch
+  routePre -->|default| dispatch
 
   delegate -->|finalize| finalize
   delegate -->|Approve handoff| dispatch

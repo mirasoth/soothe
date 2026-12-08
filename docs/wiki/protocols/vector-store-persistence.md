@@ -9,11 +9,10 @@ description: >-
 
 # VectorStoreProtocol & AsyncPersistStore
 
-**RFCs**: RFC-000 Module 8 (VectorStore), [RFC-300](../../specs/archive/RFC-300-context-memory-protocols.md) (PersistStore, archived)
-**Locations**:
-- `packages/soothe-sdk/src/soothe_sdk/protocols/vector_store.py`
-- `packages/soothe-sdk/src/soothe_sdk/protocols/persistence.py`
-**Re-exported from**: `packages/soothe/src/soothe/protocols/`
+**RFCs**: RFC-000 Module 8 (VectorStore), [RFC-300](../../../.platonic/archive/specs/RFC-300-context-memory-protocols.md) (PersistStore, archived)
+**Locations** (soothe-nano, PyPI):
+- `soothe_nano/protocols/vector_store.py`
+- `soothe_nano/protocols/persistence.py`
 **Status**: Implemented
 
 ## What These Protocols Are
@@ -23,7 +22,7 @@ These two protocols form Soothe's **persistence layer**:
 1. **`VectorStoreProtocol`** — async vector database abstraction for semantic search (store embeddings, retrieve by similarity).
 2. **`AsyncPersistStore`** — async key-value persistence for structured data (save/load/delete by key, with namespaces).
 
-Both are defined in the SDK package (`soothe_sdk`) for reusability and implemented by multiple backends in the main `soothe` package. Both are fully async — no synchronous variants exist.
+Both are defined in the `soothe-nano` package (`soothe_nano.protocols`) for reuse across the host, daemon, and clients, and implemented by multiple backends in the main `soothe` package. Both are fully async — no synchronous variants exist.
 
 ## VectorStoreProtocol
 
@@ -168,7 +167,7 @@ Resolved via `resolve_vector_store(config)` and `resolve_persist_store(config, n
 ## Specification Reference
 
 - **RFC-000**: System Conceptual Design (Module 8: VectorStore)
-- **[RFC-300](../../specs/archive/RFC-300-context-memory-protocols.md)**: Context and Memory Architecture Design (PersistStore, archived)
+- **[RFC-300](../../../.platonic/archive/specs/RFC-300-context-memory-protocols.md)**: Context and Memory Architecture Design (PersistStore, archived)
 - **RFC-802**: Persistence Architecture Refactor (multi-database)
 - **RFC-801**: SQLite Backend
 

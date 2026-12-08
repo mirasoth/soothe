@@ -39,8 +39,8 @@ mermaid:
   version: "10.4.0"
 
 # Exclude internal-only directories from the published site
+# (.platonic/ lives outside the docs/ site source and is not published)
 exclude:
-  - "specs/"
   - "impl/"
   - "drafts/"
   - "archive/"

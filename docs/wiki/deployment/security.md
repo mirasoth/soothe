@@ -552,7 +552,7 @@ security:
 
 Every rule hit then degrades to an audited `risk_hint` — `command.dangerous.rm_root`
 / `sudo_rm_rf` / device writes / daemon self-protection included: the tool layer
-allows it with a warning, and the autopilot gate routes it to the veritas
+allows it with a warning, and the auto-mode gate routes it to the veritas
 judgment leg instead of the deterministic inline reject. User-configured
 `tool_approval.deny_rules` stay absolute in every posture.
 

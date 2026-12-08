@@ -17,7 +17,6 @@ config:
 ---
 graph TD;
 	__start__([<p>__start__</p>]):::first
-	intake(intake)
 	enter_loop(enter_loop)
 	delegate(delegate)
 	dispatch(dispatch)
@@ -25,14 +24,13 @@ graph TD;
 	record_progress(record_progress)
 	reconcile(reconcile)
 	root_eval(root_eval)
+	plan_review(plan_review)
 	await_user(await_user)
 	finalize(finalize)
 	__end__([<p>__end__</p>]):::last
-	__start__ --> intake;
-	intake --> enter_loop;
+	__start__ --> enter_loop;
 	enter_loop -.-> delegate;
 	enter_loop -.-> dispatch;
-	enter_loop -.-> __end__;
 	delegate -.-> dispatch;
 	delegate -.-> await_user;
 	delegate -.-> finalize;
@@ -42,21 +40,26 @@ graph TD;
 	dispatch -.-> __end__;
 	execute -.-> record_progress;
 	execute -.-> await_user;
-	execute -.-> __end__;
+	execute -.-> finalize;
 	record_progress -.-> reconcile;
 	record_progress -.-> finalize;
-	record_progress -.-> __end__;
 	reconcile -.-> dispatch;
 	reconcile -.-> root_eval;
 	root_eval -.-> dispatch;
+	root_eval -.-> plan_review;
 	root_eval -.-> finalize;
+	plan_review -.-> await_user;
+	plan_review -.-> finalize;
+	plan_review -.-> __end__;
 	await_user -.-> delegate;
 	await_user -.-> dispatch;
 	await_user -.-> execute;
+	await_user -.-> plan_review;
+	await_user -.-> finalize;
 	await_user -.-> __end__;
 	finalize --> __end__;
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0
 	classDef last fill:#bfb6fc
-	linkStyle 4,8,11,14,17,25 stroke:#b0bec5,stroke-width:1px
-	linkStyle 26 stroke:#0288d1,stroke-width:2px
+	linkStyle 6,9,22,28 stroke:#b0bec5,stroke-width:1px
+	linkStyle 29 stroke:#0288d1,stroke-width:2px

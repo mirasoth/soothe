@@ -16,10 +16,10 @@ Protocol-orchestrated agent runner for thread lifecycle and event streaming.
 
 SootheRunner (`soothe.runner`) is the top-level execution coordinator. It wraps `create_soothe_agent()` with protocol pre/post-processing and yields the canonical event stream — the `(namespace, mode, data)` tuples extended with `soothe.*` custom events for protocol observability.
 
-The runner is where all the layers meet: it resolves the checkpointer, creates the CoreAgent, runs intent classification, dispatches to StrangeLoop, and handles thread/workspace lifecycle. It's the single entry point for protocol-orchestrated execution.
+The runner is where all the layers meet: it resolves the checkpointer, creates the CoreAgent, dispatches to StrangeLoop, and handles thread/workspace lifecycle. It's the single entry point for protocol-orchestrated execution.
 
-**RFC**: [RFC-001](../../specs/RFC-001-core-modules-architecture.md)
-**Source**: `packages/soothe/src/soothe/runner/__init__.py`, `_runner_phases.py`, `_runner_strange_loop.py`, `_runner_autopilot_worker.py`, `_runner_checkpoint.py`
+**RFC**: [RFC-001](../../../.platonic/specs/RFC-001-core-modules-architecture.md)
+**Source**: `packages/soothe/src/soothe/runner/__init__.py`, `_runner_phases.py`, `_runner_strange_loop.py`, `_runner_shared.py`, `_thread_manager.py`
 
 ---
 
@@ -30,9 +30,7 @@ SootheRunner is composed of four focused mixins rather than a monolithic class:
 | Mixin | Responsibility |
 |-------|---------------|
 | `PhasesMixin` | Pre-stream helpers: thread creation/resumption, workspace resolution, policy validation |
-| `StrangeLoopMixin` | StrangeLoop execution: the agentic loop (RFC-201) |
-| `AutopilotWorkerMixin` | Single-goal worker entry (RFC-222 revised) |
-| `CheckpointMixin` | Progressive checkpointing, artifact storage, report generation |
+| `StrangeLoopMixin` | StrangeLoop execution: the agentic loop (RFC-201), including the daemon-dispatched single-goal path (`autopilot_job`) |
 
 This decomposition keeps each concern in a testable, readable file. The runner itself is just the composition point — `__init__` wires everything together.
 
@@ -46,12 +44,12 @@ When you call `runner.run(query)`, execution flows through three phases:
 
 1. **Thread creation/resumption** — generates or restores a thread ID for state persistence.
 2. **Workspace resolution** — resolves the thread-specific workspace path (RFC-103) via `resolve_workspace_for_stream()`.
-3. **Intent classification** — the `IntentClassifier` (using the `fast` model) classifies the query to route execution (e.g., `quiz` short-circuits, `agentic` goes to StrangeLoop).
+3. **Routing classification** — a client-forced `intake_scope` (`minimal`/`simple`/`complex`) and/or `preferred_subagent` (slash routing) are mapped onto `RoutingClassification` for StrangeLoop. Unforced turns stay `None` — the decompose gate decides. There is no pre-loop intent classifier (deleted by IG-SLP-010).
 4. **Checkpointer initialization** — if using PostgreSQL, the checkpointer is lazily created from the shared pool in async context.
 
 ### Agentic Loop Phase
 
-Delegates to StrangeLoop (RFC-201) for the Plan → Execute iterative refinement loop. The runner passes execution hints (workspace, intent, routing classification) through `config.configurable`. StrangeLoop yields progress events; the runner forwards them as `soothe.*` custom events.
+Delegates to StrangeLoop (RFC-201) for the Plan → Execute iterative refinement loop. The runner passes execution hints (workspace, routing classification) through `config.configurable`. StrangeLoop yields progress events; the runner forwards them as `soothe.*` custom events.
 
 ### Post-Stream Phase
 
@@ -71,11 +69,14 @@ The runner also has a `materialize_hook` that ensures the checkpointer is initia
 
 ---
 
-## Intent Classification — Always Enabled
+## Intent Classification — Removed
 
-Intent classification (IG-226) is **always enabled** when a `fast` model is available. The runner creates an `IntentClassifier` in `__init__` using the fast model. If the fast model can't be created, classification is disabled with a warning — execution proceeds without routing optimization.
-
-The classifier determines whether a query is a `quiz` (short-answer, short-circuited by the runner), `agentic` (goes to StrangeLoop), or other intent types. This classification is passed to StrangeLoop and CoreAgent middleware.
+The pre-loop `IntentClassifier` stack (IG-226) was **deleted** by IG-SLP-010
+(commit `0cd352e4b`): every user input now enters the StrangeLoop agent loop.
+Conversational turns finish as a toolless single leaf and stream out through
+LEDGER_DIRECT with a structural ROOT_EVAL skip; task turns run the normal
+DISPATCH ⇄ EXECUTE stem. The `fast` model role stays — decompose, eval, and
+clarification still use it.
 
 ---
 
@@ -105,15 +106,13 @@ agent:
       step_parallelism: ...
 ```
 
-This controls parallelism within a single StrangeLoop — plan steps, subagents, and a runner-local LLM call budget. Goal fan-out across workers is `agent.autopilot.max_parallel_goals`.
+This controls parallelism within a single StrangeLoop — plan steps, subagents, and a runner-local LLM call budget. Goal fan-out across workers is governed by the rail engine (`engine_max_parallel_goals` on builtin rails).
 
 ---
 
-## Autopilot Worker Path (RFC-222)
+## Rail-Governed Goal Path
 
-The legacy in-process autonomous multi-goal loop has been **removed** (RFC-222 Phase D). Autopilot is now daemon-owned. Goals dispatched by the daemon arrive through `LoopRunRequest.autopilot_job` and route to the single-goal worker path (`run_autopilot_worker`).
-
-This means the runner no longer manages multi-goal orchestration internally — that's the daemon's job. The runner executes one goal at a time via StrangeLoop and reports back.
+The legacy in-process autonomous multi-goal loop and the standalone `soothe-autopilot` package have been **removed**. Rail-governed goals run loop-native: the daemon dispatches them through `LoopRunRequest.autopilot_job` (a `GoalDispatchEnvelope` binding a `LoopRailInterpreter`), and the runner executes one goal at a time via StrangeLoop and reports back.
 
 ---
 
@@ -121,9 +120,9 @@ This means the runner no longer manages multi-goal orchestration internally — 
 
 The runner resolves multiple model instances for different purposes:
 
-- **`fast`** — intent classification (falls back to disabled if unavailable)
+- **`fast`** — decompose gate, eval, and clarification classification (falls back to disabled if unavailable)
 - **`think`** — consensus loop for goal validation (RFC-204); if unavailable, completed goals fail consensus so host recovery can act (not operator suspend)
-- **`default`** — quiz fallback and planner resolution
+- **`default`** — CoreAgent execution and planner resolution
 
 Each model is created in a try/except — if a role isn't configured, the runner degrades gracefully rather than failing at startup.
 
@@ -168,7 +167,7 @@ Custom events are built via `custom_event(data)` from the event system. See [Eve
 ## Gotchas
 
 - **PostgreSQL / SQLite require `cleanup()`** — without `runner.cleanup()`, PostgreSQL leaks pool connections and SQLite leaves an ``aiosqlite`` non-daemon thread that can prevent process exit.
-- **Intent classification needs the `fast` model** — without it, all queries go through the agentic loop, including simple questions that could be answered directly.
+- **`fast` model unavailability degrades in-loop classification** — decompose/eval/clarification classification falls back to disabled; queries still run through the agentic loop (no routing loss since intake classification removal).
 - **The consensus model (`think`) affects goal validation** — if unavailable, consensus fails the goal (host recovery) rather than parking it for an operator.
 - **Thread workspace is per-stream** — `resolve_workspace_for_stream()` resolves a workspace for each stream, not globally. Anonymous users get ephemeral TEMP workspaces.
 
@@ -181,4 +180,4 @@ Custom events are built via `custom_event(data)` from the event system. See [Eve
 - **[Protocol Resolver](resolver.md)** — protocol/checkpointer wiring
 - **[Event System](events.md)** — the event stream
 - **[Workspace Management](workspace.md)** — workspace resolution
-- **[RFC-001](../../specs/RFC-001-core-modules-architecture.md)** — architecture spec
+- **[RFC-001](../../../.platonic/specs/RFC-001-core-modules-architecture.md)** — architecture spec

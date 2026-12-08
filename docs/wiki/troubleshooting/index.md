@@ -14,21 +14,9 @@ canonical: troubleshooting/index.md
 Diagnostic guides and solutions for common issues, errors, and debugging techniques in Soothe.
 
 > **Canonical hub.** The root `troubleshooting.md` is a redirect to this page.
-> Content from the legacy root file has been merged here.
+> For deep debugging, see the [Debug Guide](../howto_debug.md) — log file locations, verbose output, and diagnostic strategies.
 
 ---
-
-## Guides
-
-### 1. [Debug Guide](../howto_debug.md)
-- Comprehensive debugging guide for agents and daemon
-- Log file locations, verbose output, and diagnostic strategies
-
----
-
-## Troubleshooting Guide
-
-Solutions to common issues with Soothe.
 
 ## API Key Issues
 
@@ -153,9 +141,27 @@ curl -H "Authorization: Bearer your-jwt-token" \
 
 **Error**: `CORS policy blocked` in the client developer tools
 
-**Solution**: This is handled by the reverse proxy, not Soothe directly.
+**Solution**: CORS is handled at two layers:
 
-**nginx configuration**:
+1. **Soothe-side** — add your origin to allowed CORS origins in `~/.soothe/config/daemon.yml`, then restart the daemon:
+
+```yaml
+transports:
+  websocket:
+    enabled: true
+    cors_origins:
+      - "http://localhost:*"
+      - "http://127.0.0.1:*"
+      - "http://myapp.example.com"  # Your origin
+```
+
+```bash
+soothed stop
+soothed start
+```
+
+2. **Reverse-proxy-side** (when Soothe sits behind nginx/Caddy) — set the CORS headers there:
+
 ```nginx
 location / {
     add_header Access-Control-Allow-Origin "https://your-app.example.com";
@@ -170,45 +176,7 @@ location / {
 }
 ```
 
-**Caddy configuration**:
-```
-soothe.example.com {
-    @websocket {
-        header Connection *Upgrade*
-        header Upgrade websocket
-    }
-
-    handle @websocket {
-        reverse_proxy localhost:8765
-    }
-}
-```
-
-## CORS Errors
-
-### Error: CORS policy blocked
-
-**Error**: `CORS policy blocked` in the client developer tools
-
-**Solution**: Add your origin to allowed CORS origins:
-
-```yaml
-# ~/.soothe/config/daemon.yml
-transports:
-  websocket:
-    enabled: true
-    cors_origins:
-      - "http://localhost:*"
-      - "http://127.0.0.1:*"
-      - "http://myapp.example.com"  # Your origin
-```
-
-Restart daemon after updating:
-
-```bash
-soothed stop
-soothed start
-```
+See [Multi-Transport Setup](../multi-transport.md#cors-configuration) for details.
 
 ## Daemon Issues
 
@@ -272,7 +240,7 @@ kill -9 <pid>  # If needed
 
 **Symptoms**: Daemon log shows `request timeout (1209600s)` or `RuntimeError: Request exceeded 1209600s timeout`; step marked `cancelled`; goal did not complete.
 
-**Cause**: The turn exceeded `thread_pool.request_timeout_seconds` (default **14 days**). Autopilot dispatches use the parallel `agent.autopilot.goal_deadline_seconds` knob (same default).
+**Cause**: The turn exceeded `thread_pool.request_timeout_seconds` (default **14 days**).
 
 **Solution**:
 
@@ -282,8 +250,7 @@ kill -9 <pid>  # If needed
    thread_pool:
      request_timeout_seconds: 0  # no timeout
    ```
-3. For autopilot-only workloads, adjust `agent.autopilot.goal_deadline_seconds` in `nano.yml` (`null` disables).
-4. Restart daemon after config changes: `soothed stop && soothed start`
+3. Restart daemon after config changes: `soothed stop && soothed start`
 
 See [Production Setup — Request timeouts](../deployment/production-setup.md#request-timeouts).
 
@@ -359,8 +326,10 @@ providers:
     provider_type: openai
     api_key: "${OPENAI_API_KEY}"
 
-router:
-  default: "openai:gpt-4o-mini"  # "openai" matches provider name
+router_profiles:
+  - name: default
+    router:
+      default: "openai:gpt-4o-mini"  # "openai" matches provider name
 ```
 
 ### Error: Model not found
@@ -384,10 +353,12 @@ providers:
 **Solution**:
 
 1. Check network latency
-2. Use smaller model for simple tasks:
+2. Route simple tasks to a smaller model via a `fast` role in your active `router_profiles` entry:
 ```yaml
-router:
-  fast: "openai:gpt-4o-mini"
+router_profiles:
+  - name: default
+    router:
+      fast: "openai:gpt-4o-mini"
 ```
 
 3. Stabilize the cacheable prefix (RFC-214): keep workspace blocks and tool schemas
@@ -413,48 +384,15 @@ soothe loop prune abc123 --dry-run
 
 ## Debug Mode
 
-For comprehensive debugging instructions, see the [Debug Guide](../howto_debug.md).
-
-Enable verbose logging to diagnose issues:
-
-```bash
-export SOOTHE_DEBUG=true
-soothe
-```
-
-For daemon-specific logging:
-
-```bash
-export SOOTHE_DEBUG=true
-soothed start
-```
-
-Or in YAML:
-
-```yaml
-debug: true
-```
-
-### Key Debug Features
-
-The debug guide covers:
-
-- **Log locations**: `~/.soothe/logs/`, `~/.soothe/runs/`
-- **Enable debug logs**: Environment variables and config files
-- **Monitor logs in real-time**: `tail -f` commands for daemon, CLI, and thread logs
-- **LLM tracing**: Debug model behavior with request/response logging
-- **Verbosity levels**: Understand TUI event filtering (quiet/normal/debug)
-- **Common workflows**: Debug agent behavior, LLM issues, connection, subagents, protocols
-- **Performance profiling**: Analyze agent performance from logs
+Enable verbose logging with `SOOTHE_DEBUG=true` (CLI or `soothed start`) or `debug: true` in YAML. The [Debug Guide](../howto_debug.md) covers log locations (`~/.soothe/logs/`, `~/.soothe/runs/`), real-time log monitoring, LLM tracing, TUI verbosity levels, and performance profiling.
 
 ## Getting Help
 
 1. Use `/help` in the TUI to see available commands
-2. Check the [Debug Guide](../howto_debug.md) for comprehensive debugging instructions
-3. Check logs: `~/.soothe/logs/soothed.log`, `~/.soothe/logs/soothe.log`, `~/.soothe/logs/soothe-cli.log`
-4. Review configuration: check `~/.soothe/config/nano.yml`
-5. Check the [documentation](../) for detailed guides
-6. Review RFCs and implementation guides in `.platonic/specs/` and `.platonic/impl/`
+2. Check logs: `~/.soothe/logs/soothed.log`, `~/.soothe/logs/soothe.log`, `~/.soothe/logs/soothe-cli.log`
+3. Review configuration: `~/.soothe/config/nano.yml`
+4. Check the [documentation](../) and the [Debug Guide](../howto_debug.md)
+5. Review RFCs and implementation guides in `.platonic/specs/` and `.platonic/impl/`
 
 ## Related Guides
 
