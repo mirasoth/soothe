@@ -7,32 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.13] - 2026-12-08
+
 ### Added
 
-- Steps cut short mid-turn — tool budget trip, identical-repeat breaker, no-progress watchdog — now record which tool calls were abandoned: the step outcome carries `budget_cut_pending_tool_calls` naming the unanswered tool-call ids, on both success and failure record paths.
-- Persist a detailed completion report for each finished execute step in the CE ledger (`step_report`), generated in the same fast-model call as the TUI summary line and capped by `agent.loop.step_completion_report_max_chars` (default 10000).
-- Ledger compaction is now durable by default: evicted entries move to an archive that persistence snapshots include ahead of the live list, capped by the new `agent.loop.ledger_max_archived_entries` (default 2000; `0` keeps the archive unbounded).
+- Persist a detailed completion report for each finished execute step in the CE ledger (`step_report`), capped by `agent.loop.step_completion_report_max_chars` (default 10000).
+- Ledger compaction now archives evicted entries durably, capped by `agent.loop.ledger_max_archived_entries` (default 2000; `0` = unbounded).
+- Steps cut short by a tool budget, repeat breaker or watchdog record the abandoned tool-call ids in `budget_cut_pending_tool_calls`.
 
 ### Changed
 
-- Internal naming pass over the step-execution chain (no behavior change): verbose private helpers whose names restate module or phase context were shortened — e.g. the step runner, stream collector, and wave runner are now `_run_step` / `_collect_stream` / `_run_wave`, the resumable CoreAgent stream is `_resumable_stream`, the projection builders drop their `execute_step`/`for_projection` qualifiers, and the recoverable-network predicates in `sloop/utils/network_errors.py` are `is_transient_error` / `format_transient_error`. Public API surface, wire events, config keys and ledger phases are untouched.
-- Tool calls executed inside subagents and compiled subgraphs now draw down the per-step tool budget by default (opt out with `agent.loop.tool_budget_count_subgraph: false`): subgraph results share outcome, payload and breaker tracking with main results, their outcomes participate in the all-tools-failed step gate, and the cumulative per-goal spend counts them.
-- Eval steps bind step-scoped coverage-verdict/proposal/clarification sinks instead of executor-level shared lists, so parallel or sequential evals can never read each other's verdicts; a wave chunk with more than one eval step logs a scheduler warning.
-- Failure severity has exactly one classifier (`classify_error_severity` in the new `step_failure` module): the step collector is the only classification site, an escaped raw exception in a parallel wave finalizes as a single `fatal` record without retry, and the station routes on `StepExecutionRecord.error_type` verbatim.
-- The prior-progress hint is computed from structural counts only (failures, tool calls, evidence excerpts); the English keyword/glyph matcher behind it is gone.
-- The executor god-file loses its budget and failure families: `_ActStreamBudget`, the identical-repeat key and the budget-charge arithmetic move to `stream_budget.py`, and the classification/signature/error-text family to `step_failure.py`, with no behavior change.
-- Per-complexity tool budget tiers (`agent.loop.tool_call_budget_by_complexity`) now scale with expected work — minimal 100 / simple 300 / complex 500 — instead of the flat 500 across all tiers. The complex tier keeps the full 500 headroom of `agent.loop.max_tool_calls_per_step` (still the fallback for unknown-complexity steps), so long-running complex steps are unaffected, while trivial and moderate steps stop earlier.
-- Parallel execute waves record each step's ledger pair the moment the step finishes (completion order) instead of in a wave-end batch: a wave that cancels or interrupts mid-flight keeps the evidence of already-finished steps, and a clarification-paused step no longer records a second pair on resume.
-- Step-completion report calls no longer stall the live-event drain of a parallel wave: the fast-model report for each finished step is awaited only after all sibling activity has been consumed, so tool and subagent events keep flowing while reports are pending; the detailed report is backfilled onto its already-recorded ledger row afterwards.
-- Execute-step dispatches cache CoreAgent checkpoint message ids per thread, cutting steady-state checkpoint reads from two per step to one; the cache refreshes from each dispatch's post-stream state read and is dropped when a clarification resume re-enters a possibly externally-mutated checkpoint.
-- The step envelope is composed once per dispatch and reused byte-identically by the ledger pair and the completion-report pair, and the identical-repeat breaker compares tool arguments via a structural key with digest-collapsed oversized values instead of serializing the full argument JSON on every tool result.
+- Raise the `soothe-nano` floor to `>=2.1.14`, so workspace backend caches follow the calling event loop and multi-worker hosts stop failing edits with "bound to a different event loop".
+- Per-complexity tool budgets now scale with expected work: minimal 100 / simple 300 / complex 500 (was a flat 500).
+- Tool calls in subagents and compiled subgraphs now count against the per-step budget by default (`agent.loop.tool_budget_count_subgraph: false` to opt out).
+- Parallel execute waves record each step's ledger pair at completion, so cancelled waves keep finished-step evidence and clarification resumes don't double-record.
+- Eval steps bind step-scoped coverage sinks so concurrent evals cannot read each other's verdicts.
+- Execute dispatch caches checkpoint message ids per thread, cutting steady-state checkpoint reads from two per step to one.
+- Step-completion reports no longer stall live event flow in parallel waves; the report is backfilled after sibling activity drains.
+- Failure severity now has one classifier: escaped raw exceptions in a parallel wave finalize as one fatal record without retry.
+- Prior-progress hints use structural counts only, without keyword or glyph matching.
 
 ### Fixed
 
-- Execute-namespace tool messages arriving in tuple stream form are no longer processed twice: the step-level aggregation path previously counted each result once as main-graph traffic and again in the namespaced loop, double-appending the message and inflating token metrics and subgraph counts.
-- Execute-step streamed assistant text no longer renders with mid-word line breaks: the executor's stream collector concatenated AI token deltas with newline separators (as if they were content blocks), so a word split across deltas (e.g. `the L\nLM`) broke mid-word, and hop tails merged without any separator (`processed.Now let me`). Deltas from the same stream source now concatenate directly; tool outputs and dict frames keep newline separation, and CoreAgent hop boundaries (ToolMessages) insert a paragraph separator.
-- Step-completion cognition cards and step-card detail panels now separate the title summary from the associated agent message with a blank line: the reason-card's last-agent-message branch renders one leading blank row below the title, and the step card's detail panel gains a one-row top margin, so the message body no longer visually merges into the title line.
-- Steps cut short by the tool budget no longer leave raw truncated tool payload lines in the ledger's final assistant text: the canonical text is resolved once per step across continuation merges, and collector-recorded tool payload lines are stripped from the fallback buffer.
+- Streamed assistant text no longer breaks words mid-token or merges hop tails without separators.
+- Namespaced tool messages are no longer double-counted, which had inflated token metrics and subgraph counts.
+- Budget-cut steps no longer leave raw truncated tool payload lines in the ledger's final assistant text.
+- Cognition cards and step detail panels separate the title summary from the agent message with a blank line.
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.4.12...v1.4.13
 
 ## [1.4.12] - 2026-12-07
 
