@@ -10,7 +10,6 @@ from soothe.wire.codec import ConnectionInitParams as _SdkConnectionInitParams
 __all__ = [
     # Base
     "ParamsBase",
-    "EmptyParams",
     # Loop RPC
     "LoopNewParams",
     "LoopGetParams",
@@ -25,6 +24,8 @@ __all__ = [
     "LoopSetClarificationModeParams",
     "LoopDetachParams",
     "LoopFollowOnParams",
+    "LoopHistoryFetchParams",
+    "StreamResumeParams",
     # Job RPC
     "JobCreateParams",
     "JobStatusParams",
@@ -53,6 +54,8 @@ __all__ = [
     "SubscribeParams",
     "ConnectionInitParams",
     "DisconnectParams",
+    "DeliveryAckParams",
+    "DaemonInfoParams",
     "PingParams",
     "PongParams",
     # Cron RPC (RFC-229)
@@ -219,14 +222,14 @@ class LoopFollowOnParams(ParamsBase):
     """Params for method=loop_follow_on, type=notification.
 
     Confirms or dismisses a parked user-confirmed handoff. The handler
-    normalizes `as_mode` (agent default); the wire model only enforces
-    the required identifiers and action vocabulary.
+    normalizes `as_mode` (agent default); the wire model enforces the
+    required identifiers and the action/mode vocabularies.
     """
 
     loop_id: str = Field(..., min_length=1)
     follow_on_id: str = Field(..., min_length=1)
     action: Literal["confirm", "dismiss"]
-    as_mode: str | None = None
+    as_mode: Literal["agent", "plan"] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -429,6 +432,10 @@ class DeliveryAckParams(ParamsBase):
     seq: int = Field(..., ge=0)
 
 
+class DaemonInfoParams(EmptyParams):
+    """Params for method=daemon_info, type=request (no required fields)."""
+
+
 class PingParams(EmptyParams):
     """Params for type=ping (no required fields)."""
 
@@ -512,6 +519,7 @@ PARAMS_REGISTRY: dict[tuple[str, str | None], type[BaseModel]] = {
     ("request", "job_dag"): JobDagParams,
     ("request", "job_guidance"): JobGuidanceParams,
     ("request", "daemon_status"): DaemonStatusParams,
+    ("request", "daemon_info"): DaemonInfoParams,
     ("request", "daemon_shutdown"): DaemonShutdownParams,
     ("request", "config_get"): ConfigGetParams,
     ("request", "config_reload"): ConfigReloadParams,

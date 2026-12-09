@@ -251,7 +251,10 @@ class _MockDaemon:
         """Build a mock loop input dispatcher."""
         from types import SimpleNamespace
 
+        self._enqueued: list[tuple[str, dict[str, Any]]] = []
+
         async def _enqueue(loop_id, payload):
+            self._enqueued.append((loop_id, payload))
             msg = {
                 "type": "ai",
                 "content": payload.get("content", ""),
@@ -1493,6 +1496,43 @@ async def test_batch_request_response(mock_server: _MockDaemonServer) -> None:
                 assert "running" in r["result"]
             elif r["id"] == "batch-2":
                 assert "loops" in r["result"]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_loop_follow_on_notification_reaches_dispatcher(
+    mock_server: _MockDaemonServer,
+) -> None:
+    """The follow-on notification survives the transport boundary and stays fire-and-forget.
+
+    Exercises validate_message → router.dispatch → _handle_loop_follow_on →
+    dispatcher.enqueue over a real WebSocket, then asserts no response or error
+    frame leaks back to the client.
+    """
+    client = await _connect_and_handshake(mock_server)
+    try:
+        await client.notify(
+            "loop_follow_on",
+            {
+                "loop_id": "loop-1",
+                "follow_on_id": "fol-1",
+                "action": "confirm",
+                "as_mode": "plan",
+            },
+        )
+        deadline = asyncio.get_running_loop().time() + 2.0
+        while not mock_server.daemon._enqueued and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.02)
+        assert len(mock_server.daemon._enqueued) == 1
+        loop_id, payload = mock_server.daemon._enqueued[0]
+        assert loop_id == "loop-1"
+        assert payload["type"] == "follow_on_confirm"
+        assert payload["follow_on_id"] == "fol-1"
+        assert payload["as_mode"] == "plan"
+
+        await asyncio.sleep(0.2)
+        assert not any(m.get("type") in ("response", "error") for _, m in mock_server.daemon._sent)
     finally:
         await client.close()
 

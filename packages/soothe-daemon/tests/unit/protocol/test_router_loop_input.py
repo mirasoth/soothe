@@ -436,13 +436,10 @@ def test_loop_follow_on_handler_requires_shape() -> None:
 
         _handle_loop_follow_on = MessageRouter._handle_loop_follow_on
 
-        async def _send_response(self, client_id: Any, request_id: Any, payload: Any) -> None:
-            captured["response"] = payload
-
     router = _StubRouter()
     # Missing everything → error response, nothing enqueued.
     asyncio.run(router._handle_loop_follow_on("c1", {}))
-    assert "error" in captured and "response" not in captured
+    assert "error" in captured
 
     # Missing action → error response.
     asyncio.run(
@@ -450,7 +447,7 @@ def test_loop_follow_on_handler_requires_shape() -> None:
     )
     assert "error" in captured
 
-    # Valid shape → queued response + durable dispatcher entry.
+    # Valid shape → durable dispatcher entry, no response (fire-and-forget).
     class _StubDaemonWithDispatch(_StubDaemon):
         _loop_input_dispatcher = SimpleNamespace(enqueue=AsyncMock())
 
@@ -467,7 +464,6 @@ def test_loop_follow_on_handler_requires_shape() -> None:
             },
         )
     )
-    assert captured["response"] == {"queued": True, "action": "confirm"}
     dispatch = router2._daemon._loop_input_dispatcher  # type: ignore[attr-defined]
     dispatch.enqueue.assert_awaited_once()
     loop_id, payload = dispatch.enqueue.await_args.args

@@ -14,15 +14,16 @@ Covers:
 from __future__ import annotations
 
 import inspect
-from types import SimpleNamespace
-from typing import Any
+from types import SimpleNamespace, UnionType
+from typing import Any, Literal, Union, get_args, get_origin
 from unittest.mock import AsyncMock
 
 import pytest
 
 from soothe_daemon.protocol import ErrorCode, MessageRouter
 from soothe_daemon.protocol.error_codes import RpcProtocolError
-from soothe_daemon.protocol.router import PARAMS_REGISTRY
+from soothe_daemon.protocol.router import _METHOD_TO_HANDLER, PARAMS_REGISTRY
+from soothe_daemon.protocol.validation import validate_message
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -65,18 +66,38 @@ def _make_router() -> tuple[MessageRouter, _FakeDaemon]:
 
 
 # ---------------------------------------------------------------------------
+# Derived registry/handler invariant
+# ---------------------------------------------------------------------------
+
+
+def _resolvable_envelope_methods() -> set[str]:
+    """Return envelope method names that resolve to a MessageRouter handler."""
+    handler_methods = {
+        name.removeprefix("_handle_") for name in dir(MessageRouter) if name.startswith("_handle_")
+    }
+    # Override targets are internal handler names, not wire method names.
+    override_targets = {handler.removeprefix("_handle_") for handler in _METHOD_TO_HANDLER.values()}
+    return {
+        method
+        for method in (set(_METHOD_TO_HANDLER) | handler_methods)
+        - override_targets
+        - {"connection_init", "ping", "pong"}
+        if MessageRouter._resolve_handler(method) is not None
+    }
+
+
+# ---------------------------------------------------------------------------
 # HANDLER_REGISTRY completeness
 # ---------------------------------------------------------------------------
 
 
 def test_handler_registry_covers_all_legacy_message_types() -> None:
-    """Every operation that was in the old if-chain must still resolve to a handler.
+    """Control types live in HANDLER_REGISTRY; envelope methods resolve to handlers.
 
-    The daemon now accepts protocol-1 envelopes only. The three control types
+    The daemon accepts protocol-1 envelopes only. The three control types
     (connection_init/ping/pong) live in ``HANDLER_REGISTRY``; every other
     operation is dispatched by envelope ``method`` via ``_resolve_handler()``
-    (the five method-name overrides, or the ``_handle_<method>`` convention).
-    The legacy method names below must each resolve to a real handler method.
+    (the method-name overrides, or the ``_handle_<method>`` convention).
     """
     control_types = {"connection_init", "ping", "pong"}
     registry_keys = set(MessageRouter.HANDLER_REGISTRY.keys())
@@ -84,45 +105,10 @@ def test_handler_registry_covers_all_legacy_message_types() -> None:
         f"HANDLER_REGISTRY must contain exactly the control types: {registry_keys}"
     )
 
-    # Every envelope method must resolve to a handler method on MessageRouter
-    # (via _resolve_handler). The five method-name overrides plus the
-    # ``_handle_<method>`` convention cover every supported operation.
-    envelope_methods = {
-        "slash_command",
-        "rpc_command",
-        "disconnect",
-        "auth",
-        "auth_refresh",
-        "loop_list",
-        "loop_get",
-        "loop_delete",
-        "loop_reattach",
-        "loop_events",
-        "loop_detach",
-        "loop_new",
-        "loop_input",
-        "loop_messages",
-        "loop_state_get",
-        "loop_state_update",
-        "loop_execution_state_fetch",
-        "loop_history_fetch",
-        "stream_resume",
-        "skills_list",
-        "invoke_skill",
-        "models_list",
-        "mcp_status",
-        "daemon_status",
-        "daemon_shutdown",
-        "config_get",
-        "job_create",
-        "job_status",
-        "job_pause",
-        "job_resume",
-        "job_cancel",
-        "job_dag",
-        "job_guidance",
+    # Derived from the handler surface, so a new method cannot silently escape.
+    unresolved = {
+        m for m in _resolvable_envelope_methods() if MessageRouter._resolve_handler(m) is None
     }
-    unresolved = {m for m in envelope_methods if MessageRouter._resolve_handler(m) is None}
     assert not unresolved, f"No handler resolves for envelope methods: {unresolved}"
 
 
@@ -143,6 +129,69 @@ def test_params_registry_covers_all_handler_registry_types() -> None:
         assert (msg_type, None) in PARAMS_REGISTRY, (
             f"No PARAMS_REGISTRY entry for ({msg_type!r}, None)"
         )
+
+
+# ---------------------------------------------------------------------------
+# Derived registry/handler invariant
+# ---------------------------------------------------------------------------
+
+
+def test_params_registry_matches_resolvable_handlers() -> None:
+    """Every resolvable envelope method must be registered, and vice versa.
+
+    Derived from `_METHOD_TO_HANDLER` and the `_handle_<method>` convention so
+    adding a handler without a `PARAMS_REGISTRY` entry (or an entry without a
+    handler) fails here instead of at the transport boundary.
+    """
+    expected = _resolvable_envelope_methods()
+    registered = {method for (_type, method) in PARAMS_REGISTRY if method is not None}
+    assert expected == registered, (
+        f"Unregistered methods (transport boundary will reject): {sorted(expected - registered)}; "
+        f"registry entries with no handler: {sorted(registered - expected)}"
+    )
+
+
+def test_every_registry_key_passes_transport_validation() -> None:
+    """Each registered key must be accepted by `validate_message` at the boundary."""
+    for msg_type, method in PARAMS_REGISTRY:
+        envelope: dict[str, Any] = {"proto": "1", "type": msg_type}
+        if method is not None:
+            envelope["method"] = method
+        envelope["params"] = _valid_params_for(msg_type, method)
+        assert validate_message(envelope) == [], (
+            f"Registered key {(msg_type, method)!r} fails validate_message: "
+            f"{validate_message(envelope)}"
+        )
+
+
+def _sample_value(annotation: Any) -> Any:
+    """Return a value satisfying a required param field's type annotation."""
+    origin = get_origin(annotation)
+    if origin is Literal:
+        return get_args(annotation)[0]
+    if origin in (Union, UnionType):
+        return _sample_value(get_args(annotation)[0])
+    if origin is dict:
+        return {}
+    if origin is list:
+        return []
+    if annotation is str:
+        return "value-1"
+    if annotation is int:
+        return 1
+    if annotation is bool:
+        return True
+    return "value-1"
+
+
+def _valid_params_for(msg_type: str, method: str | None) -> dict[str, Any]:
+    """Build a minimal valid params dict for one registry key from its model."""
+    model = PARAMS_REGISTRY[(msg_type, method)]
+    return {
+        name: _sample_value(field.annotation)
+        for name, field in model.model_fields.items()
+        if field.is_required()
+    }
 
 
 # ---------------------------------------------------------------------------

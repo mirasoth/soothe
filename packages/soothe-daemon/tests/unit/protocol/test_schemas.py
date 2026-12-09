@@ -3,8 +3,7 @@
 Covers:
 - Every params model validates correctly with valid input
 - Field constraints (min_length, ge, etc.) reject invalid input
-- PARAMS_REGISTRY covers all ~37 message types in both legacy flat and
-  envelope (type, method) formats
+- PARAMS_REGISTRY matches the router's resolvable methods (derived, bidirectional)
 - Extra fields are allowed (migration tolerance)
 """
 
@@ -49,11 +48,11 @@ from soothe_daemon.protocol.schemas import (
     LoopStateUpdateParams,
     McpStatusParams,
     ModelsListParams,
-    # Base
     SkillsListParams,
     # Subscription
     SubscribeParams,
 )
+from tests.unit.protocol.test_router_dispatch import _resolvable_envelope_methods
 
 # ---------------------------------------------------------------------------
 # Registry completeness
@@ -61,108 +60,34 @@ from soothe_daemon.protocol.schemas import (
 
 
 class TestParamsRegistryCompleteness:
-    """PARAMS_REGISTRY must cover all ~37 message types."""
+    """PARAMS_REGISTRY must match the router's resolvable methods."""
 
-    # All legacy flat message types that the router dispatches.
-    LEGACY_TYPES = {
-        "connection_init",
-        "ping",
-        "pong",
-        "command",
-        "command_request",
-        "detach",
-        "daemon_ready",
-        "auth",
-        "auth_refresh",
-        "loop_list",
-        "loop_get",
-        "loop_delete",
-        "loop_new",
-        "loop_reattach",
-        "loop_subscribe",
-        "loop_detach",
-        "loop_input",
-        "loop_messages",
-        "loop_state_get",
-        "loop_state_update",
-        "loop_execution_state_fetch",
-        "loop_history_fetch",
-        "skills_list",
-        "invoke_skill",
-        "models_list",
-        "mcp_status",
-        "daemon_status",
-        "daemon_shutdown",
-        "config_get",
-        "job_create",
-        "job_status",
-        "job_pause",
-        "job_resume",
-        "job_cancel",
-        "job_dag",
-        "job_guidance",
-    }
-
-    # All envelope (type, method) pairs per RFC-450 §9.2.
-    ENVELOPE_ENTRIES = {
-        ("request", "loop_list"),
-        ("request", "loop_get"),
-        ("request", "loop_delete"),
-        ("request", "loop_new"),
-        ("request", "loop_reattach"),
-        ("request", "loop_input"),
-        ("request", "loop_messages"),
-        ("request", "loop_state_get"),
-        ("request", "loop_state_update"),
-        ("request", "loop_execution_state_fetch"),
-        ("request", "loop_history_fetch"),
-        ("request", "loop_detach"),
-        ("subscribe", "loop_events"),
-        ("request", "job_create"),
-        ("request", "job_status"),
-        ("request", "job_pause"),
-        ("request", "job_resume"),
-        ("request", "job_cancel"),
-        ("request", "job_dag"),
-        ("request", "job_guidance"),
-        ("request", "daemon_status"),
-        ("request", "daemon_shutdown"),
-        ("request", "config_get"),
-        ("request", "skills_list"),
-        ("request", "invoke_skill"),
-        ("request", "models_list"),
-        ("request", "mcp_status"),
-        ("request", "auth"),
-        ("request", "auth_refresh"),
-        ("notification", "loop_input"),
-        ("notification", "slash_command"),
-        ("notification", "disconnect"),
-        ("request", "rpc_command"),
-        ("connection_init", None),
-        ("ping", None),
-        ("pong", None),
-        ("unsubscribe", None),
-    }
+    # Non-envelope control types use (type, None) keys.
+    CONTROL_TYPES = {"connection_init", "ping", "pong"}
 
     def test_registry_has_control_type_entries(self) -> None:
         """The three non-envelope control types must have (type, None) entries."""
-        for msg_type in ("connection_init", "ping", "pong"):
+        for msg_type in self.CONTROL_TYPES:
             assert (msg_type, None) in PARAMS_REGISTRY, (
                 f"Missing PARAMS_REGISTRY entry for control type ({msg_type!r}, None)"
             )
 
     def test_registry_has_no_legacy_flat_entries(self) -> None:
-        """Legacy flat-form (type, None) entries are removed (envelope-only)."""
-        legacy = self.LEGACY_TYPES - {"connection_init", "ping", "pong"}
-        for msg_type in legacy:
-            assert (msg_type, None) not in PARAMS_REGISTRY, (
-                f"Legacy flat entry ({msg_type!r}, None) should be removed"
-            )
+        """Non-control (type, None) entries are removed (envelope-only)."""
+        for msg_type, method in PARAMS_REGISTRY:
+            if method is None:
+                assert msg_type in self.CONTROL_TYPES or msg_type == "unsubscribe", (
+                    f"Legacy flat entry ({msg_type!r}, None) should be removed"
+                )
 
-    def test_registry_has_all_envelope_entries(self) -> None:
-        """Every envelope (type, method) pair must be registered."""
-        for key in self.ENVELOPE_ENTRIES:
-            assert key in PARAMS_REGISTRY, f"Missing PARAMS_REGISTRY entry for envelope key {key!r}"
+    def test_registry_matches_resolvable_methods(self) -> None:
+        """Registry methods must match the router's resolvable methods in both directions."""
+        expected = _resolvable_envelope_methods()
+        registered = {method for (_type, method) in PARAMS_REGISTRY if method is not None}
+        assert expected == registered, (
+            f"Unregistered methods (transport boundary will reject): {sorted(expected - registered)}; "
+            f"registry entries with no handler: {sorted(registered - expected)}"
+        )
 
     def test_registry_values_are_pydantic_models(self) -> None:
         """Every registry value must be a Pydantic BaseModel subclass."""
@@ -171,12 +96,6 @@ class TestParamsRegistryCompleteness:
         for key, model in PARAMS_REGISTRY.items():
             assert isinstance(model, type), f"{key}: {model!r} is not a class"
             assert issubclass(model, BaseModel), f"{key}: {model!r} is not a BaseModel"
-
-    def test_registry_has_at_least_30_message_types(self) -> None:
-        """The registry must cover all envelope (type, method) pairs + control types."""
-        assert len(PARAMS_REGISTRY) >= 30, (
-            f"PARAMS_REGISTRY has only {len(PARAMS_REGISTRY)} entries; expected >= 30"
-        )
 
     def test_loop_input_registered_for_both_request_and_notification(self) -> None:
         """loop_input must be valid as both request and notification (RFC-450)."""

@@ -460,6 +460,32 @@ class TestEnvelopeFormatValidation:
         assert "action" in joined
         assert "loop_id" in joined
 
+    def test_daemon_info_request_envelope(self) -> None:
+        """The daemon_info RPC must pass the transport boundary (registered key)."""
+        assert (
+            validate_message(
+                {"proto": "1", "type": "request", "method": "daemon_info", "params": {}, "id": "r1"}
+            )
+            == []
+        )
+
+    def test_loop_follow_on_notification_bad_as_mode(self) -> None:
+        """An out-of-vocabulary as_mode is rejected at the boundary, not silently demoted."""
+        errors = validate_message(
+            {
+                "proto": "1",
+                "type": "notification",
+                "method": "loop_follow_on",
+                "params": {
+                    "loop_id": "abc",
+                    "follow_on_id": "fol_1",
+                    "action": "confirm",
+                    "as_mode": "plna",
+                },
+            }
+        )
+        assert any("as_mode" in e for e in errors)
+
     def test_loop_follow_on_notification_bad_action(self) -> None:
         errors = validate_message(
             {

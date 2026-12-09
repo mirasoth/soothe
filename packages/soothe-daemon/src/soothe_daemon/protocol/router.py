@@ -2619,7 +2619,8 @@ class MessageRouter:
 
         Validates the wire shape and enqueues a durable dispatcher entry; the
         loop worker's control-plane branch consumes it without binding a
-        checkpoint or broadcasting ``running``.
+        checkpoint or broadcasting ``running``. Fire-and-forget: no response
+        frame is sent on success, only an error for a malformed payload.
         """
         d = self._daemon
         request_id = msg.get("request_id")
@@ -2648,7 +2649,6 @@ class MessageRouter:
                 "client_id": client_id,
             },
         )
-        await self._send_response(client_id, request_id, {"queued": True, "action": action})
 
     async def _handle_loop_history_fetch(self, client_id: Any, msg: dict[str, Any]) -> None:
         """Return goal display snapshots plus live card tail."""

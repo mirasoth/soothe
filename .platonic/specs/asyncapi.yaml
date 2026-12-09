@@ -110,6 +110,7 @@ channels:
           - $ref: '#/components/messages/autopilotTopRequest'
           # Notifications
           - $ref: '#/components/messages/loopInputNotification'
+          - $ref: '#/components/messages/loopFollowOnNotification'
           - $ref: '#/components/messages/slashCommandNotification'
           - $ref: '#/components/messages/disconnectNotification'
           - $ref: '#/components/messages/deliveryAckNotification'
@@ -826,6 +827,28 @@ components:
     disconnectParams:
       type: object
       description: No required fields
+
+    # Follow-on handoff params
+    loopFollowOnParams:
+      type: object
+      required: [loop_id, follow_on_id, action]
+      properties:
+        loop_id:
+          type: string
+          minLength: 1
+          description: Loop holding the parked handoff
+        follow_on_id:
+          type: string
+          minLength: 1
+          description: Handoff identifier minted by the engine
+        action:
+          type: string
+          enum: [confirm, dismiss]
+          description: Confirm the handoff or dismiss the parked option
+        as_mode:
+          type: string
+          enum: [agent, plan]
+          description: Mode for the confirmed goal; defaults to agent
 
     # Delivery ack params (IG-556 stream termination drain)
     deliveryAckParams:
@@ -1841,6 +1864,21 @@ components:
                 $ref: '#/components/schemas/loopInputParams'
               receipt:
                 type: string
+
+    loopFollowOnNotification:
+      title: Confirm or dismiss a follow-on handoff
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/baseEnvelope'
+          - type: object
+            required: [method, params]
+            properties:
+              type:
+                const: notification
+              method:
+                const: loop_follow_on
+              params:
+                $ref: '#/components/schemas/loopFollowOnParams'
 
     slashCommandNotification:
       title: Slash command
