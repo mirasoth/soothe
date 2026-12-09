@@ -24,6 +24,7 @@ __all__ = [
     "LoopExecutionStateFetchParams",
     "LoopSetClarificationModeParams",
     "LoopDetachParams",
+    "LoopFollowOnParams",
     # Job RPC
     "JobCreateParams",
     "JobStatusParams",
@@ -212,6 +213,20 @@ class LoopDetachParams(ParamsBase):
     """Params for method=loop_detach, type=request."""
 
     loop_id: str = Field(..., min_length=1)
+
+
+class LoopFollowOnParams(ParamsBase):
+    """Params for method=loop_follow_on, type=notification.
+
+    Confirms or dismisses a parked user-confirmed handoff. The handler
+    normalizes `as_mode` (agent default); the wire model only enforces
+    the required identifiers and action vocabulary.
+    """
+
+    loop_id: str = Field(..., min_length=1)
+    follow_on_id: str = Field(..., min_length=1)
+    action: Literal["confirm", "dismiss"]
+    as_mode: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -508,6 +523,7 @@ PARAMS_REGISTRY: dict[tuple[str, str | None], type[BaseModel]] = {
     ("request", "auth_refresh"): AuthRefreshParams,
     ("request", "rpc_command"): CommandRequestParams,
     ("notification", "slash_command"): CommandParams,
+    ("notification", "loop_follow_on"): LoopFollowOnParams,
     ("notification", "disconnect"): DisconnectParams,
     ("notification", "delivery_ack"): DeliveryAckParams,
     ("subscribe", "loop_events"): SubscribeParams,

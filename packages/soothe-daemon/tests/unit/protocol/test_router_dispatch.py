@@ -367,6 +367,68 @@ async def test_dispatch_unwraps_notification_disconnect_to_detach() -> None:
 
 
 @pytest.mark.asyncio
+async def test_dispatch_routes_loop_follow_on_notification() -> None:
+    """A ``loop_follow_on`` notification passes validation and reaches the handler.
+
+    Regression guard for the missing PARAMS_REGISTRY entry: the transport
+    boundary rejected the notification with INVALID_PARAMS before the
+    handler could run, and the stale error reply killed the next turn.
+    """
+    router, daemon = _make_router()
+    called: list[dict[str, Any]] = []
+
+    async def _stub_handler(client_id, msg):
+        called.append(msg)
+
+    router._handle_loop_follow_on = _stub_handler  # type: ignore[method-assign]
+
+    await router.dispatch(
+        "client-1",
+        {
+            "proto": "1",
+            "type": "notification",
+            "method": "loop_follow_on",
+            "params": {
+                "loop_id": "loop-1",
+                "follow_on_id": "fol_abc123",
+                "action": "confirm",
+                "as_mode": "plan",
+            },
+        },
+    )
+    assert len(called) == 1
+    assert called[0]["type"] == "loop_follow_on"
+    assert called[0]["loop_id"] == "loop-1"
+    assert called[0]["follow_on_id"] == "fol_abc123"
+    assert called[0]["action"] == "confirm"
+    assert called[0]["as_mode"] == "plan"
+    assert daemon.sent == []
+
+
+@pytest.mark.asyncio
+async def test_dispatch_rejects_loop_follow_on_bad_action() -> None:
+    """A ``loop_follow_on`` notification with an invalid action fails validation."""
+    router, daemon = _make_router()
+    await router.dispatch(
+        "client-1",
+        {
+            "proto": "1",
+            "type": "notification",
+            "method": "loop_follow_on",
+            "params": {
+                "loop_id": "loop-1",
+                "follow_on_id": "fol_abc123",
+                "action": "maybe",
+            },
+        },
+    )
+    assert len(daemon.sent) == 1
+    _, msg = daemon.sent[0]
+    assert msg["type"] == "error"
+    assert msg["error"]["code"] == -32602  # INVALID_PARAMS
+
+
+@pytest.mark.asyncio
 async def test_dispatch_unwraps_subscribe_envelope() -> None:
     """A ``type="subscribe"`` envelope with ``method="loop_events"`` maps to
     ``loop_subscribe`` flat type and reaches the handler."""

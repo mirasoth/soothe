@@ -411,6 +411,70 @@ class TestEnvelopeFormatValidation:
             == []
         )
 
+    def test_loop_follow_on_notification_envelope(self) -> None:
+        assert (
+            validate_message(
+                {
+                    "proto": "1",
+                    "type": "notification",
+                    "method": "loop_follow_on",
+                    "params": {
+                        "loop_id": "abc",
+                        "follow_on_id": "fol_1",
+                        "action": "confirm",
+                        "as_mode": "agent",
+                    },
+                }
+            )
+            == []
+        )
+
+    def test_loop_follow_on_notification_dismiss(self) -> None:
+        assert (
+            validate_message(
+                {
+                    "proto": "1",
+                    "type": "notification",
+                    "method": "loop_follow_on",
+                    "params": {
+                        "loop_id": "abc",
+                        "follow_on_id": "fol_1",
+                        "action": "dismiss",
+                    },
+                }
+            )
+            == []
+        )
+
+    def test_loop_follow_on_notification_missing_fields(self) -> None:
+        errors = validate_message(
+            {
+                "proto": "1",
+                "type": "notification",
+                "method": "loop_follow_on",
+                "params": {},
+            }
+        )
+        joined = " ".join(errors)
+        assert "follow_on_id" in joined
+        assert "action" in joined
+        assert "loop_id" in joined
+
+    def test_loop_follow_on_notification_bad_action(self) -> None:
+        errors = validate_message(
+            {
+                "proto": "1",
+                "type": "notification",
+                "method": "loop_follow_on",
+                "params": {
+                    "loop_id": "abc",
+                    "follow_on_id": "fol_1",
+                    "action": "maybe",
+                },
+            }
+        )
+        assert any("action" in e for e in errors)
+
     def test_unsubscribe_envelope(self) -> None:
         assert (
             validate_message(
