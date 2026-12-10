@@ -1,13 +1,16 @@
-"""Shared helpers for the /context modal (goal DAG + token usage).
+"""Shared helpers for the /context modal (goal DAG, ledger, token usage).
 
 Dual-mode support: detects autopilot loops (bound rail + step DAG) and
-loads step/rail flow state via the daemon's CE query endpoints.
+loads step/rail flow state via the daemon's CE query endpoints. The daemon's
+history RPC only returns completed goal segments, so the active goal and its
+step DAG are derived from the live card tail plus the execution-state plan.
 """
 
 from __future__ import annotations
 
+import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -19,6 +22,9 @@ logger = logging.getLogger(__name__)
 
 LoadTokenSnapshotFn = Callable[[], Awaitable["TokenUsageSnapshot"]]
 
+LEDGER_MESSAGE_LIMIT = 40
+"""Max abbreviated ledger messages kept for the /context ledger view."""
+
 __all__ = [
     "AutopilotContext",
     "CONTEXT_REFRESH_DEFAULT_S",
@@ -26,14 +32,19 @@ __all__ = [
     "CONTEXT_REFRESH_MIN_S",
     "ContextViewState",
     "GlobalContextSnapshot",
+    "LEDGER_MESSAGE_LIMIT",
+    "LedgerMessage",
+    "LedgerSnapshot",
     "LoadTokenSnapshotFn",
     "LoopContextSnapshot",
+    "LoopViewSnapshot",
     "RailFlowState",
     "StepDagNode",
     "StepDagSnapshot",
     "TokenUsageSnapshot",
     "VIEW_TERMINAL_GOAL_STATUSES",
     "apply_context_key",
+    "derive_live_context",
     "detect_autopilot_mode",
     "filter_goals_for_view",
     "filter_step_dags_for_view",
@@ -41,6 +52,8 @@ __all__ = [
     "load_autopilot_context",
     "load_ce_goals",
     "load_global_context",
+    "load_ledger_snapshot",
+    "load_loop_context",
     "load_step_dag_snapshot",
     "load_token_usage_snapshot",
     "summarize_goal_statuses",
@@ -99,6 +112,17 @@ async def load_token_usage_snapshot(
     )
 
 
+def _relationship_ids(raw: Any) -> list[str]:
+    """Normalize a CE relationship field into a list of node ids."""
+    if isinstance(raw, str):
+        return [raw.strip()] if raw.strip() else []
+    if isinstance(raw, dict):
+        return [str(value) for key, value in raw.items() if str(key).strip() and str(value).strip()]
+    if isinstance(raw, Iterable) and not isinstance(raw, (str, bytes)):
+        return [str(value) for value in raw if str(value).strip()]
+    return []
+
+
 def _goal_viewer_dict(raw: dict[str, Any]) -> dict[str, Any]:
     """Normalize a daemon goal snapshot (or CE-shaped dict) for the DAG panel.
 
@@ -108,17 +132,16 @@ def _goal_viewer_dict(raw: dict[str, Any]) -> dict[str, Any]:
     goal_id = str(raw.get("id") or raw.get("goal_id") or "").strip()
     description = str(raw.get("description") or raw.get("goal_text") or "").strip()
     status = str(raw.get("status") or "unknown").strip() or "unknown"
-    depends_raw = raw.get("depends_on")
-    depends_on: list[str] = []
-    if isinstance(depends_raw, list):
-        depends_on = [str(dep) for dep in depends_raw if str(dep).strip()]
     normalized: dict[str, Any] = {
         "id": goal_id or "?",
         "goal_id": goal_id or "?",
         "description": description,
         "goal_text": description,
         "status": status,
-        "depends_on": depends_on,
+        "depends_on": _relationship_ids(raw.get("depends_on")),
+        "informs": _relationship_ids(raw.get("informs")),
+        "conflicts_with": _relationship_ids(raw.get("conflicts_with")),
+        "parent_id": str(raw.get("parent_id") or "").strip(),
     }
     step_outcomes = raw.get("step_outcomes")
     if isinstance(step_outcomes, list):
@@ -129,35 +152,325 @@ def _goal_viewer_dict(raw: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-async def load_ce_goals(loop_id: str, daemon_session: Any = None) -> list[dict[str, Any]]:
-    """Load goals for `loop_id` via the daemon session (loop history RPC).
-
-    Prefers Context Engine-shaped fields when present; otherwise maps snapshots (`goal_id` / `goal_text`). Dependency edges are only
-    shown when the daemon includes `depends_on`.
-    """
+async def _fetch_loop_history(loop_id: str, daemon_session: Any) -> Any:
+    """Fetch loop history once, returning None when unavailable."""
     raw_loop_id = str(loop_id or "").strip()
     if not raw_loop_id or raw_loop_id == "unknown" or daemon_session is None:
-        return []
-
+        return None
     fetch = getattr(daemon_session, "fetch_loop_history", None)
     if not callable(fetch):
-        return []
-
+        return None
     try:
-        history = await fetch(raw_loop_id)
+        return await fetch(raw_loop_id)
     except Exception:
-        logger.debug("Failed to load goals for loop %s", raw_loop_id, exc_info=True)
-        return []
+        logger.debug("Failed to load loop history for %s", raw_loop_id, exc_info=True)
+        return None
 
+
+async def load_ce_goals(
+    loop_id: str,
+    daemon_session: Any = None,
+    *,
+    history: Any = None,
+) -> list[dict[str, Any]]:
+    """Load completed goals for `loop_id` via the daemon session (history RPC).
+
+    Prefers Context Engine-shaped fields when present; otherwise maps snapshots
+    (`goal_id` / `goal_text`). Relationship edges are only shown when the
+    daemon includes them. The active goal is derived separately by
+    `derive_live_context` because completed segments exclude it.
+    """
+    if history is None:
+        history = await _fetch_loop_history(loop_id, daemon_session)
     goals_raw = getattr(history, "goals", None)
     if not isinstance(goals_raw, list):
         return []
+    return [_goal_viewer_dict(item) for item in goals_raw if isinstance(item, dict)]
 
-    goals: list[dict[str, Any]] = []
-    for item in goals_raw:
-        if isinstance(item, dict):
-            goals.append(_goal_viewer_dict(item))
-    return goals
+
+_LIVE_STEP_PHASE_TO_STATUS: dict[str, str] = {
+    "pending": "pending",
+    "queued": "pending",
+    "running": "active",
+    "done": "completed",
+    "error": "failed",
+    "interrupted": "failed",
+}
+
+
+def _live_step_nodes(rows: list[dict[str, Any]]) -> list[StepDagNode]:
+    """Derive step nodes from the live tail's goal-tree and step-progress cards."""
+    steps: dict[str, StepDagNode] = {}
+
+    for card in rows:
+        raw = card.get("cognition_goal_snapshot_json")
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            snapshot = json.loads(raw)
+        except (TypeError, ValueError):
+            logger.debug("Failed to parse live goal tree snapshot", exc_info=True)
+            continue
+        if not isinstance(snapshot, dict):
+            continue
+        for item in snapshot.get("steps") or []:
+            if not isinstance(item, dict):
+                continue
+            sid = str(item.get("id") or "").strip()
+            if not sid:
+                continue
+            phase = str(item.get("phase") or "pending")
+            status = _LIVE_STEP_PHASE_TO_STATUS.get(phase, "pending")
+            if phase == "done" and item.get("success") is False:
+                status = "failed"
+            deps_raw = item.get("dependencies")
+            deps = (
+                tuple(str(d) for d in deps_raw if str(d).strip())
+                if isinstance(deps_raw, (list, tuple))
+                else ()
+            )
+            steps[sid] = StepDagNode(
+                id=sid,
+                description=_truncate_step_description(str(item.get("description") or "")),
+                status=status,
+                dependencies=deps,
+                execution_summary=str(item.get("summary") or ""),
+            )
+
+    for card in rows:
+        if str(card.get("type") or "") != "step_progress":
+            continue
+        sid = str(card.get("step_progress_id") or "").strip()
+        if not sid:
+            continue
+        phase = str(card.get("step_progress_phase") or "pending")
+        status = _LIVE_STEP_PHASE_TO_STATUS.get(phase, "pending")
+        if phase in ("success", "error") and card.get("step_success") is False:
+            status = "failed"
+        elif phase == "success":
+            status = "completed"
+        elif phase == "error":
+            status = "failed"
+        desc = str(card.get("step_progress_description") or "")
+        existing = steps.get(sid)
+        steps[sid] = StepDagNode(
+            id=sid,
+            description=_truncate_step_description(
+                desc or (existing.description if existing else "")
+            ),
+            status=status,
+            dependencies=existing.dependencies if existing else (),
+            execution_summary=str(card.get("step_summary") or ""),
+        )
+
+    return list(steps.values())
+
+
+def _live_goal_text(rows: list[dict[str, Any]]) -> str:
+    """Read the active goal text from the newest live goal-tree snapshot."""
+    for card in reversed(rows):
+        raw = card.get("cognition_goal_snapshot_json")
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            snapshot = json.loads(raw)
+        except (TypeError, ValueError):
+            logger.debug("Failed to parse live goal tree snapshot", exc_info=True)
+            continue
+        if isinstance(snapshot, dict):
+            text = str(snapshot.get("goal") or "").strip()
+            if text:
+                return _truncate_step_description(text)
+    for card in rows:
+        if str(card.get("type") or "") == "user":
+            text = str(card.get("content") or "").strip()
+            if text:
+                return _truncate_step_description(text)
+    return ""
+
+
+def derive_live_context(
+    history: Any,
+    execution_state: Any = None,
+    *,
+    loop_id: str = "",
+) -> tuple[list[dict[str, Any]], list[StepDagSnapshot]]:
+    """Derive the active goal and its step DAG from the live card tail.
+
+    The daemon's history RPC exposes only completed goal segments; the goal
+    currently executing lives in `live_cards`. Goal-tree snapshots, step
+    progress cards, and the execution-state plan supply the step DAG.
+
+    Args:
+        history: `loop_history_fetch` response with `live_cards`.
+        execution_state: Optional `loop_execution_state_fetch` response.
+        loop_id: Loop id used to synthesize a stable live goal id.
+
+    Returns:
+        A `(goals, step_dags)` pair; both empty when no live activity exists.
+    """
+    if history is None:
+        return [], []
+    live_raw = getattr(history, "live_cards", None)
+    rows = [c for c in live_raw if isinstance(c, dict)] if isinstance(live_raw, list) else []
+    if not rows:
+        return [], []
+
+    goal_text = _live_goal_text(rows)
+    steps = _live_step_nodes(rows)
+    if not steps:
+        steps = _normalize_plan_steps(getattr(execution_state, "plan", None))
+    if not goal_text and not steps:
+        return [], []
+
+    goal_id = f"{loop_id}_live" if loop_id else "live"
+    status = str(getattr(execution_state, "status", None) or "active").strip() or "active"
+    if status in ("idle", "unknown", "final"):
+        status = "active"
+    goal = _goal_viewer_dict(
+        {
+            "id": goal_id,
+            "goal_text": goal_text or "Executing goal",
+            "status": status,
+            "step_outcomes": [
+                {
+                    "id": s.id,
+                    "description": s.description,
+                    "status": s.status,
+                    "dependencies": list(s.dependencies),
+                    "execution": s.execution_summary,
+                }
+                for s in steps
+            ],
+            "plan_summary": goal_text or None,
+        }
+    )
+    dag = StepDagSnapshot(
+        goal_id=goal_id,
+        goal_description=goal_text or "Executing goal",
+        goal_status=status,
+        steps=steps,
+        steps_completed=sum(1 for s in steps if s.status == "completed"),
+        steps_total=len(steps),
+        plan_summary=goal_text or None,
+    )
+    return [goal], [dag]
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerMessage:
+    """One abbreviated message row from the Context Engine ledger.
+
+    Attributes:
+    id: Message identifier from the display card.
+    kind: Display card type (user, assistant, tool, step_progress, ...).
+    status: Tool/step status when the card carries one; empty otherwise.
+    goal_id: Id of the goal segment containing the message.
+    live: Whether the message belongs to the uncommitted live tail.
+    preview: Single-line abbreviated content preview.
+    """
+
+    id: str
+    kind: str
+    status: str
+    goal_id: str
+    live: bool
+    preview: str
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerSnapshot:
+    """Abbreviated ledger view for one loop.
+
+    Attributes:
+    messages: Most recent abbreviated messages, capped at `LEDGER_MESSAGE_LIMIT`.
+    total: Total card count before capping.
+    goal_count: Number of committed goal segments in the ledger.
+    live_count: Number of cards in the live (uncommitted) tail.
+    """
+
+    messages: list[LedgerMessage] = field(default_factory=list)
+    total: int = 0
+    goal_count: int = 0
+    live_count: int = 0
+
+
+def _card_preview(card: dict[str, Any]) -> str:
+    """Build a one-line abbreviated preview for a display card."""
+    text = str(card.get("content") or "")
+    if not text.strip():
+        text = str(card.get("step_progress_description") or card.get("step_summary") or "")
+    if not text.strip():
+        text = str(card.get("tool_name") or card.get("skill_name") or "")
+    if not text.strip() and card.get("tool_args"):
+        text = str(card["tool_args"])
+    return preview_line(text, max_chars=90, ellipsis="...")
+
+
+def _ledger_message(card: dict[str, Any], *, goal_id: str, live: bool) -> LedgerMessage:
+    """Normalize one display card dict into an abbreviated ledger row."""
+    status = str(
+        card.get("tool_status")
+        or card.get("step_progress_phase")
+        or card.get("cognition_plan_status")
+        or ""
+    )
+    return LedgerMessage(
+        id=str(card.get("id") or "?"),
+        kind=str(card.get("type") or "unknown"),
+        status=status,
+        goal_id=goal_id,
+        live=live,
+        preview=_card_preview(card),
+    )
+
+
+async def load_ledger_snapshot(
+    loop_id: str,
+    daemon_session: Any = None,
+    *,
+    history: Any = None,
+) -> LedgerSnapshot:
+    """Load the abbreviated Context Engine ledger for `loop_id`.
+
+    Reads goal-segment display cards and the live card tail from the loop
+    history RPC, keeping the most recent messages for the viewer.
+
+    Args:
+        loop_id: Current loop id.
+        daemon_session: Active daemon session for the history RPC.
+        history: Pre-fetched history response, avoiding a redundant RPC.
+
+    Returns:
+        Ledger snapshot with capped recent messages and segment counts.
+    """
+    if history is None:
+        history = await _fetch_loop_history(loop_id, daemon_session)
+    if history is None:
+        return LedgerSnapshot()
+
+    rows: list[LedgerMessage] = []
+    goals_raw = getattr(history, "goals", None)
+    goals = [g for g in goals_raw if isinstance(g, dict)] if isinstance(goals_raw, list) else []
+    for goal in goals:
+        gid = str(goal.get("goal_id") or goal.get("id") or "?")
+        cards = goal.get("display_cards")
+        if not isinstance(cards, list):
+            continue
+        rows.extend(
+            _ledger_message(c, goal_id=gid, live=False) for c in cards if isinstance(c, dict)
+        )
+
+    live_raw = getattr(history, "live_cards", None)
+    live_cards = [c for c in live_raw if isinstance(c, dict)] if isinstance(live_raw, list) else []
+    rows.extend(_ledger_message(c, goal_id="live", live=True) for c in live_cards)
+
+    return LedgerSnapshot(
+        messages=rows[-LEDGER_MESSAGE_LIMIT:],
+        total=len(rows),
+        goal_count=len(goals),
+        live_count=len(live_cards),
+    )
 
 
 def format_token_usage(snapshot: TokenUsageSnapshot) -> str:
@@ -596,40 +909,53 @@ async def _load_rail_flow(loop_id: str, daemon_session: Any) -> RailFlowState:
     return _extract_rail_flow_from_state(values)
 
 
-def _build_progress_text(
-    step_dags: list[StepDagSnapshot],
-    execution_state: Any,
-    rail_flow: RailFlowState,
-) -> str:
-    """Build a one-line progress summary for the autopilot context.
+@dataclass(frozen=True, slots=True)
+class LoopViewSnapshot:
+    """Everything the /context loop view needs from one refresh."""
+
+    goals: list[dict[str, Any]]
+    step_dags: list[StepDagSnapshot]
+    ledger: LedgerSnapshot
+    autopilot: AutopilotContext | None
+
+
+async def load_loop_context(loop_id: str, daemon_session: Any) -> LoopViewSnapshot:
+    """Load the loop's goals, step DAGs, ledger, and autopilot context.
+
+    Merges completed goal segments from the history RPC with the active goal
+    derived from the live card tail. Step DAGs come from frozen goal snapshots
+    plus the live derivation; rail flow and execution state come from their
+    dedicated RPCs.
 
     Args:
-    step_dags: Step DAG snapshots.
-    execution_state: Execution state SimpleNamespace (may be None).
-    rail_flow: Rail flow state.
+        loop_id: Current loop ID.
+        daemon_session: Active daemon session for RPC calls.
 
     Returns:
-    Human-readable progress summary string.
+        Aggregated snapshot for the loop view.
     """
-    parts: list[str] = []
-    total_steps = sum(dag.steps_total for dag in step_dags)
-    completed_steps = sum(dag.steps_completed for dag in step_dags)
-    if total_steps > 0:
-        parts.append(f"Steps: {completed_steps}/{total_steps}")
-    if rail_flow.rail_id:
-        parts.append(f"Rail: {rail_flow.rail_id}")
-    if rail_flow.current_phase:
-        parts.append(f"Phase: {rail_flow.current_phase}")
-    if execution_state is not None:
-        status = getattr(execution_state, "status", None)
-        if status:
-            parts.append(str(status))
-        iteration = getattr(execution_state, "iteration", 0)
-        if iteration:
-            parts.append(f"Iteration: {iteration}")
-    if not parts:
-        return "Awaiting decomposition"
-    return " · ".join(parts)
+    history = await _fetch_loop_history(loop_id, daemon_session)
+    exec_state = await _fetch_execution_state_safe(loop_id, daemon_session)
+    goals = await load_ce_goals(loop_id, daemon_session, history=history)
+    ledger = await load_ledger_snapshot(loop_id, daemon_session, history=history)
+    live_goals, live_dags = derive_live_context(history, exec_state, loop_id=loop_id)
+    goals = [*goals, *live_goals]
+
+    frozen_dags = load_step_dag_snapshot(goals, exec_state)
+    dag_by_goal = {dag.goal_id: dag for dag in frozen_dags}
+    for dag in live_dags:
+        dag_by_goal[dag.goal_id] = dag
+    step_dags = list(dag_by_goal.values())
+    rail_flow = await _load_rail_flow(loop_id, daemon_session)
+    autopilot = await load_autopilot_context(
+        loop_id,
+        daemon_session,
+        goals=goals,
+        step_dags=step_dags,
+        rail_flow=rail_flow,
+        execution_state=exec_state,
+    )
+    return LoopViewSnapshot(goals=goals, step_dags=step_dags, ledger=ledger, autopilot=autopilot)
 
 
 async def load_autopilot_context(
@@ -637,35 +963,42 @@ async def load_autopilot_context(
     daemon_session: Any,
     *,
     goals: list[dict[str, Any]] | None = None,
+    step_dags: list[StepDagSnapshot] | None = None,
+    rail_flow: RailFlowState | None = None,
+    execution_state: Any = None,
 ) -> AutopilotContext | None:
-    """Load the full autopilot context for the viewer.
-
-    Combines step DAG snapshots, rail flow state, and a progress summary.
-    Returns None when the loop is not autopilot-mode.
+    """Build the autopilot context for the viewer.
 
     Args:
-    loop_id: Current loop ID.
-    daemon_session: Active daemon session for RPC calls.
-    goals: Pre-loaded goals (avoids a redundant fetch when available).
+        loop_id: Current loop ID.
+        daemon_session: Active daemon session for RPC calls.
+        goals: Pre-loaded goals (avoids a redundant fetch when available).
+        step_dags: Pre-loaded step DAG snapshots.
+        rail_flow: Pre-loaded rail flow state.
+        execution_state: Pre-loaded execution state snapshot.
 
     Returns:
-    Autopilot context, or None when not autopilot-mode.
+        Autopilot context, or None when not autopilot-mode.
     """
     if goals is None:
-        goals = await load_ce_goals(loop_id, daemon_session)
-
-    exec_state = await _fetch_execution_state_safe(loop_id, daemon_session)
-    if not detect_autopilot_mode(goals, exec_state):
+        snapshot = await load_loop_context(loop_id, daemon_session)
+        return snapshot.autopilot
+    if execution_state is None:
+        execution_state = await _fetch_execution_state_safe(loop_id, daemon_session)
+    step_dags = (
+        step_dags if step_dags is not None else load_step_dag_snapshot(goals, execution_state)
+    )
+    rail_flow = (
+        rail_flow if rail_flow is not None else await _load_rail_flow(loop_id, daemon_session)
+    )
+    if not detect_autopilot_mode(goals, execution_state) and not step_dags:
         return None
-
-    step_dags = load_step_dag_snapshot(goals, exec_state)
-    rail_flow = await _load_rail_flow(loop_id, daemon_session)
 
     total_steps = sum(d.steps_total for d in step_dags)
     completed_steps = sum(d.steps_completed for d in step_dags)
-    iteration = getattr(exec_state, "iteration", 0) if exec_state else 0
-    status = getattr(exec_state, "status", None) if exec_state else None
-    active_runner = getattr(exec_state, "active_runner", None) if exec_state else None
+    iteration = getattr(execution_state, "iteration", 0) if execution_state else 0
+    status = getattr(execution_state, "status", None) if execution_state else None
+    active_runner = getattr(execution_state, "active_runner", None) if execution_state else None
 
     parts: list[str] = []
     if status:

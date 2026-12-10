@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from textual import events
 from textual.binding import Binding, BindingType
-from textual.containers import ScrollableContainer, Vertical
+from textual.containers import Horizontal, ScrollableContainer, Vertical
+from textual.markup import escape as escape_markup
 from textual.screen import ModalScreen
 from textual.widgets import Static
 
@@ -20,6 +21,8 @@ from soothe_cli.tui.widgets.context_data import (
     AutopilotContext,
     ContextViewState,
     GlobalContextSnapshot,
+    LedgerMessage,
+    LedgerSnapshot,
     LoadTokenSnapshotFn,
     RailFlowState,
     StepDagNode,
@@ -29,15 +32,15 @@ from soothe_cli.tui.widgets.context_data import (
     filter_goals_for_view,
     filter_step_dags_for_view,
     format_token_usage,
-    load_autopilot_context,
-    load_ce_goals,
     load_global_context,
+    load_ledger_snapshot,
+    load_loop_context,
     summarize_goal_statuses,
 )
 
 logger = logging.getLogger(__name__)
-_COMPACT_MIN_WIDTH = 116
-_COMPACT_MIN_HEIGHT = 32
+_COMPACT_MIN_WIDTH = 96
+_COMPACT_MIN_HEIGHT = 28
 
 # Step statuses visible in steps_mode="active" (mirrors autopilot `top`).
 _VIEW_ACTIVE_STEP_STATUSES: frozenset[str] = frozenset({"active", "pending"})
@@ -94,6 +97,14 @@ def _truncate_text(value: str, *, max_len: int) -> str:
     return f"{normalized[: max_len - 3]}..."
 
 
+def _safe_text(value: object, *, max_len: int | None = None) -> str:
+    """Escape dynamic text for interpolation into Textual markup."""
+    text = str(value or "")
+    if max_len is not None:
+        text = _truncate_text(text, max_len=max_len)
+    return escape_markup(text)
+
+
 def _abbreviate_goal_id(goal_id: str) -> str:
     """Render verbose goal ids in compact `prefix...suffix` form."""
     raw = str(goal_id or "").strip()
@@ -147,12 +158,22 @@ class TokenUsagePanel(Static):
         """Render token usage summary."""
         if self._snapshot is None:
             return "[bold cyan]Token Usage[/]\n  [dim]Loading…[/]"
-        body = format_token_usage(self._snapshot)
+        body = _safe_text(format_token_usage(self._snapshot))
         return f"[bold cyan]Token Usage[/]\n  {body}"
 
 
+def _relationship_line(label: str, ids: Any, *, max_len: int) -> str | None:
+    """Render one CE relationship line, or None when no ids are present."""
+    if not isinstance(ids, (list, tuple)) or not ids:
+        return None
+    shown = [_abbreviate_goal_id(str(item)) for item in ids[:4]]
+    suffix = f" (+{len(ids) - 4} more)" if len(ids) > 4 else ""
+    text = _safe_text(", ".join(shown) + suffix, max_len=max_len)
+    return f"    [dim]{label}: {text}[/]"
+
+
 class GoalDagPanel(Static):
-    """Displays goal DAG as a text tree."""
+    """Displays the Context Engine goal DAG as a text tree."""
 
     DEFAULT_CSS = """
     GoalDagPanel {
@@ -172,39 +193,99 @@ class GoalDagPanel(Static):
         self.update(self.render())
 
     def render(self) -> str:
-        """Render goal DAG as styled text."""
+        """Render goal DAG nodes with status and relationship edges."""
         if not self._goals:
-            return "[bold green]Goal DAG[/]\n\n  [dim]No goals in context engine[/]"
+            return "[bold green]Goal DAG[/]\n  [dim]No goals in context engine[/]"
 
-        lines = ["[bold green]Goal DAG[/]", ""]
+        lines = ["[bold green]Goal DAG[/]"]
         panel_width = self.size.width if self.size.width > 0 else 80
-        desc_max_len = max(40, panel_width - 24)
+        desc_max_len = max(40, panel_width - 30)
+        rel_max_len = max(24, panel_width - 18)
         for goal in self._goals:
             status = str(goal.get("status") or "pending")
             color = STATUS_COLORS.get(status, "dim")
             icon = STATUS_ICONS.get(status, "○")
-            gid = _abbreviate_goal_id(str(goal.get("id", "?")))
-            desc = str(goal.get("description") or "")
-            desc = _truncate_text(desc, max_len=desc_max_len)
-            base_line = f"  [{color}]{icon}[/] [{color}]{gid}[/]"
+            gid = _safe_text(_abbreviate_goal_id(str(goal.get("id", "?"))))
+            desc = _safe_text(goal.get("description") or "", max_len=desc_max_len)
+            safe_status = _safe_text(status)
+            base_line = f"  [{color}]{icon}[/] [{color}]{gid}[/] [{color}]{safe_status}[/]"
             if desc:
                 base_line = f"{base_line} {desc}"
             lines.append(base_line)
 
-            depends_on = goal.get("depends_on")
-            if depends_on:
-                dep_list = [str(dep) for dep in depends_on[:4]]
-                dep_suffix = ""
-                remaining = len(depends_on) - len(dep_list)
-                if remaining > 0:
-                    dep_suffix = f" (+{remaining} more)"
-                deps_text = _truncate_text(
-                    ", ".join(dep_list) + dep_suffix,
-                    max_len=max(24, panel_width - 18),
-                )
-                lines.append(f"    [dim]depends on: {deps_text}[/]")
+            for label, key in (
+                ("depends on", "depends_on"),
+                ("informs", "informs"),
+                ("conflicts with", "conflicts_with"),
+            ):
+                relation = _relationship_line(label, goal.get(key), max_len=rel_max_len)
+                if relation:
+                    lines.append(relation)
+            parent_id = str(goal.get("parent_id") or "")
+            if parent_id:
+                lines.append(f"    [dim]parent: {_safe_text(_abbreviate_goal_id(parent_id))}[/]")
 
         return "\n".join(lines)
+
+
+class LedgerPanel(Static):
+    """Displays the Context Engine ledger as an abbreviated message list."""
+
+    DEFAULT_CSS = """
+    LedgerPanel {
+        width: 1fr;
+        height: auto;
+        padding: 0 1;
+    }
+    """
+
+    def __init__(self, snapshot: LedgerSnapshot | None = None, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._snapshot = snapshot
+
+    def set_snapshot(self, snapshot: LedgerSnapshot | None) -> None:
+        """Replace the ledger snapshot and refresh."""
+        self._snapshot = snapshot
+        self.update(self.render())
+
+    def render(self) -> str:
+        """Render ledger summary and its most recent abbreviated messages."""
+        if self._snapshot is None:
+            return "[bold cyan]Ledger[/]\n  [dim]Loading…[/]"
+        snap = self._snapshot
+        lines = [
+            f"[bold cyan]Ledger[/]  [dim]messages={snap.total} "
+            f"goals={snap.goal_count} live={snap.live_count}[/]"
+        ]
+        if not snap.messages:
+            lines.append("  [dim]No messages in context engine ledger[/]")
+            return "\n".join(lines)
+
+        hidden = snap.total - len(snap.messages)
+        if hidden > 0:
+            lines.append(
+                f"  [dim]… {hidden} earlier messages (showing last {len(snap.messages)})[/]"
+            )
+        panel_width = self.size.width if self.size.width > 0 else 80
+        preview_max = max(24, panel_width - 42)
+        for message in snap.messages:
+            lines.append(self._render_message(message, preview_max=preview_max))
+        return "\n".join(lines)
+
+    def _render_message(self, message: LedgerMessage, *, preview_max: int) -> str:
+        """Render one abbreviated ledger row."""
+        color = STATUS_COLORS.get(message.status, "")
+        safe_status = _safe_text(message.status)
+        status = (
+            f" [{color}]{safe_status}[/]"
+            if message.status and color
+            else (f" {safe_status}" if message.status else "")
+        )
+        scope = "live" if message.live else _abbreviate_goal_id(message.goal_id)
+        mid = _safe_text(_abbreviate_goal_id(message.id))
+        kind = _safe_text(message.kind)
+        preview = _safe_text(message.preview, max_len=preview_max)
+        return f"  [dim]{mid}[/] [cyan]{kind}[/]{status} [dim]· {_safe_text(scope)}[/] {preview}"
 
 
 class StatusPanel(Static):
@@ -236,7 +317,8 @@ class StatusPanel(Static):
         panel_width = self.size.width if self.size.width > 0 else 80
         if total == 0:
             lines = [
-                f"[bold blue]Context Status[/]  [dim]Loop: {_abbreviate_loop_id(self._loop_id)}[/]",
+                "[bold blue]Context Status[/]  "
+                f"[dim]Loop: {_safe_text(_abbreviate_loop_id(self._loop_id))}[/]",
                 "  Total: 0",
             ]
             return "\n".join(lines)
@@ -275,7 +357,8 @@ class StatusPanel(Static):
                 )
 
         lines = [
-            f"[bold blue]Context Status[/]  [dim]Loop: {_abbreviate_loop_id(self._loop_id)}[/]",
+            "[bold blue]Context Status[/]  "
+            f"[dim]Loop: {_safe_text(_abbreviate_loop_id(self._loop_id))}[/]",
             *status_lines,
         ]
         return "\n".join(lines)
@@ -300,23 +383,23 @@ class AutopilotProgressPanel(Static):
 
     def __init__(self, context: AutopilotContext | None = None, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        self._context = context
+        self._autopilot_context = context
 
     def set_context(self, context: AutopilotContext | None) -> None:
         """Replace the autopilot context and refresh."""
-        self._context = context
+        self._autopilot_context = context
         self.update(self.render())
 
     def render(self) -> str:
         """Render autopilot progress summary."""
-        if self._context is None:
+        if self._autopilot_context is None:
             return "[bold magenta]Autopilot Progress[/]\n  [dim]Loading…[/]"
-        ctx = self._context
+        ctx = self._autopilot_context
         header_parts = ["[bold magenta]Autopilot Progress[/]"]
         if ctx.rail_flow.rail_id:
-            header_parts.append(f"[dim]{ctx.rail_flow.rail_id}[/]")
+            header_parts.append(f"[dim]{_safe_text(ctx.rail_flow.rail_id)}[/]")
         lines = ["  ".join(header_parts)]
-        lines.append(f"  {ctx.progress_text}")
+        lines.append(f"  {_safe_text(ctx.progress_text)}")
         if ctx.active_runner is not None:
             runner_tag = "live" if ctx.active_runner else "idle"
             lines.append(f"  [dim]Runner: {runner_tag}[/]")
@@ -398,8 +481,8 @@ class StepDagTreePanel(Static):
         for dag in self._step_dags:
             goal_color = STATUS_COLORS.get(dag.goal_status, "dim")
             goal_icon = STATUS_ICONS.get(dag.goal_status, "○")
-            gid = _abbreviate_goal_id(dag.goal_id)
-            gdesc = _truncate_text(dag.goal_description, max_len=desc_max)
+            gid = _safe_text(_abbreviate_goal_id(dag.goal_id))
+            gdesc = _safe_text(dag.goal_description, max_len=desc_max)
             count_str = f"Steps: {dag.steps_completed}/{dag.steps_total}"
             lines.append(
                 f"  [{goal_color}]{goal_icon}[/] [{goal_color}]{gid}[/] {gdesc} [dim]{count_str}[/]"
@@ -407,7 +490,7 @@ class StepDagTreePanel(Static):
 
             if not dag.steps:
                 if dag.plan_summary:
-                    summary = _truncate_text(str(dag.plan_summary), max_len=desc_max)
+                    summary = _safe_text(dag.plan_summary, max_len=desc_max)
                     lines.append(f"    [dim]plan: {summary}[/]")
                 else:
                     lines.append("    [dim]pending decomposition[/]")
@@ -426,7 +509,7 @@ class StepDagTreePanel(Static):
                 lines.append("    [dim]steps hidden (s)[/]")
 
             if dag.plan_summary:
-                summary = _truncate_text(str(dag.plan_summary), max_len=desc_max)
+                summary = _safe_text(dag.plan_summary, max_len=desc_max)
                 lines.append(f"    [dim]plan: {summary}[/]")
             lines.append("")
 
@@ -442,20 +525,20 @@ class StepDagTreePanel(Static):
         """
         color = STATUS_COLORS.get(step.status, "dim")
         icon = STEP_STATUS_ICONS.get(step.status, "○")
-        sid = _abbreviate_goal_id(step.id)
+        sid = _safe_text(_abbreviate_goal_id(step.id))
         desc_max = max(24, panel_width - 30)
-        desc = _truncate_text(step.description, max_len=desc_max)
-        kind_tag = f" [dim italic]{step.kind}[/]" if step.kind else ""
+        desc = _safe_text(step.description, max_len=desc_max)
+        kind_tag = f" [dim italic]{_safe_text(step.kind)}[/]" if step.kind else ""
         lines.append(f"    [{color}]{icon}[/] [{color}]{sid}[/] {desc}{kind_tag}")
         if step.dependencies:
-            deps_text = _truncate_text(
-                ", ".join(step.dependencies[:4]),
+            suffix = f" (+{len(step.dependencies) - 4} more)" if len(step.dependencies) > 4 else ""
+            deps_text = _safe_text(
+                ", ".join(step.dependencies[:4]) + suffix,
                 max_len=max(20, panel_width - 22),
             )
-            suffix = f" (+{len(step.dependencies) - 4} more)" if len(step.dependencies) > 4 else ""
-            lines.append(f"      [dim]depends: {deps_text}{suffix}[/]")
+            lines.append(f"      [dim]depends: {deps_text}[/]")
         if step.execution_summary:
-            exec_text = _truncate_text(step.execution_summary, max_len=max(20, panel_width - 22))
+            exec_text = _safe_text(step.execution_summary, max_len=max(20, panel_width - 22))
             lines.append(f"      [dim]exec: {exec_text}[/]")
 
 
@@ -493,15 +576,15 @@ class RailFlowPanel(Static):
         if rf.rail_id is None:
             return "[bold cyan]Rail Flow[/]\n  [dim]Rail unbound[/]"
 
-        lines = [f"[bold cyan]Rail Flow[/]  [dim]{rf.rail_id}[/]"]
+        lines = [f"[bold cyan]Rail Flow[/]  [dim]{_safe_text(rf.rail_id)}[/]"]
         if rf.current_phase:
-            lines.append(f"  Phase: [yellow]{rf.current_phase}[/]")
+            lines.append(f"  Phase: [yellow]{_safe_text(rf.current_phase)}[/]")
         if rf.last_fired_rules:
-            rules_text = _truncate_text(", ".join(rf.last_fired_rules[:6]), max_len=60)
             suffix = (
                 f" (+{len(rf.last_fired_rules) - 6} more)" if len(rf.last_fired_rules) > 6 else ""
             )
-            lines.append(f"  Last rules: [dim]{rules_text}{suffix}[/]")
+            rules_text = _safe_text(", ".join(rf.last_fired_rules[:6]) + suffix, max_len=60)
+            lines.append(f"  Last rules: [dim]{rules_text}[/]")
         meta_parts: list[str] = []
         if rf.wave_index:
             meta_parts.append(f"Wave: {rf.wave_index}")
@@ -510,7 +593,7 @@ class RailFlowPanel(Static):
         if rf.acceptance_met:
             meta_parts.append("Acceptance: ✓")
         if meta_parts:
-            lines.append(f"  [dim]{' · '.join(meta_parts)}[/]")
+            lines.append(f"  [dim]{_safe_text(' · '.join(meta_parts))}[/]")
         return "\n".join(lines)
 
 
@@ -592,7 +675,7 @@ class GlobalTopPanel(Static):
             if snapshot.goals_by_status.get(k, 0)
         ]
         if bits:
-            lines.append(f"[dim]{' '.join(bits)}[/]")
+            lines.append(f"[dim]{_safe_text(' '.join(bits))}[/]")
         lines.append("")
 
         for loop in snapshot.loops:
@@ -601,14 +684,14 @@ class GlobalTopPanel(Static):
             )
             if not visible_goals and not state.include_terminal and not loop.live:
                 continue
-            lid = _abbreviate_goal_id(loop.loop_id)
+            lid = _safe_text(_abbreviate_goal_id(loop.loop_id))
             live_tag = " [bright_yellow]live[/]" if loop.live else ""
-            prompt = _truncate_text(loop.prompt, max_len=40)
+            prompt = _safe_text(loop.prompt, max_len=40)
             steps_done = sum(d.steps_completed for d in loop.step_dags)
             steps_all = sum(d.steps_total for d in loop.step_dags)
             counts = f"goals:{loop.goals_total} steps:{steps_done}/{steps_all}"
             lines.append(
-                f"  [cyan]LOOP[/] [cyan]{lid}[/] [yellow]{loop.status}[/]{live_tag}"
+                f"  [cyan]LOOP[/] [cyan]{lid}[/] [yellow]{_safe_text(loop.status)}[/]{live_tag}"
                 f' [dim]{counts}[/] [dim]"{prompt}"[/]'
             )
             dag_by_goal = {d.goal_id: d for d in loop.step_dags}
@@ -617,9 +700,9 @@ class GlobalTopPanel(Static):
                 status = str(goal.get("status") or "pending")
                 color = STATUS_COLORS.get(status, "dim")
                 icon = STATUS_ICONS.get(status, "○")
-                agid = _abbreviate_goal_id(gid)
-                desc = _truncate_text(
-                    str(goal.get("description") or goal.get("goal_text") or ""),
+                agid = _safe_text(_abbreviate_goal_id(gid))
+                desc = _safe_text(
+                    goal.get("description") or goal.get("goal_text") or "",
                     max_len=40,
                 )
                 dag = dag_by_goal.get(gid)
@@ -633,8 +716,8 @@ class GlobalTopPanel(Static):
                     for step in self._visible_steps(dag):
                         sc = STATUS_COLORS.get(step.status, "dim")
                         si = STEP_STATUS_ICONS.get(step.status, "○")
-                        sid = _abbreviate_goal_id(step.id)
-                        sdesc = _truncate_text(step.description, max_len=36)
+                        sid = _safe_text(_abbreviate_goal_id(step.id))
+                        sdesc = _safe_text(step.description, max_len=36)
                         lines.append(f"      [{sc}]{si}[/] [{sc}]{sid}[/] {sdesc}")
             lines.append("")
 
@@ -725,6 +808,7 @@ class ContextViewerScreen(ModalScreen[None]):
         Binding("home", "scroll_top", "Top", show=False, priority=True),
         Binding("end", "scroll_bottom", "Bottom", show=False, priority=True),
         Binding("t", "toggle_view", "Global", show=False, priority=True),
+        Binding("L", "toggle_focus", "Ledger", show=False, priority=True),
     ]
 
     CSS = """
@@ -734,13 +818,13 @@ class ContextViewerScreen(ModalScreen[None]):
     }
 
     ContextViewerScreen > Vertical {
-        width: 96;
-        max-width: 96%;
-        height: 84%;
-        max-height: 90%;
+        width: 100;
+        max-width: 94%;
+        height: 26;
+        max-height: 78%;
         background: $surface;
         border: solid $primary;
-        padding: 1 2;
+        padding: 0 1;
     }
 
     ContextViewerScreen .context-title {
@@ -752,11 +836,11 @@ class ContextViewerScreen(ModalScreen[None]):
 
     ContextViewerScreen .context-summary {
         height: auto;
-        min-height: 4;
+        min-height: 3;
         background: $panel;
         border: solid $primary 50%;
         padding: 0 1;
-        margin-bottom: 1;
+        margin-bottom: 0;
     }
 
     ContextViewerScreen .context-summary TokenUsagePanel,
@@ -767,9 +851,23 @@ class ContextViewerScreen(ModalScreen[None]):
         padding: 0;
     }
 
+    ContextViewerScreen .context-columns {
+        height: 1fr;
+        min-height: 8;
+    }
+
+    ContextViewerScreen .context-column {
+        width: 1fr;
+        height: 1fr;
+    }
+
+    ContextViewerScreen .context-column-right {
+        border-left: solid $primary 40%;
+    }
+
     ContextViewerScreen ScrollableContainer {
         height: 1fr;
-        min-height: 10;
+        min-height: 4;
         scrollbar-gutter: stable;
         background: $background;
         padding: 0 1;
@@ -777,9 +875,16 @@ class ContextViewerScreen(ModalScreen[None]):
 
     ContextViewerScreen RailFlowPanel,
     ContextViewerScreen StepDagTreePanel,
-    ContextViewerScreen GoalDagPanel {
+    ContextViewerScreen GoalDagPanel,
+    ContextViewerScreen LedgerPanel {
         min-height: 0;
         margin-bottom: 0;
+    }
+
+    ContextViewerScreen .context-section {
+        color: $text-muted;
+        height: 1;
+        margin-top: 0;
     }
 
     ContextViewerScreen .context-help {
@@ -791,10 +896,10 @@ class ContextViewerScreen(ModalScreen[None]):
     }
 
     ContextViewerScreen.compact > Vertical {
-        width: 98%;
-        max-width: 98%;
-        height: 91%;
-        max-height: 96%;
+        width: 96%;
+        max-width: 96%;
+        height: 86%;
+        max-height: 90%;
         padding: 0 1;
     }
 
@@ -804,7 +909,7 @@ class ContextViewerScreen(ModalScreen[None]):
     }
 
     ContextViewerScreen.compact ScrollableContainer {
-        min-height: 8;
+        min-height: 4;
     }
 
     ContextViewerScreen.compact .context-title {
@@ -830,49 +935,45 @@ class ContextViewerScreen(ModalScreen[None]):
         self._loop_id = loop_id or "unknown"
         self._daemon_session = daemon_session
         self._goals: list[dict[str, Any]] = []
+        self._ledger_snapshot: LedgerSnapshot | None = None
         self._load_token_snapshot = load_token_snapshot
         self._token_snapshot = initial_token_snapshot
         self._autopilot_context: AutopilotContext | None = None
-        self._is_autopilot: bool = False
         self._state = ContextViewState()
         self._refresh_timer: Any = None
         self._view_mode: Literal["loop", "global"] = "loop"
         self._global_snapshot: GlobalContextSnapshot | None = None
 
     def compose(self) -> ComposeResult:
-        """Compose head (token + status), the goals/steps body, and footer."""
+        """Compose the token header, equal-width DAG/Ledger columns, and footer."""
         with Vertical():
-            yield Static("Context", classes="context-title")
+            yield Static(
+                "[bold]Context Engine[/] "
+                f"[dim]· {_safe_text(_abbreviate_loop_id(self._loop_id))}[/]",
+                classes="context-title",
+            )
             with Vertical(classes="context-summary", id="context-summary"):
                 yield TokenUsagePanel(snapshot=self._token_snapshot)
-                if self._is_autopilot:
-                    yield AutopilotProgressPanel(context=self._autopilot_context)
-                else:
-                    yield StatusPanel(goals=self._goals, loop_id=self._loop_id)
-            if self._is_autopilot:
-                yield ScrollableContainer(
-                    RailFlowPanel(
-                        rail_flow=self._autopilot_context.rail_flow
-                        if self._autopilot_context
-                        else None
-                    ),
-                    StepDagTreePanel(
-                        step_dags=self._autopilot_context.step_dags
-                        if self._autopilot_context
-                        else [],
-                        steps_mode=self._state.steps_mode,
-                    ),
-                    id="context-loop-body",
-                )
-            else:
-                yield ScrollableContainer(
-                    GoalDagPanel(goals=self._goals),
-                    id="context-loop-body",
-                )
-            yield ScrollableContainer(
-                GlobalTopPanel(snapshot=self._global_snapshot, state=self._state),
-                id="context-global-body",
-            )
+                yield AutopilotProgressPanel(context=self._autopilot_context)
+                yield StatusPanel(goals=self._goals, loop_id=self._loop_id)
+            with Horizontal(classes="context-columns"):
+                with Vertical(classes="context-column", id="context-dag-column"):
+                    yield Static(
+                        "Goal DAG / Steps", classes="context-section", id="context-section"
+                    )
+                    yield ScrollableContainer(
+                        RailFlowPanel(rail_flow=None),
+                        GoalDagPanel(goals=self._goals),
+                        StepDagTreePanel(step_dags=[], steps_mode=self._state.steps_mode),
+                        GlobalTopPanel(snapshot=self._global_snapshot, state=self._state),
+                        id="context-loop-body",
+                    )
+                with Vertical(classes="context-column context-column-right"):
+                    yield Static("Ledger", classes="context-section")
+                    yield ScrollableContainer(
+                        LedgerPanel(snapshot=self._ledger_snapshot),
+                        id="context-ledger-body",
+                    )
             yield Static(self._render_footer(), id="context-footer")
 
     def on_mount(self) -> None:
@@ -951,22 +1052,44 @@ class ContextViewerScreen(ModalScreen[None]):
     # ── scroll actions ────────────────────────────────────────────────
 
     def _active_body(self) -> ScrollableContainer:
-        """Return the scrollable body for the current view mode."""
-        body_id = "context-global-body" if self._view_mode == "global" else "context-loop-body"
-        return self.query_one(f"#{body_id}", ScrollableContainer)
+        """Return the scrollable body that currently owns keyboard focus."""
+        for body in self.query(ScrollableContainer):
+            if body.has_focus:
+                return body
+        return self.query_one("#context-loop-body", ScrollableContainer)
+
+    def action_toggle_focus(self) -> None:
+        """Toggle keyboard/scroll focus between the DAG and ledger bodies (L)."""
+        active = self._active_body()
+        ledger = self.query_one("#context-ledger-body", ScrollableContainer)
+        if active is ledger:
+            self.query_one("#context-loop-body", ScrollableContainer).focus()
+            return
+        ledger.focus()
 
     def _apply_view_visibility(self) -> None:
-        """Show the active view's body and hide the inactive one."""
+        """Show the panels belonging to the active view."""
         is_global = self._view_mode == "global"
+        is_autopilot = self._autopilot_context is not None
         try:
-            self.query_one("#context-loop-body", ScrollableContainer).styles.display = (
-                "none" if is_global else "block"
+            self.query_one(GlobalTopPanel).styles.display = "block" if is_global else "none"
+            self.query_one(GoalDagPanel).styles.display = (
+                "none" if is_global or is_autopilot else "block"
             )
-            self.query_one("#context-global-body", ScrollableContainer).styles.display = (
-                "block" if is_global else "none"
+            self.query_one(StepDagTreePanel).styles.display = (
+                "none" if is_global or not is_autopilot else "block"
             )
-            self.query_one("#context-summary", Vertical).styles.display = (
-                "none" if is_global else "block"
+            self.query_one(RailFlowPanel).styles.display = (
+                "none" if is_global or not is_autopilot or not self._state.show_loops else "block"
+            )
+            self.query_one(AutopilotProgressPanel).styles.display = (
+                "none" if is_global or not is_autopilot else "block"
+            )
+            self.query_one(StatusPanel).styles.display = (
+                "none" if is_global or is_autopilot else "block"
+            )
+            self.query_one("#context-section", Static).update(
+                "Global loops / Goals / Steps" if is_global else "Goal DAG / Steps"
             )
         except Exception:
             logger.debug("Failed to apply context view visibility", exc_info=True)
@@ -1055,31 +1178,31 @@ class ContextViewerScreen(ModalScreen[None]):
         """Reload context: global snapshot in global mode, else this loop's data."""
         if self._view_mode == "global":
             self._global_snapshot = await load_global_context(self._daemon_session)
+            self._ledger_snapshot = await load_ledger_snapshot(self._loop_id, self._daemon_session)
             self._reapply_view_state()
             return
 
-        goals = await load_ce_goals(self._loop_id, self._daemon_session)
+        snapshot = await load_loop_context(self._loop_id, self._daemon_session)
+        self._goals = snapshot.goals
+        self._ledger_snapshot = snapshot.ledger
+        self._autopilot_context = snapshot.autopilot
         token_snapshot = self._token_snapshot
         if self._load_token_snapshot is not None:
             try:
                 token_snapshot = await self._load_token_snapshot()
             except Exception:
                 logger.debug("Failed to refresh token usage snapshot", exc_info=True)
-        self._goals = goals
         self._token_snapshot = token_snapshot
-
-        self._autopilot_context = await load_autopilot_context(
-            self._loop_id, self._daemon_session, goals=goals
-        )
-        if self._autopilot_context is not None and not self._is_autopilot:
-            self._is_autopilot = True
-            await self._recompose_for_autopilot()
-
         self._reapply_view_state()
 
     def _reapply_view_state(self) -> None:
         """Apply the current view state (``a``/``s``/``l``) to cached data, no RPC."""
         state = self._state
+        self._apply_view_visibility()
+        try:
+            self.query_one(LedgerPanel).set_snapshot(self._ledger_snapshot)
+        except Exception:
+            logger.debug("Failed to refresh context ledger panel", exc_info=True)
         if self._view_mode == "global":
             try:
                 self.query_one(GlobalTopPanel).set_snapshot(self._global_snapshot, state=state)
@@ -1090,53 +1213,20 @@ class ContextViewerScreen(ModalScreen[None]):
 
         try:
             self.query_one(TokenUsagePanel).set_snapshot(self._token_snapshot)
-            if self._is_autopilot and self._autopilot_context is not None:
+            if self._autopilot_context is not None:
                 ctx = self._autopilot_context
                 self.query_one(AutopilotProgressPanel).set_context(ctx)
                 dags = filter_step_dags_for_view(
                     ctx.step_dags, include_terminal=state.include_terminal
                 )
                 self.query_one(StepDagTreePanel).set_step_dags(dags, steps_mode=state.steps_mode)
-                rail_panel = self.query_one(RailFlowPanel)
-                rail_panel.set_rail_flow(ctx.rail_flow)
-                rail_panel.styles.display = "block" if state.show_loops else "none"
-            else:
-                filtered = filter_goals_for_view(
-                    self._goals, include_terminal=state.include_terminal
-                )
-                self.query_one(StatusPanel).set_goals(filtered)
-                self.query_one(GoalDagPanel).set_goals(filtered)
+                self.query_one(RailFlowPanel).set_rail_flow(ctx.rail_flow)
+            filtered = filter_goals_for_view(self._goals, include_terminal=state.include_terminal)
+            self.query_one(StatusPanel).set_goals(filtered)
+            self.query_one(GoalDagPanel).set_goals(filtered)
         except Exception:
             logger.debug("Failed to refresh context viewer panels", exc_info=True)
         self._update_footer()
-
-    async def _recompose_for_autopilot(self) -> None:
-        """Swap legacy panels for autopilot panels on first autopilot detection."""
-        try:
-            status_panel = self.query_one(StatusPanel)
-            status_panel.remove()
-            await self.mount(
-                AutopilotProgressPanel(context=self._autopilot_context), after=status_panel
-            )  # type: ignore[arg-type]
-        except Exception:
-            logger.debug("StatusPanel swap failed (already swapped?)", exc_info=True)
-        try:
-            goal_dag = self.query_one(GoalDagPanel)
-            goal_dag.remove()
-            container = self.query_one("#context-loop-body", ScrollableContainer)
-            await container.mount(
-                RailFlowPanel(
-                    rail_flow=self._autopilot_context.rail_flow if self._autopilot_context else None
-                )
-            )
-            await container.mount(
-                StepDagTreePanel(
-                    step_dags=self._autopilot_context.step_dags if self._autopilot_context else [],
-                    steps_mode=self._state.steps_mode,
-                )
-            )
-        except Exception:
-            logger.debug("GoalDagPanel swap failed (already swapped?)", exc_info=True)
 
     # ── footer + help view rendering ─────────────────────────────────
 
@@ -1151,7 +1241,7 @@ class ContextViewerScreen(ModalScreen[None]):
             f"[dim]view=[/][yellow]{view}[/][dim]  mode=[/][yellow]{mode}[/][dim]"
             f"{live_hint}  steps=[/][yellow]{state.steps_mode}[/][dim]  rail=[/]"
             f"[yellow]{rail}[/][dim]  delay=[/][yellow]{state.interval:g}s[/]"
-            f"[dim]  · h help[/]"
+            f"[dim]  · L ledger  · h help[/]"
         )
 
     def _render_help(self) -> str:
@@ -1160,6 +1250,7 @@ class ContextViewerScreen(ModalScreen[None]):
             [
                 "[bold]Context keymap[/]",
                 "  [yellow]t[/]  toggle this loop ↔ global top dashboard",
+                "  [yellow]L[/]  toggle ledger / DAG focus",
                 "  [yellow]a[/]  toggle all goals (active \u2194 all incl. terminal)",
                 "  [yellow]s[/]  cycle steps (off \u2192 active \u2192 all)",
                 "  [yellow]l[/]  toggle rail flow panel",

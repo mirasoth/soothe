@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from textual.content import Content
 
 from soothe_cli.tui.widgets import context_data, context_viewer
 
@@ -61,6 +64,319 @@ async def test_load_ce_goals_preserves_step_outcomes_and_plan_summary() -> None:
         {"id": "s1", "description": "step one", "status": "completed"}
     ]
     assert goals[0]["plan_summary"] == "1. step one"
+
+
+@pytest.mark.asyncio
+async def test_load_ce_goals_normalizes_relationship_edges() -> None:
+    """CE relationship fields and parent id survive goal normalization."""
+    history = SimpleNamespace(
+        goals=[
+            {
+                "goal_id": "g2",
+                "goal_text": "Second",
+                "status": "blocked",
+                "depends_on": ["g1"],
+                "informs": {"g3": "g3"},
+                "conflicts_with": ("g4",),
+                "parent_id": "g1",
+            }
+        ]
+    )
+    session = SimpleNamespace(fetch_loop_history=AsyncMock(return_value=history))
+    goal = (await context_data.load_ce_goals("loop-1", session))[0]
+    assert goal["depends_on"] == ["g1"]
+    assert goal["informs"] == ["g3"]
+    assert goal["conflicts_with"] == ["g4"]
+    assert goal["parent_id"] == "g1"
+
+
+def test_goal_dag_panel_renders_status_and_relationships() -> None:
+    """Goal rows show status, dependency edges, and parent hierarchy."""
+    panel = context_viewer.GoalDagPanel(
+        goals=[
+            {
+                "id": "019f17e6-goal-aaaa",
+                "description": "Refactor auth",
+                "status": "blocked",
+                "depends_on": ["019f17e6-goal-bbbb"],
+                "parent_id": "019f17e6-goal-cccc",
+            }
+        ]
+    )
+    rendered = re.sub(r"\[/?[^\]]*\]", "", panel.render())
+    assert "Goal DAG" in rendered
+    assert "blocked" in rendered
+    assert "Refactor auth" in rendered
+    assert "depends on: 019f17e6...bbbb" in rendered
+    assert "parent: 019f17e6...cccc" in rendered
+
+
+@pytest.mark.asyncio
+async def test_load_ledger_snapshot_abbreviates_recent_messages() -> None:
+    """Ledger rows come from goal segments plus the live tail, newest last."""
+    history = SimpleNamespace(
+        goals=[
+            {
+                "goal_id": "g1",
+                "display_cards": [
+                    {
+                        "id": "msg-1",
+                        "type": "user",
+                        "content": "Implement auth\nwith tests",
+                    },
+                    {
+                        "id": "msg-2",
+                        "type": "tool",
+                        "tool_name": "read_file",
+                        "tool_status": "success",
+                    },
+                ],
+            }
+        ],
+        live_cards=[
+            {
+                "id": "msg-3",
+                "type": "step_progress",
+                "step_progress_phase": "running",
+                "step_progress_description": "Verify tokens",
+            }
+        ],
+    )
+    session = SimpleNamespace(fetch_loop_history=AsyncMock(return_value=history))
+    snapshot = await context_data.load_ledger_snapshot("loop-1", session)
+    assert snapshot.total == 3
+    assert snapshot.goal_count == 1
+    assert snapshot.live_count == 1
+    assert [m.kind for m in snapshot.messages] == ["user", "tool", "step_progress"]
+    assert snapshot.messages[0].preview == "Implement auth with tests"
+    assert snapshot.messages[1].status == "success"
+    assert snapshot.messages[1].preview == "read_file"
+    assert snapshot.messages[2].live is True
+    assert snapshot.messages[2].status == "running"
+    assert snapshot.messages[2].preview == "Verify tokens"
+
+
+@pytest.mark.asyncio
+async def test_load_ledger_snapshot_caps_messages() -> None:
+    """Only the most recent messages are kept in the abbreviated view."""
+    cards = [{"id": f"msg-{i}", "type": "assistant", "content": str(i)} for i in range(60)]
+    history = SimpleNamespace(goals=[], live_cards=cards)
+    session = SimpleNamespace(fetch_loop_history=AsyncMock(return_value=history))
+    snapshot = await context_data.load_ledger_snapshot("loop-1", session)
+    assert snapshot.total == 60
+    assert len(snapshot.messages) == context_data.LEDGER_MESSAGE_LIMIT
+    assert snapshot.messages[-1].id == "msg-59"
+
+
+@pytest.mark.asyncio
+async def test_load_ledger_snapshot_returns_empty_without_session() -> None:
+    """A missing daemon session yields an empty ledger snapshot."""
+    snapshot = await context_data.load_ledger_snapshot("loop-1", None)
+    assert snapshot.total == 0
+    assert snapshot.messages == []
+
+
+def test_ledger_panel_renders_summary_and_abbreviated_rows() -> None:
+    """The ledger panel shows counts, hidden-message hint, and message rows."""
+    snapshot = context_data.LedgerSnapshot(
+        messages=[
+            context_data.LedgerMessage(
+                id="msg-019f17e6-5432-4a91",
+                kind="tool",
+                status="error",
+                goal_id="g1",
+                live=False,
+                preview="read_file failed",
+            ),
+            context_data.LedgerMessage(
+                id="msg-3",
+                kind="assistant",
+                status="",
+                goal_id="live",
+                live=True,
+                preview="Done",
+            ),
+        ],
+        total=12,
+        goal_count=2,
+        live_count=1,
+    )
+    rendered = re.sub(r"\[/?[^\]]*\]", "", context_viewer.LedgerPanel(snapshot).render())
+    assert "Ledger" in rendered
+    assert "messages=12" in rendered
+    assert "goals=2" in rendered
+    assert "live=1" in rendered
+    assert "10 earlier messages" in rendered
+    assert "tool" in rendered and "error" in rendered
+    assert "msg-019f...4a91" in rendered
+    assert "read_file failed" in rendered
+    assert "assistant" in rendered and "live" in rendered and "Done" in rendered
+
+
+def test_ledger_panel_handles_empty_ledger() -> None:
+    """An empty ledger shows an explicit empty state."""
+    rendered = re.sub(
+        r"\[/?[^\]]*\]", "", context_viewer.LedgerPanel(context_data.LedgerSnapshot()).render()
+    )
+    assert "No messages in context engine ledger" in rendered
+
+
+def test_ledger_panel_renders_markup_like_preview_literally() -> None:
+    """Untrusted card previews must not be parsed as Textual markup."""
+    preview = "use [bold]text[/] then [/] here"
+    snapshot = context_data.LedgerSnapshot(
+        messages=[
+            context_data.LedgerMessage(
+                id="msg-[/]",
+                kind="assistant[/]",
+                status="active[/]",
+                goal_id="g1[/]",
+                live=False,
+                preview=preview,
+            )
+        ],
+        total=1,
+        goal_count=1,
+    )
+    plain = Content.from_markup(context_viewer.LedgerPanel(snapshot).render()).plain
+    assert preview in plain
+    assert "msg-[/]" in plain
+    assert "assistant[/]" in plain
+    assert "active[/]" in plain
+
+
+@pytest.mark.parametrize(
+    ("panel", "expected"),
+    [
+        (
+            context_viewer.GoalDagPanel(
+                goals=[
+                    {
+                        "id": "g1[/]",
+                        "description": "fix [bold]auth[/] then [/]",
+                        "status": "active[/]",
+                        "depends_on": ["g2[/]"],
+                        "parent_id": "g0[/]",
+                    }
+                ]
+            ),
+            "fix [bold]auth[/] then [/]",
+        ),
+        (
+            context_viewer.StepDagTreePanel(
+                step_dags=[
+                    context_data.StepDagSnapshot(
+                        goal_id="g1[/]",
+                        goal_description="fix [bold]auth[/] then [/]",
+                        goal_status="active",
+                        steps=[
+                            context_data.StepDagNode(
+                                id="s1[/]",
+                                description="step [dim]desc[/] [/]",
+                                status="active",
+                                kind="tool[/]",
+                                dependencies=["s0[/]"],
+                                execution_summary="ran [red]cmd[/]",
+                            )
+                        ],
+                        plan_summary="plan [/]",
+                    )
+                ]
+            ),
+            "step [dim]desc[/] [/]",
+        ),
+        (
+            context_viewer.RailFlowPanel(
+                rail_flow=context_data.RailFlowState(
+                    rail_id="rail[/]",
+                    current_phase="phase[/]",
+                    last_fired_rules=["rule[/]"],
+                )
+            ),
+            "rule[/]",
+        ),
+        (
+            context_viewer.AutopilotProgressPanel(
+                context=context_data.AutopilotContext(
+                    progress_text="progress [/]",
+                    active_runner=True,
+                )
+            ),
+            "progress [/]",
+        ),
+        (
+            context_viewer.GlobalTopPanel(
+                snapshot=context_data.GlobalContextSnapshot(
+                    loops=[
+                        context_data.LoopContextSnapshot(
+                            loop_id="loop[/]",
+                            status="running[/]",
+                            live=True,
+                            prompt="prompt [/]",
+                            updated="",
+                            goals=[
+                                {
+                                    "id": "g1[/]",
+                                    "description": "goal [/]",
+                                    "status": "active",
+                                }
+                            ],
+                            step_dags=[
+                                context_data.StepDagSnapshot(
+                                    goal_id="g1[/]",
+                                    goal_description="goal [/]",
+                                    goal_status="active",
+                                    steps=[
+                                        context_data.StepDagNode(
+                                            id="s1[/]",
+                                            description="step [/]",
+                                            status="active",
+                                        )
+                                    ],
+                                )
+                            ],
+                            goals_total=1,
+                        )
+                    ],
+                    loops_total=1,
+                    goals_by_status={"active[/]": 1},
+                )
+            ),
+            "prompt [/]",
+        ),
+    ],
+)
+def test_context_panels_render_markup_like_data_literally(panel: object, expected: str) -> None:
+    """Dynamic values in every context panel stay literal when parsed as markup."""
+    assert expected in Content.from_markup(panel.render()).plain
+
+
+@pytest.mark.asyncio
+async def test_context_viewer_ledger_key_toggles_focus() -> None:
+    """`L` moves scroll/keyboard focus to the ledger body and back."""
+    from textual.app import App, ComposeResult
+    from textual.widgets import Static
+
+    class HostApp(App):
+        def compose(self) -> ComposeResult:
+            yield Static("host")
+
+    session = SimpleNamespace(
+        fetch_loop_history=AsyncMock(return_value=SimpleNamespace(goals=[])),
+        list_loops=AsyncMock(return_value={"loops": []}),
+    )
+    app = HostApp()
+    async with app.run_test() as pilot:
+        screen = context_viewer.ContextViewerScreen("loop-A", daemon_session=session)
+        app.push_screen(screen)
+        await pilot.pause()
+        assert screen._active_body().id == "context-loop-body"
+        await pilot.press("L")
+        await pilot.pause()
+        assert screen._active_body().id == "context-ledger-body"
+        await pilot.press("L")
+        await pilot.pause()
+        assert screen._active_body().id == "context-loop-body"
 
 
 @pytest.mark.asyncio
@@ -960,3 +1276,328 @@ async def test_context_viewer_h_pushes_help_view_dismissed_by_any_key() -> None:
         await pilot.press("a")
         await pilot.pause()
         assert app.screen is screen
+
+
+# ── Live DAG derivation and snapshot wiring ─────────────────────────────────
+
+
+def _live_history() -> SimpleNamespace:
+    """Build a history response with only a live card tail (no committed goals)."""
+    snapshot = {
+        "goal": "Refactor auth",
+        "steps": [
+            {"id": "s1", "description": "analyze", "phase": "done", "success": True},
+            {
+                "id": "s2",
+                "description": "implement",
+                "phase": "running",
+                "dependencies": ["s1"],
+            },
+        ],
+    }
+    return SimpleNamespace(
+        goals=[],
+        live_cards=[
+            {
+                "id": "card-1",
+                "type": "cognition_goal_tree",
+                "cognition_goal_snapshot_json": json.dumps(snapshot),
+            },
+            {
+                "id": "card-2",
+                "type": "step_progress",
+                "step_progress_id": "s2",
+                "step_progress_phase": "running",
+                "step_progress_description": "implement",
+            },
+        ],
+    )
+
+
+def test_derive_live_context_builds_goal_and_step_dag_from_live_cards() -> None:
+    """The active goal and step DAG come from the live tail, not committed goals."""
+    goals, dags = context_data.derive_live_context(_live_history(), loop_id="loop-A")
+
+    assert len(goals) == 1
+    assert goals[0]["id"] == "loop-A_live"
+    assert goals[0]["description"] == "Refactor auth"
+    assert goals[0]["status"] == "active"
+    assert [s["id"] for s in goals[0]["step_outcomes"]] == ["s1", "s2"]
+    assert len(dags) == 1
+    dag = dags[0]
+    assert dag.goal_id == "loop-A_live"
+    assert dag.goal_description == "Refactor auth"
+    assert dag.steps_total == 2
+    assert dag.steps_completed == 1
+    assert [s.id for s in dag.steps] == ["s1", "s2"]
+    assert [s.status for s in dag.steps] == ["completed", "active"]
+    assert dag.steps[1].dependencies == ("s1",)
+
+
+def test_derive_live_context_falls_back_to_execution_state_plan() -> None:
+    """A plan from execution state supplies steps when live cards carry none."""
+    history = SimpleNamespace(
+        goals=[],
+        live_cards=[{"id": "card-1", "type": "user", "content": "Ship auth"}],
+    )
+    exec_state = SimpleNamespace(
+        status="running",
+        plan={"steps": [{"id": "p1", "description": "scaffold", "status": "pending"}]},
+    )
+
+    goals, dags = context_data.derive_live_context(history, exec_state, loop_id="loop-B")
+
+    assert goals[0]["description"] == "Ship auth"
+    assert goals[0]["status"] == "running"
+    assert dags[0].goal_id == "loop-B_live"
+    assert [s.id for s in dags[0].steps] == ["p1"]
+    assert dags[0].steps_total == 1
+
+
+def test_derive_live_context_returns_empty_without_live_activity() -> None:
+    """No history or an empty live tail yields no synthesized goal/DAG."""
+    assert context_data.derive_live_context(None) == ([], [])
+    assert context_data.derive_live_context(SimpleNamespace(goals=[], live_cards=[])) == ([], [])
+    assert context_data.derive_live_context(SimpleNamespace(goals=[])) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_load_loop_context_wires_live_dag_into_autopilot_context() -> None:
+    """A live-only loop yields non-empty goals, step DAGs, and autopilot context."""
+    session = SimpleNamespace(
+        fetch_loop_history=AsyncMock(return_value=_live_history()),
+        fetch_execution_state=AsyncMock(
+            return_value=SimpleNamespace(
+                plan=None, iteration=3, status="running", active_runner=True
+            )
+        ),
+        aget_loop_state=AsyncMock(return_value=SimpleNamespace(values={})),
+    )
+
+    snapshot = await context_data.load_loop_context("loop-A", session)
+
+    assert isinstance(snapshot, context_data.LoopViewSnapshot)
+    assert [g["id"] for g in snapshot.goals] == ["loop-A_live"]
+    assert len(snapshot.step_dags) == 1
+    assert snapshot.step_dags[0].goal_id == "loop-A_live"
+    assert snapshot.autopilot is not None
+    assert snapshot.autopilot.step_dags == snapshot.step_dags
+    assert "Steps: 1/2" in snapshot.autopilot.progress_text
+    assert snapshot.ledger.live_count == 2
+    session.fetch_loop_history.assert_awaited_once_with("loop-A")
+
+
+@pytest.mark.asyncio
+async def test_load_loop_context_merges_frozen_and_live_dags() -> None:
+    """Completed goal segments and the live DAG coexist in one snapshot."""
+    history = _live_history()
+    history.goals = [
+        {
+            "goal_id": "g1",
+            "goal_text": "Write docs",
+            "status": "completed",
+            "step_outcomes": [{"id": "d1", "description": "draft", "status": "completed"}],
+        }
+    ]
+    session = SimpleNamespace(fetch_loop_history=AsyncMock(return_value=history))
+
+    snapshot = await context_data.load_loop_context("loop-A", session)
+
+    assert [g["id"] for g in snapshot.goals] == ["g1", "loop-A_live"]
+    assert {dag.goal_id for dag in snapshot.step_dags} == {"g1", "loop-A_live"}
+    assert snapshot.autopilot is not None
+    assert len(snapshot.autopilot.step_dags) == 2
+    assert "Steps: 2/3" in snapshot.autopilot.progress_text
+
+
+@pytest.mark.asyncio
+async def test_context_viewer_refresh_renders_live_dag_and_steps() -> None:
+    """Mounting /context on a live-only loop shows the goal DAG and step rows."""
+    from textual.app import App, ComposeResult
+    from textual.widgets import Static
+
+    class HostApp(App):
+        def compose(self) -> ComposeResult:
+            yield Static("host")
+
+    session = SimpleNamespace(
+        fetch_loop_history=AsyncMock(return_value=_live_history()),
+        fetch_execution_state=AsyncMock(
+            return_value=SimpleNamespace(
+                plan=None, iteration=1, status="running", active_runner=True
+            )
+        ),
+        aget_loop_state=AsyncMock(return_value=SimpleNamespace(values={})),
+        list_loops=AsyncMock(return_value={"loops": []}),
+    )
+    app = HostApp()
+    async with app.run_test() as pilot:
+        screen = context_viewer.ContextViewerScreen(
+            "loop-A",
+            daemon_session=session,
+            load_token_snapshot=AsyncMock(return_value=None),
+        )
+        app.push_screen(screen)
+        await pilot.pause()
+
+        assert [g["id"] for g in screen._goals] == ["loop-A_live"]
+        assert screen._autopilot_context is not None
+        assert len(screen._autopilot_context.step_dags) == 1
+        assert screen._ledger_snapshot is not None
+        assert screen._ledger_snapshot.live_count == 2
+        assert screen.query_one(context_viewer.StepDagTreePanel).styles.display == "block"
+        assert "Refactor auth" in _plain(screen.query_one(context_viewer.GoalDagPanel).render())
+        assert "implement" in _plain(screen.query_one(context_viewer.StepDagTreePanel).render())
+        assert "Steps: 1/2" in _plain(
+            screen.query_one(context_viewer.AutopilotProgressPanel).render()
+        )
+
+
+@pytest.mark.asyncio
+async def test_context_viewer_token_panel_renders_usage() -> None:
+    """The top token panel shows real token counts after a refresh."""
+    from textual.app import App, ComposeResult
+    from textual.widgets import Static
+
+    class HostApp(App):
+        def compose(self) -> ComposeResult:
+            yield Static("host")
+
+    snapshot = context_data.TokenUsageSnapshot(
+        context_tokens=5000,
+        conv_tokens=1200,
+        model_name="test-model",
+        context_limit=128000,
+        input_tokens=3800,
+        output_tokens=1200,
+    )
+    app = HostApp()
+    async with app.run_test() as pilot:
+        screen = context_viewer.ContextViewerScreen(
+            "loop-A",
+            daemon_session=None,
+            load_token_snapshot=AsyncMock(return_value=snapshot),
+        )
+        app.push_screen(screen)
+        await pilot.pause()
+
+        panel = screen.query_one(context_viewer.TokenUsagePanel)
+        rendered = _plain(panel.render())
+        assert panel.styles.display == "block"
+        assert "Token Usage" in rendered
+        assert "5.0K tokens used this loop" in rendered
+        assert "↑3.8K" in rendered
+        assert "↓1.2K" in rendered
+        assert "128.0K tokens" in rendered
+        assert "Loading" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_context_viewer_columns_are_equal_width_dag_left_ledger_right() -> None:
+    """The second row splits into equal-width DAG (left) and Ledger (right) columns."""
+    from textual.app import App, ComposeResult
+    from textual.widgets import Static
+
+    class HostApp(App):
+        def compose(self) -> ComposeResult:
+            yield Static("host")
+
+    app = HostApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = context_viewer.ContextViewerScreen(
+            "loop-A",
+            daemon_session=None,
+            load_token_snapshot=AsyncMock(return_value=None),
+        )
+        app.push_screen(screen)
+        await pilot.pause()
+
+        columns = screen.query(".context-column")
+        assert len(columns) == 2
+        left, right = columns
+        assert left.styles.width.value == 1
+        assert right.styles.width.value == 1
+        assert left.region.width == right.region.width
+        assert abs(left.size.width - right.size.width) <= 1
+        assert left.region.x < right.region.x
+        assert left.query_one(context_viewer.GoalDagPanel) is not None
+        assert left.query_one("#context-loop-body") is not None
+        assert right.query_one(context_viewer.LedgerPanel) is not None
+        assert right.query_one("#context-ledger-body") is not None
+        assert "context-column-right" in right.classes
+
+
+@pytest.mark.asyncio
+async def test_context_viewer_global_view_renders_live_dag_and_steps() -> None:
+    """The global view shows live loop, goal DAG, and step rows (not empty)."""
+    from textual.app import App, ComposeResult
+    from textual.widgets import Static
+
+    class HostApp(App):
+        def compose(self) -> ComposeResult:
+            yield Static("host")
+
+    loops_resp = {
+        "loops": [
+            {
+                "loop_id": "loop-A",
+                "status": "running",
+                "live": True,
+                "prompt": "Implement auth",
+                "updated": "2026-09-12T02:00:00+00:00",
+                "goals": 1,
+            }
+        ]
+    }
+    history = SimpleNamespace(
+        goals=[
+            {
+                "goal_id": "g1",
+                "goal_text": "auth",
+                "status": "active",
+                "step_outcomes": [
+                    {"id": "s1", "description": "scaffold", "status": "completed"},
+                    {"id": "s2", "description": "jwt", "status": "pending"},
+                ],
+            }
+        ],
+        live_cards=[],
+    )
+    session = SimpleNamespace(
+        list_loops=AsyncMock(return_value=loops_resp),
+        fetch_loop_history=AsyncMock(return_value=history),
+    )
+    app = HostApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = context_viewer.ContextViewerScreen(
+            "loop-A",
+            daemon_session=session,
+            load_token_snapshot=AsyncMock(return_value=None),
+        )
+        app.push_screen(screen)
+        await pilot.pause()
+        await pilot.press("t")
+        await pilot.pause()
+        await pilot.pause()
+
+        assert screen._view_mode == "global"
+        snapshot = screen._global_snapshot
+        assert snapshot is not None
+        assert snapshot.loops_total == 1
+        assert snapshot.loops_active == 1
+        assert snapshot.goals_total == 1
+        assert snapshot.steps_total == 2
+        assert snapshot.steps_completed == 1
+        assert len(snapshot.loops[0].step_dags) == 1
+        assert len(snapshot.loops[0].step_dags[0].steps) == 2
+
+        panel = screen.query_one(context_viewer.GlobalTopPanel)
+        assert panel.styles.display == "block"
+        rendered = _plain(panel.render())
+        assert "steps=1/2" in rendered
+        assert "LOOP loop-A running live" in rendered
+        assert "Implement auth" in rendered
+        assert "g1 auth Steps: 1/2" in rendered
+        assert "s2 jwt" in rendered
+        assert "No loops" not in rendered
+        assert "No step DAG available" not in rendered

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `/context` now shows a moderate-sized Context Engine view with an abbreviated ledger message list (ids, kinds, statuses, previews), goal dependency edges, and status labels; press `L` to focus the ledger pane.
+
 ### Fixed
 
 - Typing `go on` after answering a follow-on handoff no longer fails with "Agent error. Invalid params" — the `loop_follow_on` notification is now a registered wire method, and stray protocol error replies are discarded at turn start instead of killing the next turn.
