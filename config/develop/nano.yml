@@ -248,8 +248,8 @@ security:
       os_sandbox:
         linux_tier: auto
 
-# Local dev observability: DEBUG file logging only.
+# Local dev observability: INFO file logging only.
 observability:
-  log_file_level: DEBUG
+  log_file_level: INFO
   langfuse:
     enabled: false

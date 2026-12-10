@@ -91,3 +91,12 @@ security:
       os_sandbox:
         linux_tier: auto          # probes bwrap (full tier) first; falls back
         allow_degraded: true      # to Landlock (degraded, files-only) if blocked
+
+# Debug is pinned off: explicit YAML values win over SOOTHE_* env overrides,
+# so a stray SOOTHE_DEBUG / SOOTHE_LOG_FILE_LEVEL in the pod cannot enable it.
+debug: false
+tui_debug: false
+observability:
+  log_file_level: INFO
+  verbosity: normal
+  profile_model_calls: false
