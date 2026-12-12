@@ -87,7 +87,7 @@ class SootheDaemon(DaemonHandlersMixin):
         # Host kill_process guards (pidfile + production WS port) — nano hook
         from soothe.security.daemon_kill_guards import ensure_daemon_kill_guards_installed
 
-        ensure_daemon_kill_guards_installed()
+        ensure_daemon_kill_guards_installed(port=self._daemon_config.transports.websocket.port)
 
         # Shared persistence manager — PostgreSQL deferred until start() after pool pre-open
         self._persistence_manager: StrangeLoopCheckpointPersistenceManager | None = None
@@ -127,6 +127,7 @@ class SootheDaemon(DaemonHandlersMixin):
         self._loop_gc_task: asyncio.Task[None] | None = None
         self._loop_status_reconciliation_task: asyncio.Task[None] | None = None
         self._stale_worker_reap_task: asyncio.Task[None] | None = None
+        self._background_process_gc_task: asyncio.Task[None] | None = None
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._event_size_stats_task: asyncio.Task[None] | None = None
         self._event_bus_cleanup_task: asyncio.Task[None] | None = None  #
@@ -802,6 +803,13 @@ class SootheDaemon(DaemonHandlersMixin):
                     self._periodic_stale_worker_reap(),
                     group="periodic",
                 )
+            bg_gc_cfg = self._daemon_config.background_process_gc
+            if bg_gc_cfg.enabled:
+                self._background_process_gc_task = self._tracked_tasks.spawn(
+                    "periodic-background-process-gc",
+                    self._periodic_background_process_gc(),
+                    group="periodic",
+                )
             self._heartbeat_task = self._tracked_tasks.spawn(
                 "periodic-heartbeat", self._periodic_heartbeat(), group="periodic"
             )
@@ -1107,6 +1115,31 @@ class SootheDaemon(DaemonHandlersMixin):
             interval_s=reap_cfg.interval_seconds,
             daemon_pid=os.getpid(),
         )
+
+    async def _periodic_background_process_gc(self) -> None:
+        """Unlink stale spawn markers for known workspaces on a fixed interval."""
+        from soothe.runner.shell_drain import gc_goal_runtime_markers
+
+        cfg = self._daemon_config.background_process_gc
+        while self._running:
+            await asyncio.sleep(cfg.interval_seconds)
+            if not self._running:
+                break
+            workspaces: set[str] = {str(self._daemon_workspace)}
+            for thread_id in self._thread_registry.all_thread_ids():
+                ws = self._thread_registry.get_workspace(thread_id)
+                if ws is not None:
+                    workspaces.add(str(ws))
+            for ws in workspaces:
+                try:
+                    removed = await asyncio.to_thread(gc_goal_runtime_markers, ws)
+                except Exception:
+                    logger.warning(
+                        "Periodic spawn-marker GC failed (workspace=%s)", ws, exc_info=True
+                    )
+                    continue
+                if removed:
+                    logger.info("GC removed %d stale spawn marker(s) under %s", removed, ws)
 
     async def _periodic_inactivity_check(self) -> None:
         """Check for inactive threads every hour and suspend them."""
@@ -1580,6 +1613,7 @@ class SootheDaemon(DaemonHandlersMixin):
         self._loop_gc_task = None
         self._loop_status_reconciliation_task = None
         self._stale_worker_reap_task = None
+        self._background_process_gc_task = None
         self._heartbeat_task = None
         self._event_size_stats_task = None
         self._event_bus_cleanup_task = None

@@ -170,6 +170,9 @@ Separate from `nano.yml` — loaded as `SootheDaemonConfig`. Controls transports
 | `process_pool.request_timeout_seconds` | Same cap when process-based worker pool is enabled | **1209600** (14 days) |
 | `thread_pool.idle_timeout_seconds` | Idle thread shutdown | 120s |
 | `process_pool.stuck_worker_timeout_seconds` | Heartbeat-based stuck worker detection | 180s |
+| `background_process_gc.enabled` | Periodic unlink-only GC of stale `run_background` spawn markers (independent of `runner_mode`) | true |
+| `background_process_gc.interval_seconds` | Seconds between marker GC scans | 300 |
+| `background_process_gc.drain_grace_seconds` | SIGTERM→SIGKILL grace for the daemon cancel drain | 2.0 |
 
 Interactive CLI/TUI goals and rail-governed dispatches share the thread-pool request timeout. Set `0` only when you accept unbounded worker occupancy.
 

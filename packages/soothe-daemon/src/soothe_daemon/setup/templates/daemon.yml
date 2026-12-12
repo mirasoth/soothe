@@ -73,6 +73,12 @@ stale_worker_reap:
   enabled: true
   interval_seconds: 1800
 
+# Spawn-marker GC for run_background (independent of runner_mode)
+background_process_gc:
+  enabled: true
+  interval_seconds: 300
+  drain_grace_seconds: 2.0
+
 # Observability
 event_size_stats_enabled: true
 event_size_stats_interval_seconds: 60

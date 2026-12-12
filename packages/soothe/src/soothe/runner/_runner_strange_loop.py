@@ -199,13 +199,36 @@ async def _drain_workspace_shells_on_cancel(workspace: str | None) -> None:
     try:
         from soothe.runner.shell_drain import drain_goal_runtime
 
-        await asyncio.to_thread(drain_goal_runtime, ws)
+        reaped = await asyncio.to_thread(drain_goal_runtime, ws)
+        if reaped:
+            logger.info(
+                "Drained %d shell process group(s) after cancel (workspace=%s)",
+                reaped,
+                ws,
+            )
     except Exception:
         logger.warning(
             "Failed to drain shell processes after cancel (workspace=%s)",
             ws,
             exc_info=True,
         )
+
+
+async def _gc_workspace_shell_markers(workspace: str | None) -> None:
+    """Best-effort unlink of stale `run_background` markers when a goal ends."""
+    ws = str(workspace or "").strip()
+    if not ws:
+        return
+    try:
+        from soothe.runner.shell_drain import gc_goal_runtime_markers
+
+        removed = await asyncio.to_thread(gc_goal_runtime_markers, ws)
+        if removed:
+            logger.info(
+                "GC removed %d stale spawn marker(s) at goal end (workspace=%s)", removed, ws
+            )
+    except Exception:
+        logger.warning("Failed to GC spawn markers at goal end (workspace=%s)", ws, exc_info=True)
 
 
 async def _clear_relay_state_on_cancel(loop_agent: Any, config: Any, loop_id: str) -> None:
@@ -1158,6 +1181,8 @@ class StrangeLoopMixin:
                 # Kill in-flight run_command / run_background children for this
                 # workspace so cancel does not leave orphaned shells.
                 await _drain_workspace_shells_on_cancel(workspace)
+            else:
+                await _gc_workspace_shell_markers(workspace)
             if increment_ai_message_count:
                 await _increment_loop_ai_message_count(self._config, strange_loop_id)
             await heartbeat_handle.stop()

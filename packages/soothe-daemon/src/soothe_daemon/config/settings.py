@@ -10,6 +10,7 @@ from pydantic_settings import BaseSettings
 from soothe.config import SOOTHE_HOME
 
 from soothe_daemon.config.models import (
+    BackgroundProcessGcConfig,
     ChannelsConfig,
     IdentityConfig,
     LoopGcConfig,
@@ -172,6 +173,10 @@ class SootheDaemonConfig(BaseSettings):
     stale_worker_reap: StaleWorkerReapConfig = Field(
         default_factory=StaleWorkerReapConfig,
         description="Periodic cleanup of orphaned process_pool subprocesses",
+    )
+    background_process_gc: BackgroundProcessGcConfig = Field(
+        default_factory=BackgroundProcessGcConfig,
+        description="Periodic GC of stale run_background spawn markers and cancel-drain grace",
     )
 
     # --- Memory profiling -------------------------------------------

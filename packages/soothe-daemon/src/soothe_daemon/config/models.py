@@ -433,6 +433,26 @@ class StaleWorkerReapConfig(BaseModel):
     )
 
 
+class BackgroundProcessGcConfig(BaseModel):
+    """Periodic unlink-only GC of stale `run_background` spawn markers."""
+
+    enabled: bool = Field(
+        default=True,
+        description="Run periodic spawn-marker GC (independent of runner_mode)",
+    )
+    interval_seconds: int = Field(
+        default=300,
+        ge=30,
+        description="Seconds between spawn-marker GC scans",
+    )
+    drain_grace_seconds: float = Field(
+        default=2.0,
+        ge=0.0,
+        le=30.0,
+        description="SIGTERM→SIGKILL grace period for the daemon cancel drain",
+    )
+
+
 class LoopGcConfig(BaseModel):
     """Background GC for idle loops (ephemeral and empty)."""
 
@@ -534,6 +554,7 @@ class MemoryProfilingConfig(BaseModel):
 
 __all__ = [
     "AKSKConfig",
+    "BackgroundProcessGcConfig",
     "IdentityConfig",
     "LoopGcConfig",
     "LoopRunnerConfig",

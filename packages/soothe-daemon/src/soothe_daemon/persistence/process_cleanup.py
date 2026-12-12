@@ -5,11 +5,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
+
+from soothe.runner.shell_drain import marker_owner_valid, protected_process_ids
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +21,9 @@ _SPAWN_MARKERS = ("multiprocessing.spawn", "spawn_main")
 _SOOTHE_MARKERS = ("soothe_daemon", "Soothe")
 # Paths that mark a process as a worktree/background spawn of a soothe job.
 _WORKTREE_PATH_MARKERS = (".soothe/worktrees/", ".soothe/background/bg-")
+_BG_MARKER_RE = re.compile(r"(?P<path>[^\s'\"]*\.soothe/background/bg-(?P<pid>\d+)\.log)")
+_REAP_GRACE_SECONDS = 0.5
+_REAP_POLL_SECONDS = 0.05
 
 
 def _read_cmdline(pid: int) -> str:
@@ -74,6 +81,48 @@ def _looks_like_orphaned_worktree_spawn(cmdline: str) -> bool:
     return any(marker in cmdline for marker in _WORKTREE_PATH_MARKERS)
 
 
+def _background_marker(cmdline: str) -> tuple[Path, int] | None:
+    """Resolve the `bg-<pid>.log` marker named in a command line.
+
+    Args:
+        cmdline: Best-effort process command line.
+
+    Returns:
+        Marker path and its PID, or `None` when no background marker appears.
+    """
+    match = _BG_MARKER_RE.search(cmdline)
+    if match is None:
+        return None
+    return Path(match.group("path")), int(match.group("pid"))
+
+
+def _kill_group(pgid: int) -> bool:
+    """SIGTERM a process group, escalating to SIGKILL after a short grace."""
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        logger.warning("No permission to terminate pgid=%d", pgid)
+        return False
+    deadline = time.monotonic() + _REAP_GRACE_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return True
+        time.sleep(_REAP_POLL_SECONDS)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        logger.warning("No permission to SIGKILL pgid=%d", pgid)
+    return True
+
+
 def reap_stale_soothe_worker_processes(
     *,
     dry_run: bool = False,
@@ -87,7 +136,7 @@ def reap_stale_soothe_worker_processes(
         root = Path(__file__).resolve().parents[4]
 
     effective_daemon_pid = os.getpid() if daemon_pid is None else daemon_pid
-    protected = protect_pids or frozenset()
+    protected = set(protect_pids or frozenset()) | protected_process_ids()
 
     try:
         out = subprocess.run(
@@ -134,6 +183,11 @@ def reap_stale_soothe_worker_processes(
             parent_dead = not _parent_alive(ppid)
             if not parent_dead and ppid != 1:
                 continue
+            resolved = _background_marker(cmd)
+            if resolved is not None:
+                marker, marker_pid = resolved
+                if marker_pid != pid or not marker_owner_valid(marker, pid=pid, pgid=pgid):
+                    continue
         else:
             if ppid == effective_daemon_pid:
                 continue
@@ -155,14 +209,9 @@ def reap_stale_soothe_worker_processes(
         # Kill the whole process group — run_background spawns with
         # start_new_session=True, so the shell leader and its children
         # (jest workers, pytest, node) share the pgid.
-        try:
-            os.killpg(pgid, signal.SIGTERM)
+        if _kill_group(pgid):
             reaped += 1
-            logger.info("Sent SIGTERM to stale soothe process pid=%d pgid=%d", pid, pgid)
-        except ProcessLookupError:
-            pass
-        except PermissionError:
-            logger.warning("No permission to terminate pid=%d pgid=%d", pid, pgid)
+            logger.info("Reaped stale soothe process pid=%d pgid=%d", pid, pgid)
 
     if reaped:
         logger.info("Reaped %d stale soothe process(es)", reaped)

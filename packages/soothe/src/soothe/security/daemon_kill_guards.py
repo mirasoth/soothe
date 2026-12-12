@@ -47,8 +47,16 @@ def _pid_listening_on_port(port: int) -> int | None:
     return None
 
 
-def daemon_protected_kill_refusal(pid: int) -> str | None:
-    """Refuse killing the live host daemon (pidfile or production WS listener)."""
+def daemon_protected_kill_refusal(pid: int, *, port: int = PRODUCTION_DAEMON_WS_PORT) -> str | None:
+    """Refuse killing the live host daemon (pidfile or configured WS listener).
+
+    Args:
+        pid: PID the agent wants to kill.
+        port: Configured WebSocket port of the live daemon.
+
+    Returns:
+        Refusal message, or `None` when the PID is not protected.
+    """
     daemon_pid = _soothed_pid_from_pidfile()
     if daemon_pid is not None and pid == daemon_pid:
         return (
@@ -57,20 +65,26 @@ def daemon_protected_kill_refusal(pid: int) -> str | None:
             "not via agent tools."
         )
 
-    listener = _pid_listening_on_port(PRODUCTION_DAEMON_WS_PORT)
+    listener = _pid_listening_on_port(port)
     if listener is not None and pid == listener:
         return (
             f"Error: refusing to kill PID {pid} listening on "
-            f"ws://127.0.0.1:{PRODUCTION_DAEMON_WS_PORT} (live Soothe daemon). "
+            f"ws://127.0.0.1:{port} (live Soothe daemon). "
             "kill_process is only for PIDs returned by run_background."
         )
     return None
 
 
-def ensure_daemon_kill_guards_installed() -> None:
-    """Idempotently register host daemon kill guards into nano's hook registry."""
+def ensure_daemon_kill_guards_installed(*, port: int = PRODUCTION_DAEMON_WS_PORT) -> None:
+    """Idempotently register host daemon kill guards into nano's hook registry.
+
+    Args:
+        port: Configured WebSocket port of the live daemon.
+    """
     global _installed
-    register_protected_kill_hook(daemon_protected_kill_refusal)
+    if _installed:
+        return
+    register_protected_kill_hook(lambda pid: daemon_protected_kill_refusal(pid, port=port))
     _installed = True
 
 

@@ -139,7 +139,8 @@ def test_reap_orphan_spawn_worker() -> None:
     ):
         count = reap_stale_soothe_worker_processes(dry_run=False)
     assert count == 1
-    mock_kill.assert_called_once_with(300, signal.SIGTERM)
+    assert mock_kill.call_args_list[0].args == (300, signal.SIGTERM)
+    assert mock_kill.call_args_list[-1].args == (300, signal.SIGKILL)
 
 
 def test_reap_ignores_unrelated_spawn_worker() -> None:
@@ -173,7 +174,8 @@ def test_reap_orphaned_worktree_grandchild() -> None:
     ):
         count = reap_stale_soothe_worker_processes(dry_run=False)
     assert count == 1
-    mock_kill.assert_called_once_with(4230, signal.SIGTERM)
+    assert mock_kill.call_args_list[0].args == (4230, signal.SIGTERM)
+    assert mock_kill.call_args_list[-1].args == (4230, signal.SIGKILL)
 
 
 def test_reap_skips_live_worktree_process() -> None:
@@ -187,6 +189,57 @@ def test_reap_skips_live_worktree_process() -> None:
         ),
         patch("soothe_daemon.persistence.process_cleanup.os.killpg") as mock_kill,
         patch("soothe_daemon.persistence.process_cleanup._parent_alive", return_value=True),
+    ):
+        count = reap_stale_soothe_worker_processes(dry_run=False)
+    assert count == 0
+    mock_kill.assert_not_called()
+
+
+def test_reap_skips_worktree_spawn_without_ownership_sidecar(tmp_path: Path) -> None:
+    """A bg-log candidate without a valid sidecar is skipped, not signalled."""
+    bg_dir = tmp_path / ".soothe" / "background"
+    bg_dir.mkdir(parents=True)
+    (bg_dir / "bg-4230.log").write_text("[soothe] command: sleep 100\n")
+    ps_out = f" 4230 4230 1 /bin/sh -c tail {bg_dir}/bg-4230.log\n"
+
+    with (
+        patch(
+            "soothe_daemon.persistence.process_cleanup.subprocess.run",
+            return_value=type("R", (), {"stdout": ps_out, "returncode": 0})(),
+        ),
+        patch("soothe_daemon.persistence.process_cleanup.os.killpg") as mock_kill,
+        patch("soothe_daemon.persistence.process_cleanup._parent_alive", return_value=False),
+        patch(
+            "soothe_daemon.persistence.process_cleanup.protected_process_ids", return_value=set()
+        ),
+    ):
+        count = reap_stale_soothe_worker_processes(dry_run=False)
+    assert count == 0
+    mock_kill.assert_not_called()
+
+
+def test_reap_skips_worktree_spawn_in_protected_group(tmp_path: Path) -> None:
+    bg_dir = tmp_path / ".soothe" / "background"
+    bg_dir.mkdir(parents=True)
+    marker = bg_dir / "bg-4230.log"
+    marker.write_text("[soothe] command: sleep 100\n")
+    (bg_dir / "bg-4230.log.meta").write_text(
+        '{"schema":1,"pid":4230,"pgid":4230,"start_time":"recorded-at-spawn"}\n',
+        encoding="utf-8",
+    )
+    ps_out = f" 4230 4230 1 /bin/sh -c tail {marker}\n"
+
+    with (
+        patch(
+            "soothe_daemon.persistence.process_cleanup.subprocess.run",
+            return_value=type("R", (), {"stdout": ps_out, "returncode": 0})(),
+        ),
+        patch("soothe_daemon.persistence.process_cleanup.os.killpg") as mock_kill,
+        patch("soothe_daemon.persistence.process_cleanup._parent_alive", return_value=False),
+        patch(
+            "soothe_daemon.persistence.process_cleanup.protected_process_ids",
+            return_value={4230},
+        ),
     ):
         count = reap_stale_soothe_worker_processes(dry_run=False)
     assert count == 0

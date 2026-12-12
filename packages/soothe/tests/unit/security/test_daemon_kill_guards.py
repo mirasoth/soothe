@@ -40,6 +40,21 @@ def test_daemon_protected_kill_refusal_ws_listener(monkeypatch) -> None:
     assert str(PRODUCTION_DAEMON_WS_PORT) in msg
 
 
+def test_daemon_protected_kill_refusal_non_default_port(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "soothe.security.daemon_kill_guards._soothed_pid_from_pidfile",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        "soothe.security.daemon_kill_guards._pid_listening_on_port",
+        lambda port: 55555 if port == 9999 else None,
+    )
+    assert daemon_protected_kill_refusal(55555) is None
+    msg = daemon_protected_kill_refusal(55555, port=9999)
+    assert msg is not None
+    assert "9999" in msg
+
+
 def test_ensure_daemon_kill_guards_installed_wires_nano_hook(monkeypatch) -> None:
     clear_protected_kill_hooks()
     # Reset install flag so ensure runs again
@@ -53,6 +68,7 @@ def test_ensure_daemon_kill_guards_installed_wires_nano_hook(monkeypatch) -> Non
         lambda _port: None,
     )
 
+    ensure_daemon_kill_guards_installed()
     ensure_daemon_kill_guards_installed()
     try:
         msg = _protected_kill_refusal(777)

@@ -262,7 +262,17 @@ class AsyncCancelOrchestrator:
         try:
             from soothe.runner.shell_drain import drain_goal_runtime
 
-            await asyncio.to_thread(drain_goal_runtime, workspace)
+            reaped = await asyncio.to_thread(
+                drain_goal_runtime,
+                workspace,
+                grace_seconds=d._daemon_config.background_process_gc.drain_grace_seconds,
+            )
+            if reaped:
+                logger.info(
+                    "Drained %d shell process group(s) on cancel for loop %s",
+                    reaped,
+                    lid[:16],
+                )
         except Exception:
             logger.warning(
                 "Failed to drain shell processes on cancel for loop %s (workspace=%s)",
@@ -1690,13 +1700,14 @@ class QueryEngine:
                             # dispatcher row — restarts restore the registry.
                             follow_on_park = dict(follow_on)
                             try:
+                                from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
+
                                 await d._loop_input_dispatcher.enqueue(
                                     effective_loop_id,
-                                    {
-                                        "type": "follow_on_park",
-                                        "follow_on": dict(follow_on_park),
-                                        "client_id": None,
-                                    },
+                                    LoopInputMessage(
+                                        type="follow_on_park",
+                                        follow_on=dict(follow_on_park),
+                                    ),
                                 )
                             except Exception:
                                 logger.exception(
@@ -1712,17 +1723,16 @@ class QueryEngine:
                             return
                         if exec_prompt:
                             try:
+                                from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
+
                                 await d._loop_input_dispatcher.enqueue(
                                     effective_loop_id,
-                                    {
-                                        "type": "input",
-                                        "text": exec_prompt,
-                                        "client_id": None,
-                                        "interaction_mode": None,
-                                        "_approved_plan_path": exec_plan_path,
-                                        "_auto_enqueued_exec": True,
-                                        "_follow_on_id": handoff_id,
-                                    },
+                                    LoopInputMessage(
+                                        text=exec_prompt,
+                                        _approved_plan_path=exec_plan_path,
+                                        _auto_enqueued_exec=True,
+                                        _follow_on_id=handoff_id,
+                                    ),
                                 )
                                 logger.info(
                                     "[Query] auto-enqueued exec goal loop=%s plan=%s follow_on=%s",
