@@ -50,6 +50,7 @@ class CronJobStore:
                 priority INTEGER DEFAULT 50,
                 status TEXT DEFAULT 'pending',
                 next_run TEXT NOT NULL,
+                last_loop_id TEXT,
                 last_run TEXT,
                 run_count INTEGER DEFAULT 0,
                 created_at TEXT NOT NULL,
@@ -57,6 +58,11 @@ class CronJobStore:
             )
             """
         )
+        # Existing databases created before `last_loop_id` need the column
+        # added; CREATE TABLE IF NOT EXISTS does not migrate them.
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(cron_jobs)").fetchall()}
+        if "last_loop_id" not in columns:
+            conn.execute("ALTER TABLE cron_jobs ADD COLUMN last_loop_id TEXT")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_cron_jobs_user_status ON cron_jobs(user_id, status)"
         )
@@ -88,9 +94,9 @@ class CronJobStore:
             """
             INSERT INTO cron_jobs (
                 id, user_id, description, schedule_kind, schedule_value,
-                end_condition, priority, status, next_run, last_run,
-                run_count, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                end_condition, priority, status, next_run, last_loop_id,
+                last_run, run_count, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 data["id"],
@@ -102,6 +108,7 @@ class CronJobStore:
                 data.get("priority", 50),
                 data.get("status", "pending"),
                 data["next_run"],
+                data.get("last_loop_id"),
                 data.get("last_run"),
                 data.get("run_count", 0),
                 data["created_at"],
@@ -151,6 +158,30 @@ class CronJobStore:
             return [self._row_to_job(row) for row in rows]
 
         return await self._runtime.run_read(_read)
+
+    async def list_cancelling(self) -> list[CronJob]:
+        """List all jobs currently marked cancelling."""
+
+        def _read(conn: sqlite3.Connection) -> list[CronJob]:
+            rows = conn.execute(
+                "SELECT * FROM cron_jobs WHERE status = 'cancelling' ORDER BY next_run",
+            ).fetchall()
+            return [self._row_to_job(row) for row in rows]
+
+        return await self._runtime.run_read(_read)
+
+    async def set_last_loop_id(self, job_id: str, loop_id: str) -> bool:
+        """Record the loop created by the most recent dispatch of `job_id`."""
+        now = datetime.now(tz=UTC).isoformat()
+
+        def _write(conn: sqlite3.Connection) -> bool:
+            conn.execute(
+                "UPDATE cron_jobs SET last_loop_id = ?, updated_at = ? WHERE id = ?",
+                (loop_id, now, job_id),
+            )
+            return conn.execute("SELECT changes()").fetchone()[0] > 0
+
+        return await self._runtime.run_write(_write)
 
     async def get_meta(self, key: str) -> str | None:
         """Return the stored value for a service metadata key, or None."""
@@ -375,6 +406,7 @@ class CronJobStore:
             priority=row["priority"],
             status=JobStatus(row["status"]),
             next_run=datetime.fromisoformat(row["next_run"]),
+            last_loop_id=row["last_loop_id"] if "last_loop_id" in row.keys() else None,
             last_run=datetime.fromisoformat(row["last_run"]) if row["last_run"] else None,
             run_count=row["run_count"],
             created_at=datetime.fromisoformat(row["created_at"]),

@@ -84,6 +84,40 @@ class TuiDaemonSession(DaemonSession):
                 logger.debug("daemon_info RPC failed", exc_info=True)
                 return None
 
+    async def fetch_task_snapshot(self, *, limit: int = 50) -> dict[str, Any] | None:
+        """Fetch the background-task snapshot (cron jobs + loops).
+
+        Returns None when the RPC fails (older daemon without the method)
+        so the tasks panel can show a degraded message instead of crashing.
+        """
+        async with self._rpc_lock:
+            try:
+                await self._ensure_rpc_connected()
+                return await self._rpc_client.request(
+                    "task_snapshot", {"limit": limit}, timeout=10.0
+                )
+            except Exception:
+                logger.debug("task_snapshot RPC failed", exc_info=True)
+                return None
+
+    async def list_cron_jobs(self, *, status: str | None = None) -> list[dict[str, Any]]:
+        """List scheduled cron jobs via the RPC sidecar."""
+        params: dict[str, Any] = {}
+        if status:
+            params["status"] = status
+        async with self._rpc_lock:
+            await self._ensure_rpc_connected()
+            result = await self._rpc_client.request("cron_list", params, timeout=10.0)
+        jobs = result.get("jobs")
+        return [job for job in jobs if isinstance(job, dict)] if isinstance(jobs, list) else []
+
+    async def cancel_cron_job(self, job_id: str) -> bool:
+        """Cancel a scheduled cron job; returns whether the daemon accepted it."""
+        async with self._rpc_lock:
+            await self._ensure_rpc_connected()
+            result = await self._rpc_client.request("cron_cancel", {"job_id": job_id}, timeout=10.0)
+        return bool(result.get("cancelled"))
+
 
 __all__ = [
     "TUI_EXIT_HANDSHAKE_TIMEOUT_S",

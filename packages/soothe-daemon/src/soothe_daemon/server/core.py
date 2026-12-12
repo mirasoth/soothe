@@ -36,6 +36,7 @@ from soothe_daemon.protocol import MessageRouter
 from soothe_daemon.query import QueryEngine
 from soothe_daemon.runtime.loop_dispatcher import LoopInputDispatcher
 from soothe_daemon.runtime.thread_state import ThreadStateRegistry
+from soothe_daemon.runtime.tracked_tasks import TrackedTaskRegistry
 from soothe_daemon.server.auth_handler import AuthHandler
 from soothe_daemon.server.handlers import DaemonHandlersMixin
 from soothe_daemon.server.session import ClientSessionManager
@@ -46,6 +47,7 @@ logger = logging.getLogger(__name__)
 _CLEANUP_TIMEOUT_S = 3.0
 _STOP_TIMEOUT_S = 8.0
 _HEARTBEAT_INTERVAL_S = 5.0  # Broadcast heartbeat every 5 seconds
+_TASK_DRAIN_TIMEOUT_S = 5.0  # Bound on awaiting cancelled background tasks
 
 
 def _log_startup_banner(channel_manager: ChannelManager | None) -> None:
@@ -116,6 +118,9 @@ class SootheDaemon(DaemonHandlersMixin):
         # loop_id (populated by the durable follow_on_park dispatcher rows so
         # daemon restarts restore the registry via recover_pending_inputs).
         self._pending_follow_ons: dict[str, dict[str, Any]] = {}
+        #: Every fire-and-forget daemon task spawned through
+        #: :class:`TrackedTaskRegistry`, drained by ``_stop_internal``.
+        self._tracked_tasks = TrackedTaskRegistry()
         self._cleanup_task: asyncio.Task[None] | None = None
         self._postgres_pool_task: asyncio.Task[None] | None = None
         self._inactivity_check_task: asyncio.Task[None] | None = None
@@ -472,6 +477,28 @@ class SootheDaemon(DaemonHandlersMixin):
         if qe is not None:
             await qe.cancel_loop(loop_id)
 
+    async def _cancel_cron_dispatched_loop(self, loop_id: str) -> bool:
+        """Cancel the active turn of a cron-dispatched loop.
+
+        Cron cancel propagation hook. Returns True when a turn is active or
+        starting (the goal-boundary callback then finalizes the cancelling
+        job once the turn ends); False when the loop is idle so the caller
+        can finalize immediately.
+        """
+        lid = str(loop_id or "").strip()
+        qe = getattr(self, "_query_engine", None)
+        if qe is None or not lid:
+            return False
+        turn_active = (
+            lid in self._loops_with_active_query
+            or lid in getattr(qe, "_loops_turn_starting", set())
+            or lid in getattr(qe, "_active_runners", {})
+        )
+        if not turn_active:
+            return False
+        await qe.cancel_loop(lid)
+        return True
+
     # -- lifecycle ----------------------------------------------------------
 
     async def start(self) -> None:
@@ -632,6 +659,7 @@ class SootheDaemon(DaemonHandlersMixin):
                     loop_input_dispatcher=self._loop_input_dispatcher,
                     persistence_manager=self._persistence_manager,
                     store=create_cron_job_store(self._config),
+                    loop_cancel_hook=self._cancel_cron_dispatched_loop,
                 )
                 logger.info(
                     "[Cron] daemon-owned CronService constructed (monitoring loop will start)"
@@ -739,35 +767,61 @@ class SootheDaemon(DaemonHandlersMixin):
             self._channel_manager.set_handshake_callback(self._get_handshake_messages)
             await self._channel_manager.start_all()
 
-            self._cleanup_task = asyncio.create_task(self._periodic_cleanup())
+            self._cleanup_task = self._tracked_tasks.spawn(
+                "periodic-cleanup", self._periodic_cleanup(), group="periodic"
+            )
             from soothe_daemon.persistence.pools import uses_postgresql_persistence
 
             if uses_postgresql_persistence(self._config):
-                self._postgres_pool_task = asyncio.create_task(
-                    self._periodic_postgres_pool_maintenance()
+                self._postgres_pool_task = self._tracked_tasks.spawn(
+                    "periodic-postgres-pool",
+                    self._periodic_postgres_pool_maintenance(),
+                    group="periodic",
                 )
-            self._inactivity_check_task = asyncio.create_task(self._periodic_inactivity_check())
+            self._inactivity_check_task = self._tracked_tasks.spawn(
+                "periodic-inactivity-check",
+                self._periodic_inactivity_check(),
+                group="periodic",
+            )
             gc_cfg = self._daemon_config.loop_gc
             if gc_cfg.enabled:
-                self._loop_gc_task = asyncio.create_task(self._periodic_loop_gc())
+                self._loop_gc_task = self._tracked_tasks.spawn(
+                    "periodic-loop-gc", self._periodic_loop_gc(), group="periodic"
+                )
             recon_cfg = self._daemon_config.loop_status_reconciliation
             if recon_cfg.enabled:
-                self._loop_status_reconciliation_task = asyncio.create_task(
-                    self._periodic_loop_status_reconciliation()
+                self._loop_status_reconciliation_task = self._tracked_tasks.spawn(
+                    "periodic-loop-status-reconciliation",
+                    self._periodic_loop_status_reconciliation(),
+                    group="periodic",
                 )
             reap_cfg = self._daemon_config.stale_worker_reap
             if self._daemon_config.loop_runner.runner_mode == "process_pool" and reap_cfg.enabled:
-                self._stale_worker_reap_task = asyncio.create_task(
-                    self._periodic_stale_worker_reap()
+                self._stale_worker_reap_task = self._tracked_tasks.spawn(
+                    "periodic-stale-worker-reap",
+                    self._periodic_stale_worker_reap(),
+                    group="periodic",
                 )
-            self._heartbeat_task = asyncio.create_task(self._periodic_heartbeat())
-            self._queue_monitoring_task: asyncio.Task[None] = asyncio.create_task(
-                self._periodic_queue_monitoring()
+            self._heartbeat_task = self._tracked_tasks.spawn(
+                "periodic-heartbeat", self._periodic_heartbeat(), group="periodic"
+            )
+            self._queue_monitoring_task: asyncio.Task[None] = self._tracked_tasks.spawn(
+                "periodic-queue-monitoring",
+                self._periodic_queue_monitoring(),
+                group="periodic",
             )
             # Periodic event bus cleanup to remove orphaned topics
-            self._event_bus_cleanup_task = asyncio.create_task(self._periodic_event_bus_cleanup())
+            self._event_bus_cleanup_task = self._tracked_tasks.spawn(
+                "periodic-event-bus-cleanup",
+                self._periodic_event_bus_cleanup(),
+                group="periodic",
+            )
             if self._event_size_stats is not None:
-                self._event_size_stats_task = asyncio.create_task(self._periodic_event_size_stats())
+                self._event_size_stats_task = self._tracked_tasks.spawn(
+                    "periodic-event-size-stats",
+                    self._periodic_event_size_stats(),
+                    group="periodic",
+                )
 
             # IG-807: re-enqueue durable loop inputs that never reached a
             # worker in the previous run, before auto-resume classification so
@@ -1512,67 +1566,55 @@ class SootheDaemon(DaemonHandlersMixin):
         except Exception:
             logger.debug("Loop event-seq flush on shutdown failed", exc_info=True)
 
-        # Cancel background tasks
-        if self._cleanup_task and not self._cleanup_task.done():
-            self._cleanup_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._cleanup_task
+        # Cancel and await every tracked background task (periodic loops,
+        # auto-resume release). One drain replaces the per-name ladder so a
+        # newly added task cannot silently leak past shutdown.
+        try:
+            await self._tracked_tasks.drain(timeout=_TASK_DRAIN_TIMEOUT_S)
+        except Exception:
+            logger.warning("Tracked background task drain failed", exc_info=True)
 
-        if self._postgres_pool_task and not self._postgres_pool_task.done():
-            self._postgres_pool_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._postgres_pool_task
-
-        if self._inactivity_check_task and not self._inactivity_check_task.done():
-            self._inactivity_check_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._inactivity_check_task
-        if self._loop_gc_task and not self._loop_gc_task.done():
-            self._loop_gc_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._loop_gc_task
-        if (
-            self._loop_status_reconciliation_task
-            and not self._loop_status_reconciliation_task.done()
-        ):
-            self._loop_status_reconciliation_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._loop_status_reconciliation_task
-
-        release_task = getattr(self, "_auto_resume_release_task", None)
-        if release_task is not None and not release_task.done():
-            release_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await release_task
+        self._cleanup_task = None
+        self._postgres_pool_task = None
+        self._inactivity_check_task = None
+        self._loop_gc_task = None
+        self._loop_status_reconciliation_task = None
+        self._stale_worker_reap_task = None
+        self._heartbeat_task = None
+        self._event_size_stats_task = None
+        self._event_bus_cleanup_task = None
+        if hasattr(self, "_queue_monitoring_task"):
+            self._queue_monitoring_task = None
+        if getattr(self, "_auto_resume_release_task", None) is not None:
             self._auto_resume_release_task = None
 
-        if self._stale_worker_reap_task and not self._stale_worker_reap_task.done():
-            self._stale_worker_reap_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._stale_worker_reap_task
+        # Drain per-client dispatch tasks so in-flight envelope handling ends
+        # before the transports and runners go away.
+        dispatch_tasks = [
+            task
+            for tasks in self._dispatch_tasks.values()
+            for task in list(tasks)
+            if not task.done()
+        ]
+        for task in dispatch_tasks:
+            task.cancel()
+        if dispatch_tasks:
+            with contextlib.suppress(Exception):
+                await asyncio.wait(dispatch_tasks, timeout=_TASK_DRAIN_TIMEOUT_S)
+        self._dispatch_tasks.clear()
 
-        if self._heartbeat_task and not self._heartbeat_task.done():
-            self._heartbeat_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._heartbeat_task
-
-        if hasattr(self, "_queue_monitoring_task") and not self._queue_monitoring_task.done():
-            self._queue_monitoring_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._queue_monitoring_task
-
-        if self._event_size_stats_task and not self._event_size_stats_task.done():
-            self._event_size_stats_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._event_size_stats_task
-            self._event_size_stats_task = None
-
-        # Cancel event bus cleanup task
-        if self._event_bus_cleanup_task and not self._event_bus_cleanup_task.done():
-            self._event_bus_cleanup_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._event_bus_cleanup_task
-            self._event_bus_cleanup_task = None
+        # Drain in-flight loop-cancel turns and any seq-persist work they
+        # scheduled after the flush above.
+        for drain in (
+            getattr(self._query_engine, "drain_cancel_tasks", None),
+            getattr(self._query_engine, "drain_seq_persist_tasks", None),
+        ):
+            if drain is None:
+                continue
+            try:
+                await drain()
+            except Exception:
+                logger.warning("Query engine task drain failed", exc_info=True)
 
         # Cancel any running query task
         if self._current_query_task and not self._current_query_task.done():

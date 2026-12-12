@@ -14,6 +14,8 @@ from soothe_client.core.events import (
 )
 from textual.content import Content
 
+from soothe_cli.runtime.presentation.duration_format import format_duration_ms
+from soothe_cli.runtime.state.session_stats import format_token_count
 from soothe_cli.tui.app._types import _LoopHistoryPayload
 from soothe_cli.tui.widgets.messages import AppMessage
 
@@ -135,6 +137,13 @@ class _HistoryMixin:
                 completion = completion[:117] + "..."
             lines.append(f"Goal {index} [{status}] — {goal_text}")
             lines.append(f"  cards: {card_count}")
+            duration_ms = int(goal_raw.get("duration_ms") or 0)
+            tokens_used = int(goal_raw.get("tokens_used") or 0)
+            if duration_ms or tokens_used:
+                lines.append(
+                    f"  duration: {format_duration_ms(duration_ms)}"
+                    f" · tokens: {format_token_count(tokens_used)}"
+                )
             if completion:
                 lines.append(f"  completion: {completion}")
             lines.append("")

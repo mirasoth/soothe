@@ -59,7 +59,15 @@ def test_queue_options_from_daemon_message_defaults() -> None:
         "approved_plan_path": None,
         "follow_on_id": None,
         "autopilot_rail_id": None,
+        "cron_job_id": None,
     }
+
+
+def test_queue_options_cron_job_id_passthrough() -> None:
+    """Cron-dispatched inputs carry the job id so the boundary callback can
+    reschedule the job at the turn boundary."""
+    assert _queue_options_from_daemon_message({"cron_job_id": "job-1"})["cron_job_id"] == "job-1"
+    assert _queue_options_from_daemon_message({})["cron_job_id"] is None
 
 
 def test_queue_options_auto_enqueued_exec_passthrough() -> None:

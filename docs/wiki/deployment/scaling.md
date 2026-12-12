@@ -19,53 +19,59 @@ Guide for scaling Soothe deployments from single-node to large-scale production.
 - **Limits**: ~50 concurrent threads, ~10 parallel goals
 - **Reference**: [Production Setup](production-setup.md)
 
-### Tier 2: Multi-Node (<200 concurrent threads)
+### Tier 2: Vertical Scale (<200 concurrent threads)
 
-- **Architecture**: Load balancer + multiple daemon nodes + PostgreSQL replicas
+- **Architecture**: one daemon node with larger pools + PostgreSQL primary
 - **Limits**: ~200 concurrent threads, ~30 parallel goals
-- **See below**: Multi-node scaling section
+- **Why not multi-node**: live turn state is process-local — see [Horizontal Scaling](#horizontal-scaling-what-is-and-is-not-shared)
 
-### Tier 3: Large Scale (<1000 concurrent threads)
+### Tier 3: Sharded Loops (<1000 concurrent threads)
 
-- **Architecture**: Kubernetes + PostgreSQL cluster + Redis coordination
-- **Limits**: ~1000 concurrent threads, ~100 parallel goals
-- **See below**: Kubernetes scaling section
+- **Architecture**: several independent daemons, each owning a disjoint set of loops, with per-loop endpoint affinity
+- **Limits**: bounded by per-node pools; there is no shared coordinator (no Redis/broker in the daemon)
+- **See below**: Horizontal scaling section
 
-## Horizontal Scaling: Multi-Node Deployment
+## Horizontal Scaling: What Is and Is Not Shared
 
-### Architecture
+A Soothe daemon keeps **live turn state in process memory**. Only durable
+persistence is shared between replicas:
 
-```
-┌──────────────┐
-│ Load Balancer│ (nginx/HAProxy)
-└──────┬───────┘
-       │ Round-robin routing
-       ├─→ ┌──────────────┐
-       │   │ Soothe Node 1│
-       │   └──────┬───────┘
-       │          │ PostgreSQL primary
-       ├─→ ┌──────────────┐
-       │   │ Soothe Node 2│
-       │   └──────┬───────┘
-       │          │
-       └─────→ ┌──────────────┐
-               │ PostgreSQL   │
-               │ Primary +    │
-               │ Replicas     │
-               └──────────────┘
-```
+| State | Where it lives | Shared across replicas? |
+|---|---|---|
+| Checkpoints, loop metadata, card ledger | PostgreSQL | Yes |
+| Loop outbound event-seq counters | PostgreSQL (`set_meta`) | Yes |
+| Cron job rows | SQLite (default) or PostgreSQL | Yes — but see the cron caveat |
+| Live event bus (topic pub/sub) | Process memory | **No** |
+| Stream replay buffer (`stream_resume`, 512 frames × 64 loops) | Process memory | **No** |
+| Turn admission / ownership (`_loops_with_active_query`, `_active_runners`) | Process memory | **No** |
+| Async cancel orchestration | Process memory | **No** |
+
+Consequences for a round-robin multi-node deployment:
+
+1. **Live streaming breaks.** A client that reconnects to a different replica receives no frames for a running turn, and `stream_resume` answers `gap=true` because that replica's buffer never saw the frames.
+2. **Turn admission is per process.** Two replicas can both admit a turn for the same loop — there is no cross-process single-flight — so one loop can run two turns concurrently and emit interleaved frames.
+3. **Cancel only reaches the owning replica.** A `cancel` routed elsewhere returns without effect.
+4. **Cron double-fires.** Every replica ticks `get_due_jobs` against the shared store and dispatches the same due job, producing duplicate turns. Enable cron on exactly one replica.
+
+### Supported topologies
+
+- **Single daemon (recommended).** Scale vertically: bigger pools, more CPU/RAM, PostgreSQL primary + read replicas.
+- **Sharded daemons.** N daemons, each owning a disjoint set of loops. The client must pin each loop to its owning daemon endpoint; plain load-balancer round-robin is unsafe. A loop does not migrate between daemons without a restart, which is recovered by auto-resume plus card-ledger replay.
+
+Reattach is safe across replicas for **history**: `loop_history_fetch` reads durable card-ledger state, so a client may always reattach to any replica for history. Only the **live tail** requires the owning replica.
 
 ### Load Balancer Configuration (nginx)
 
-**Upstream configuration**:
+Only use an LB when the client can supply a per-loop shard key. Hash on that
+key — never round-robin:
+
 ```nginx
 upstream soothe_daemons {
-    least_conn;  # Route to least busy node
-    server soothe-node1:8765 weight=1;
-    server soothe-node2:8765 weight=1;
-    server soothe-node3:8765 weight=1;
-    
-    health_check interval=10s fails=3 passes=2;
+    # Client sets a `soothe_shard` cookie naming the daemon that owns its loop.
+    hash $cookie_soothe_shard consistent;
+    server soothe-node1:8765;
+    server soothe-node2:8765;
+    server soothe-node3:8765;
 }
 
 server {
@@ -137,7 +143,8 @@ persistence:
 
 ### Daemon Node Configuration
 
-Each node needs unique workspace mounts:
+Each node needs the same workspace mount, and **exactly one node may run the
+cron scheduler** (see the cron caveat above):
 
 ```yaml
 # Node 1: workspace mapping
@@ -233,6 +240,11 @@ spec:
 
 ### Soothe Daemon Deployment
 
+Run **one** daemon replica per shard. Live turn state (event bus, stream replay
+buffer, turn admission) is process-local, so additional replicas of the same
+Deployment do not share a running turn — see
+[Horizontal Scaling](#horizontal-scaling-what-is-and-is-not-shared).
+
 ```yaml
 apiVersion: apps/v1
 kind: Deployment
@@ -240,7 +252,7 @@ metadata:
   name: soothe-daemon
   namespace: soothe-production
 spec:
-  replicas: 3
+  replicas: 1
   selector:
     matchLabels:
       app: soothe-daemon
@@ -278,6 +290,11 @@ spec:
 
 ### Horizontal Pod Autoscaler
 
+> **Do not autoscale the daemon on CPU.** New replicas cannot pick up a running
+> turn (process-local event bus, replay buffer, and admission), and every
+> replica would also tick the shared cron store. Scale the daemon vertically, or
+> add shards with explicit per-loop affinity.
+
 ```yaml
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
@@ -289,8 +306,8 @@ spec:
     apiVersion: apps/v1
     kind: Deployment
     name: soothe-daemon
-  minReplicas: 2
-  maxReplicas: 10
+  minReplicas: 1
+  maxReplicas: 1
   metrics:
   - type: Resource
     resource:
@@ -421,10 +438,12 @@ agent:
 
 ### Thread Capacity Estimation
 
-**Formula**: Max concurrent threads = `loop_runner.thread_pool.max_pool_size` × nodes
+**Formula**: Max concurrent threads = `loop_runner.thread_pool.max_pool_size` × shards
+(each shard owns a disjoint set of loops)
 
 **Example**:
-- 3 nodes × 32 pooled threads = 96 concurrent threads
+- 1 shard × 32 pooled threads = 32 concurrent threads
+- 3 shards × 32 pooled threads = 96 concurrent threads, if the client pins each loop to its shard
 
 **Database capacity**:
 - PostgreSQL: 300 max_connections recommended
@@ -480,10 +499,11 @@ agent:
 - LLM rate limit errors frequent
 
 **Actions**:
-1. Add daemon nodes (+1-2)
+1. Scale the daemon vertically (CPU/RAM/pool sizes)
 2. Increase PostgreSQL replicas
 3. Tune pool sizes
 4. Optimize queries
+5. Add a new shard (new daemon owning new loops) only with per-loop affinity
 
 ### When to Scale Down
 
@@ -494,9 +514,9 @@ agent:
 - Low concurrent thread count
 
 **Actions**:
-1. Remove daemon nodes (-1)
-2. Reduce pool sizes
-3. Consolidate PostgreSQL replicas
+1. Reduce daemon resources or pool sizes
+2. Consolidate PostgreSQL replicas
+3. Drain and retire a shard only after its loops are idle
 
 ## Related Documentation
 

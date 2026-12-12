@@ -215,7 +215,8 @@ def cancel_job(
 ) -> None:
     """Cancel a scheduled cron job.
 
-    Marks the job as cancelled. Only pending jobs can be cancelled.
+    Pending jobs cancel immediately. Running jobs interrupt the dispatched
+    loop's active turn and finish cancelling when the turn ends.
 
     Example:
     soothe cron cancel abc123def456

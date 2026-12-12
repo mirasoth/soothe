@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from langchain_core.messages import AIMessage, AIMessageChunk
@@ -44,6 +45,8 @@ _MAX_FULL_RESPONSE_CHARS = 100_000
 # chunks flow during tool execution, so ingest alone would buffer the last
 # partial-arg update until the ToolMessage force-flush.
 _TOOL_BATCH_TICK_S = 0.05
+# Bound on awaiting cancelled background tasks during shutdown drains.
+_DRAIN_TIMEOUT_S = 5.0
 
 
 def _extract_follow_on(data: Any) -> dict[str, Any] | None:
@@ -560,6 +563,43 @@ class QueryEngine:
                 await store.set_meta(self._event_seq_meta_key(lid), str(value))
             except Exception:
                 logger.debug("loop seq flush failed loop=%s", lid[:16], exc_info=True)
+
+    async def drain_cancel_tasks(self) -> None:
+        """Cancel and await in-flight background cancel tasks (shutdown drain)."""
+        orchestrator = self._cancel_orchestrator
+        if orchestrator is None:
+            return
+        tasks = [
+            task for task in list(orchestrator._active_cancel_tasks.values()) if not task.done()
+        ]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=_DRAIN_TIMEOUT_S)
+        self._consume_task_exceptions(tasks)
+        orchestrator._active_cancel_tasks.clear()
+
+    async def drain_seq_persist_tasks(self) -> None:
+        """Await in-flight loop-seq persist tasks (shutdown drain).
+
+        Covers persist tasks scheduled after `flush_loop_seqs` ran — e.g. by a
+        cancel task that was still unwinding during the flush.
+        """
+        tasks = [task for task in list(self._seq_persist_tasks) if not task.done()]
+        if tasks:
+            await asyncio.wait(tasks, timeout=_DRAIN_TIMEOUT_S)
+        self._consume_task_exceptions(tasks)
+        self._seq_persist_tasks.clear()
+
+    @staticmethod
+    def _consume_task_exceptions(tasks: list[asyncio.Task[Any]]) -> None:
+        """Retrieve drained-task exceptions so asyncio does not warn at GC."""
+        for task in tasks:
+            if not task.done() or task.cancelled():
+                continue
+            exc = task.exception()
+            if exc is not None:
+                logger.debug("Drained background task %s failed: %s", task.get_name(), exc)
 
     def stream_resume(self, loop_id: str, last_seq: int) -> dict[str, Any]:
         """Replay buffered stream frames after `last_seq`.
@@ -1094,6 +1134,7 @@ class QueryEngine:
         resume_interrupted: bool = False,
         approved_plan_path: str | None = None,
         autopilot_rail_id: str | None = None,
+        cron_job_id: str | None = None,
         follow_on_id: str | None = None,
     ) -> None:
         """Stream a query through subprocess workers and broadcast events."""
@@ -1270,6 +1311,11 @@ class QueryEngine:
         full_response_chars: int = 0  # Track total characters for bounded accumulation
         goal_completion_response: list[str] = []
         goal_completion_chars: int = 0
+        # Turn telemetry for the goal-boundary marker: wall-clock start,
+        # monotonic start, and the max total_tokens_seen on loop events.
+        turn_started_at_iso = datetime.now(UTC).isoformat()
+        turn_started_monotonic = monotonic()
+        turn_total_tokens: list[int] = [0]
         # Set to True once a phase-tagged loop assistant chunk (plan_direct,
         # goal_completion, autonomous_goal, intent-hint phases, chitchat) has been
         # persisted by ThreadLogger._log_message_event. When true, the legacy
@@ -1593,6 +1639,16 @@ class QueryEngine:
                                     clarification_inflight = False
                                 elif evt_type == LOOP_CLARIFICATION_DEFERRED:
                                     clarification_park = True
+                                # Turn telemetry: loop events may carry a
+                                # running token total; keep the max seen so
+                                # the boundary marker gets the final value.
+                                raw_tokens = data.get("total_tokens_used")
+                                if (
+                                    isinstance(raw_tokens, int)
+                                    and not isinstance(raw_tokens, bool)
+                                    and raw_tokens > turn_total_tokens[0]
+                                ):
+                                    turn_total_tokens[0] = raw_tokens
                             outputs = await coalescer.ingest(ns_tuple, mode, data)
                             if outputs:
                                 await self._broadcast_coalescer_outputs(
@@ -1898,6 +1954,9 @@ class QueryEngine:
                                     goal_text=effective_text,
                                     goal_completion=goal_completion_text,
                                     status=boundary_status,
+                                    started_at=turn_started_at_iso,
+                                    duration_ms=int((monotonic() - turn_started_monotonic) * 1000),
+                                    tokens_used=turn_total_tokens[0],
                                     pending_follow_on=parked_handoff,
                                     follow_on_id=follow_on_id,
                                 )
@@ -1907,6 +1966,17 @@ class QueryEngine:
                                     effective_loop_id[:16],
                                     exc_info=True,
                                 )
+
+                        # The cron-dispatched turn reschedules its job at the
+                        # boundary (recurring) and finalizes cancelling rows.
+                        # Clarification-parked and handed-off turns count as
+                        # success: the dispatched turn finished; the loop
+                        # continues under operator control.
+                        if cron_job_id:
+                            await self._notify_cron_goal_boundary(
+                                cron_job_id,
+                                success=not turn_cancelled,
+                            )
 
                         if self._owns_turn(effective_loop_id, turn_generation):
                             await _ensure_turn_stream_end()
@@ -2160,6 +2230,22 @@ class QueryEngine:
             async with d._query_state_lock:
                 if d._current_query_task is direct_task:
                     d._current_query_task = None
+
+    async def _notify_cron_goal_boundary(self, job_id: str, *, success: bool) -> None:
+        """Forward a cron-dispatched turn's goal boundary to the cron service.
+
+        The callback reschedules recurring jobs, finalizes cancelling rows,
+        and corrects failed one-shot jobs. Failures are logged and never
+        propagate — the turn is already terminal.
+        """
+        cron = getattr(self._daemon, "_cron_service", None)
+        handler = getattr(cron, "handle_goal_completion", None)
+        if not callable(handler):
+            return
+        try:
+            await handler(job_id, success)
+        except Exception:
+            logger.warning("Cron goal-boundary callback failed: job=%s", job_id, exc_info=True)
 
     async def cancel_loop(self, loop_id: str) -> None:
         """Cancel running query tasks bound to `loop_id`.

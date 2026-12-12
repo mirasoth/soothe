@@ -769,6 +769,9 @@ class _ExecutionMixin:
             await self._mount_message(UserMessage(command))
             await self._show_goal_history()
 
+        elif cmd_head == "/tasks":
+            await self._show_tasks_screen()
+
         elif cmd in {"/changelog", "/docs", "/feedback"}:
             await self._open_url_command(command, cmd)
         elif cmd == "/version":

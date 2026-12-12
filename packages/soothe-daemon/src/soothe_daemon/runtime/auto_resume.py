@@ -378,7 +378,14 @@ async def recover_incomplete_loops(daemon: Any) -> list[AutoResumeClassification
         for item in to_resume:
             protected.discard(item.loop_id)
 
-    daemon._auto_resume_release_task = asyncio.create_task(_release_protection())
+    release_coro = _release_protection()
+    registry = getattr(daemon, "_tracked_tasks", None)
+    if registry is not None:
+        daemon._auto_resume_release_task = registry.spawn(
+            "auto-resume-release", release_coro, group="periodic"
+        )
+    else:
+        daemon._auto_resume_release_task = asyncio.create_task(release_coro)
     return results
 
 

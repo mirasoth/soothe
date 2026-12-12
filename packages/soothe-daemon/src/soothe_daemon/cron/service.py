@@ -20,6 +20,7 @@ from soothe_daemon.cron.builtin import BUILTIN_JOBS
 from soothe_daemon.cron.extraction import AutopilotDisabledError, CronExtractionService
 from soothe_daemon.cron.messages import AUTOPILOT_REQUIRED_FOR_CRON
 from soothe_daemon.cron.models import (
+    CANCELLABLE_STATUSES,
     DEFAULT_CRON_USER_ID,
     CronJob,
     DuplicateCronJobError,
@@ -49,6 +50,7 @@ class CronService:
         loop_input_dispatcher: Any | None = None,
         persistence_manager: Any | None = None,
         store: Any | None = None,
+        loop_cancel_hook: Any | None = None,
     ) -> None:
         """Initialize CronService.
 
@@ -60,10 +62,15 @@ class CronService:
             persistence_manager: Daemon persistence manager used to register
             loops created for cron dispatch.
             store: Optional cron job store override.
+            loop_cancel_hook: Async callable `hook(loop_id) -> bool` that
+            cancels the loop's active turn when one exists. Returns True when
+            a turn was active (the boundary callback then finalizes the
+            cancelling job); False when the job can be finalized immediately.
         """
         self._config = config
         self._loop_input_dispatcher = loop_input_dispatcher
         self._persistence_manager = persistence_manager
+        self._loop_cancel_hook = loop_cancel_hook
         self._cron_config = config.cron
 
         # Create components
@@ -183,6 +190,22 @@ class CronService:
                 job.id,
                 next_run.isoformat(),
             )
+        # A cancelling row written by a previous process will never receive
+        # its boundary callback (the turn died with the process): finalize it.
+        list_cancelling = getattr(self._store, "list_cancelling", None)
+        if callable(list_cancelling):
+            for job in await list_cancelling():
+                updated_at = job.updated_at
+                if updated_at is not None:
+                    if updated_at.tzinfo is None:
+                        updated_at = updated_at.replace(tzinfo=UTC)
+                    if updated_at >= started_at:
+                        continue
+                await self._store.update_status(job.id, JobStatus.CANCELLED)
+                logger.info(
+                    "Cron job stranded in cancelling finalized after restart: id=%s",
+                    job.id,
+                )
         if swept:
             logger.info("Swept %d stale running cron job(s) on start", swept)
         return swept
@@ -389,24 +412,62 @@ class CronService:
         return await self._store.list_by_user(user_id, status)
 
     async def cancel_job(self, job_id: str, user_id: str) -> bool:
-        """Cancel a pending job.
+        """Cancel a job, propagating to the dispatched loop's active turn.
+
+        Pending jobs cancel immediately. Running jobs first enter
+        ``cancelling``: when the dispatched loop still has an active turn the
+        cancel hook interrupts it and the goal-boundary callback finalizes
+        the row to ``cancelled`` once the turn ends; without an active turn
+        the row finalizes immediately. A queued-but-not-started input still
+        executes (known limitation), but its boundary callback is a no-op
+        because the row is already terminal.
 
         Args:
             job_id: Job identifier.
             user_id: User identifier (for ownership validation).
 
         Returns:
-            True if cancelled, False if not found or not owned.
+            True if cancelled or cancelling, False if not found or not owned.
         """
         job = await self._store.get(job_id)
         if job is None or job.user_id != user_id:
             return False
 
-        if job.status not in (JobStatus.PENDING, JobStatus.RUNNING):
+        if job.status not in CANCELLABLE_STATUSES:
             return False
 
-        await self._store.update_status(job_id, JobStatus.CANCELLED)
-        logger.info("Cron job cancelled: id=%s user=%s", job_id, user_id)
+        if job.status == JobStatus.PENDING:
+            await self._store.update_status(job_id, JobStatus.CANCELLED)
+            logger.info("Cron job cancelled: id=%s user=%s", job_id, user_id)
+            return True
+
+        await self._store.update_status(job_id, JobStatus.CANCELLING)
+        loop_id = job.last_loop_id
+        hook = self._loop_cancel_hook
+        if not loop_id or hook is None:
+            await self._store.update_status(job_id, JobStatus.CANCELLED)
+            logger.info("Cron job cancelled (no dispatched loop): id=%s", job_id)
+            return True
+
+        try:
+            turn_active = bool(await hook(loop_id))
+        except Exception:
+            logger.warning(
+                "Cron cancel propagation failed; finalizing job: id=%s loop=%s",
+                job_id,
+                loop_id,
+                exc_info=True,
+            )
+            turn_active = False
+        if turn_active:
+            logger.info(
+                "Cron job cancelling (active turn interrupted): id=%s loop=%s",
+                job_id,
+                loop_id,
+            )
+        else:
+            await self._store.update_status(job_id, JobStatus.CANCELLED)
+            logger.info("Cron job cancelled (dispatched loop idle): id=%s loop=%s", job_id, loop_id)
         return True
 
     async def show_job(self, job_id: str, user_id: str) -> CronJob | None:
@@ -564,6 +625,18 @@ class CronService:
         }
         await self._loop_input_dispatcher.enqueue(loop_id, queue_payload)
 
+        set_last_loop_id = getattr(self._store, "set_last_loop_id", None)
+        if callable(set_last_loop_id):
+            try:
+                await set_last_loop_id(job.id, loop_id)
+            except Exception:
+                logger.warning(
+                    "Failed to record last_loop_id for cron job %s (loop %s)",
+                    job.id,
+                    loop_id,
+                    exc_info=True,
+                )
+
         try:
             await self._persistence_manager.increment_loop_message_count(loop_id, human=1)
         except Exception:
@@ -625,17 +698,30 @@ class CronService:
         job_id: str,
         success: bool,
     ) -> None:
-        """Handle goal completion callback for recurring jobs.
+        """Handle the goal-boundary callback for a cron-dispatched turn.
 
-        Called when a goal dispatched from a cron job completes.
+        Called by the query engine when the turn spawned by a cron dispatch
+        reaches its goal boundary. Recurring jobs reschedule (or complete on
+        end-condition exhaustion); a job sitting in ``cancelling`` finalizes
+        to ``cancelled``; a one-shot job whose goal failed is corrected from
+        its dispatch-time ``completed`` to ``failed``.
 
         Args:
             job_id: Cron job identifier.
-            success: Whether goal execution succeeded.
+            success: Whether the dispatched turn completed without cancellation.
         """
         job = await self._store.get(job_id)
         if job is None:
             logger.warning("Goal completion for unknown cron job: %s", job_id)
+            return
+
+        if job.status == JobStatus.CANCELLING:
+            await self._store.update_status(
+                job_id,
+                JobStatus.CANCELLED,
+                last_run=datetime.now(tz=UTC),
+            )
+            logger.info("Cron job cancelled after interrupted turn: id=%s", job_id)
             return
 
         if job.is_recurring() and job.status == JobStatus.RUNNING:
@@ -664,11 +750,16 @@ class CronService:
                     last_run=datetime.now(tz=UTC),
                 )
                 logger.info("Recurring cron job completed: id=%s", job_id)
-        elif success:
-            await self._store.update_status(
-                job_id,
-                JobStatus.COMPLETED,
-                last_run=datetime.now(tz=UTC),
-            )
-        else:
+            return
+
+        if not success and job.status == JobStatus.COMPLETED and job.is_one_shot():
             await self._store.update_status(job_id, JobStatus.FAILED)
+            logger.info("One-shot cron job goal failed after dispatch: id=%s", job_id)
+            return
+
+        logger.debug(
+            "Cron goal-boundary callback ignored: id=%s status=%s success=%s",
+            job_id,
+            job.status.value,
+            success,
+        )

@@ -449,6 +449,11 @@ class FeishuChannel(Channel):
         Reference: https://github.com/larksuite/oapi-sdk-python/blob/v2_main/lark_oapi/ws/client.py#L86
         """
         self._running = False
+        # Cancel outstanding background tasks (event handling fan-out)
+        for task in list(self._background_tasks):
+            if not task.done():
+                task.cancel()
+        self._background_tasks.clear()
         # Best-effort: if a newer SDK ever exposes a stop/close, use it.
         ws_client = self._ws_client
         for method_name in ("stop", "close"):

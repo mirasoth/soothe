@@ -44,9 +44,16 @@ class JobStatus(StrEnum):
 
     PENDING = "pending"
     RUNNING = "running"
+    # Dispatched loop has an active turn and a cancel was requested; the
+    # boundary callback finalizes the row to `cancelled` once the turn ends.
+    CANCELLING = "cancelling"
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+# Statuses a cancel request may act on.
+CANCELLABLE_STATUSES = (JobStatus.PENDING, JobStatus.RUNNING, JobStatus.CANCELLING)
 
 
 class DuplicateCronJobError(Exception):
@@ -114,6 +121,8 @@ class CronJob:
         priority: Goal priority (1-100, default 50).
         status: Current job status.
         next_run: Computed next execution time.
+        last_loop_id: Loop created by the most recent dispatch (cancel
+            propagation and task-view linkage).
         last_run: Last execution time (null if never run).
         run_count: Number of times this job has been executed.
         created_at: Creation timestamp.
@@ -129,6 +138,7 @@ class CronJob:
     priority: int = 50
     status: JobStatus = JobStatus.PENDING
     next_run: datetime = field(default_factory=lambda: datetime.now(tz=UTC))
+    last_loop_id: str | None = None
     last_run: datetime | None = None
     run_count: int = 0
     created_at: datetime = field(default_factory=lambda: datetime.now(tz=UTC))
@@ -178,6 +188,7 @@ class CronJob:
             "priority": self.priority,
             "status": self.status.value,
             "next_run": self.next_run.isoformat() if self.next_run else None,
+            "last_loop_id": self.last_loop_id,
             "last_run": self.last_run.isoformat() if self.last_run else None,
             "run_count": self.run_count,
             "created_at": self.created_at.isoformat(),
@@ -206,6 +217,7 @@ class CronJob:
             next_run=datetime.fromisoformat(data["next_run"])
             if data.get("next_run")
             else datetime.now(tz=UTC),
+            last_loop_id=data.get("last_loop_id") or None,
             last_run=datetime.fromisoformat(data["last_run"]) if data.get("last_run") else None,
             run_count=data.get("run_count", 0),
             created_at=datetime.fromisoformat(data["created_at"])

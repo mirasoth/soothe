@@ -485,6 +485,7 @@ class DaemonHandlersMixin:
                     resume_interrupted=bool(qo.get("resume_interrupted", False)),
                     approved_plan_path=qo.get("approved_plan_path"),
                     autopilot_rail_id=qo.get("autopilot_rail_id"),
+                    cron_job_id=qo.get("cron_job_id"),
                     follow_on_id=follow_on_id,
                 )
         except Exception:

@@ -295,6 +295,16 @@ class _ModelMixin:
         )
         self.push_screen(screen, handle_result)
 
+    async def _show_tasks_screen(self) -> None:
+        """Show the background-task panel (cron jobs + loops) as a modal screen."""
+        from soothe_cli.tui.widgets.tasks_panel import TasksScreen
+
+        def handle_result(result: None) -> None:  # noqa: ARG001
+            if self._chat_input:
+                self._chat_input.focus_input()
+
+        self.push_screen(TasksScreen(daemon_session=self._daemon_session), handle_result)
+
     async def _show_help_screen(self) -> None:
         """Show slash commands and keyboard shortcuts as a modal screen."""
         from soothe_cli.tui.widgets.help_screen import HelpScreen

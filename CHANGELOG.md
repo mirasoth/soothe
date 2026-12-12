@@ -10,11 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `/context` now shows a moderate-sized Context Engine view with an abbreviated ledger message list (ids, kinds, statuses, previews), goal dependency edges, and status labels; press `L` to focus the ledger pane.
+- `/tasks` opens a background-task panel listing scheduled cron jobs and daemon loops with live polling, next/last run, linked loop, goal count and duration; `↑/↓` navigate, `R` refreshes, `C` cancels the selected cron job, `Esc` closes.
+- The new `task_snapshot` RPC projects cron jobs and loops into one operator-facing read model (`daemon_id`, `generated_at`, `tasks`, `totals`); every source failure degrades to an empty section instead of failing the RPC.
+- Goal boundaries now record real telemetry — `duration_ms` and `tokens_used` are populated at commit time and surfaced by `/goals` (`duration · tokens`).
+
+### Changed
+
+- Shutdown drains every background task set through a tracked registry (periodic loops, auto-resume release, per-client dispatch tasks, cancel-orchestrator tasks, loop-seq persist tasks) plus outstanding Feishu channel tasks.
+- `docs/wiki/deployment/scaling.md` now states what is and is not shared between daemon replicas (live event bus, stream replay buffer, turn admission and cancel orchestration are process-local), documents the cron double-dispatch hazard, and replaces the round-robin multi-node guidance with single-daemon or per-loop sharded topologies.
 
 ### Fixed
 
+- Recurring cron jobs reschedule at the goal boundary of the turn they dispatched (they previously fired once per daemon process because the boundary callback had no caller and only pending rows were selected).
+- `cron_cancel` now propagates to the dispatched loop: running jobs enter `cancelling`, the loop's active turn is interrupted, and the row finalizes when the turn ends. Dispatch records `last_loop_id`, and stale `cancelling` rows left by a crashed daemon are finalized on start.
 - Typing `go on` after answering a follow-on handoff no longer fails with "Agent error. Invalid params" — the `loop_follow_on` notification is now a registered wire method, and stray protocol error replies are discarded at turn start instead of killing the next turn.
 - The `daemon_info` RPC now passes protocol validation, so client restart detection works again.
+- Goal-completion report cards are deduplicated structurally (report phase + turn flag) instead of by text-prefix comparison, so a lookalike assistant body can no longer suppress a report.
 
 ## [1.4.13] - 2026-12-08
 

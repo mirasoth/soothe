@@ -104,6 +104,12 @@ COMMANDS: tuple[SlashCommand, ...] = (
         hidden_keywords="history snapshot resume",
     ),
     SlashCommand(
+        name="/tasks",
+        description="Show scheduled cron jobs and running loops",
+        bypass_tier=BypassTier.IMMEDIATE_UI,
+        hidden_keywords="cron jobs background running loops status cancel schedule",
+    ),
+    SlashCommand(
         name="/model",
         description="Switch or configure model (--model-params, --default)",
         bypass_tier=BypassTier.IMMEDIATE_UI,

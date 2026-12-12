@@ -82,6 +82,7 @@ channels:
           # Daemon & config requests
           - $ref: '#/components/messages/daemonStatusRequest'
           - $ref: '#/components/messages/daemonInfoRequest'
+          - $ref: '#/components/messages/taskSnapshotRequest'
           - $ref: '#/components/messages/daemonShutdownRequest'
           - $ref: '#/components/messages/streamResumeRequest'
           - $ref: '#/components/messages/configGetRequest'
@@ -586,6 +587,39 @@ components:
     daemonInfoParams:
       type: object
       description: No required fields (IG-807)
+
+    taskSnapshotParams:
+      type: object
+      description: No required fields (IG-836)
+      properties:
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 50
+          description: Per-section row cap (jobs and loops)
+
+    taskSnapshotResult:
+      type: object
+      required: [daemon_id, generated_at, tasks, totals]
+      properties:
+        daemon_id:
+          type: string
+        generated_at:
+          type: string
+        tasks:
+          type: array
+          description: Read-model projection rows (cron jobs then loops); never a source of truth
+          items:
+            type: object
+        totals:
+          type: object
+          properties:
+            jobs:
+              type: integer
+            loops:
+              type: integer
+            live_loops:
+              type: integer
 
     daemonInfoResult:
       type: object
@@ -1446,6 +1480,24 @@ components:
                 const: daemon_info
               params:
                 $ref: '#/components/schemas/daemonInfoParams'
+              id:
+                type: string
+
+    taskSnapshotRequest:
+      title: Snapshot background tasks
+      correlationId:
+        $ref: '#/components/correlationIds/operationId'
+      payload:
+        allOf:
+          - $ref: '#/components/schemas/baseEnvelope'
+          - type: object
+            properties:
+              type:
+                const: request
+              method:
+                const: task_snapshot
+              params:
+                $ref: '#/components/schemas/taskSnapshotParams'
               id:
                 type: string
 

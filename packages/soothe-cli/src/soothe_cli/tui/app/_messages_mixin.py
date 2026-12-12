@@ -427,13 +427,26 @@ class _MessagesMixin:
     def _assistant_card_already_visible(self, card: Any) -> bool:
         """True when the stream already mounted this assistant body.
 
-        Also suppresses the raw plan ASSISTANT card when a plan-review
+        Goal-completion report cards are decided structurally: the stream path
+        sets `_goal_completion_mounted_this_turn` when it mounts (or recovers)
+        the report, and the ledger duplicate carries
+        `loop_output_phase == "goal_completion"`. No text comparison runs for
+        them, so a report is never suppressed by an unrelated lookalike body and
+        never mounted twice.
+
+        Other assistant cards keep the content comparison, and the raw plan
+        ASSISTANT card is still suppressed when a plan-review
         `StructuredAskUserWidget` with overlapping body is mounted.
         """
         from soothe_client.display.transcript_types import MessageType
 
         adapter = getattr(self, "_ui_adapter", None)
-        if adapter is not None and getattr(adapter, "_goal_completion_mounted_this_turn", False):
+        mounted_this_turn = adapter is not None and getattr(
+            adapter, "_goal_completion_mounted_this_turn", False
+        )
+        if str(getattr(card, "loop_output_phase", "") or "") == "goal_completion":
+            return mounted_this_turn
+        if mounted_this_turn:
             return True
         text = str(getattr(card, "content", "") or "").strip()
         if not text:

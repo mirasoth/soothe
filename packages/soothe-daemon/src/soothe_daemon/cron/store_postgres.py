@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
     priority INTEGER DEFAULT 50,
     status TEXT DEFAULT 'pending',
     next_run TEXT NOT NULL,
+    last_loop_id TEXT,
     last_run TEXT,
     run_count INTEGER DEFAULT 0,
     created_at TEXT NOT NULL,
@@ -71,6 +72,16 @@ class PostgresCronJobStore:
             with conn.cursor() as cur:
                 for statement in (s.strip() for s in _SCHEMA.split(";") if s.strip()):
                     cur.execute(statement)
+                # Existing databases created before `last_loop_id` need the
+                # column added; CREATE TABLE IF NOT EXISTS does not migrate.
+                cur.execute(
+                    """
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_name = 'cron_jobs' AND column_name = 'last_loop_id'
+                    """
+                )
+                if cur.fetchone() is None:
+                    cur.execute("ALTER TABLE cron_jobs ADD COLUMN last_loop_id TEXT")
             conn.commit()
         self._pool = pool
         self._schema_ready = True
@@ -93,9 +104,9 @@ class PostgresCronJobStore:
                     """
                     INSERT INTO cron_jobs (
                         id, user_id, description, schedule_kind, schedule_value,
-                        end_condition, priority, status, next_run, last_run,
-                        run_count, created_at, updated_at
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        end_condition, priority, status, next_run, last_loop_id,
+                        last_run, run_count, created_at, updated_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         data["id"],
@@ -107,6 +118,7 @@ class PostgresCronJobStore:
                         data["priority"],
                         data["status"],
                         data["next_run"],
+                        data.get("last_loop_id"),
                         data["last_run"],
                         data["run_count"],
                         data["created_at"],
@@ -179,6 +191,38 @@ class PostgresCronJobStore:
                     "SELECT * FROM cron_jobs WHERE status = 'running' ORDER BY next_run",
                 )
                 return list(cur.fetchall())
+
+    async def list_cancelling(self) -> list[CronJob]:
+        """List all jobs currently marked cancelling."""
+        pool = await self._ensure_pool()
+        rows = await asyncio.to_thread(self._list_cancelling_sync, pool)
+        return [self._row_to_job(row) for row in rows]
+
+    def _list_cancelling_sync(self, pool: Any) -> list[dict[str, Any]]:
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT * FROM cron_jobs WHERE status = 'cancelling' ORDER BY next_run",
+                )
+                return list(cur.fetchall())
+
+    async def set_last_loop_id(self, job_id: str, loop_id: str) -> bool:
+        """Record the loop created by the most recent dispatch of `job_id`."""
+        async with self._writer_lock:
+            pool = await self._ensure_pool()
+            now = datetime.now(tz=UTC).isoformat()
+            return await asyncio.to_thread(self._set_last_loop_id_sync, pool, job_id, loop_id, now)
+
+    def _set_last_loop_id_sync(self, pool: Any, job_id: str, loop_id: str, updated_at: str) -> bool:
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE cron_jobs SET last_loop_id = %s, updated_at = %s WHERE id = %s",
+                    (loop_id, updated_at, job_id),
+                )
+                updated = cur.rowcount > 0
+            conn.commit()
+            return updated
 
     async def get_meta(self, key: str) -> str | None:
         """Return the stored value for a service metadata key, or None."""
@@ -407,6 +451,7 @@ class PostgresCronJobStore:
             priority=row["priority"],
             status=JobStatus(row["status"]),
             next_run=datetime.fromisoformat(row["next_run"]),
+            last_loop_id=row.get("last_loop_id") or None,
             last_run=datetime.fromisoformat(row["last_run"]) if row["last_run"] else None,
             run_count=row["run_count"],
             created_at=datetime.fromisoformat(row["created_at"]),

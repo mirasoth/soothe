@@ -436,6 +436,10 @@ class DaemonInfoParams(EmptyParams):
     """Params for method=daemon_info, type=request (no required fields)."""
 
 
+class TaskSnapshotParams(EmptyParams):
+    """Params for method=task_snapshot, type=request (no required fields)."""
+
+
 class PingParams(EmptyParams):
     """Params for type=ping (no required fields)."""
 
@@ -520,6 +524,7 @@ PARAMS_REGISTRY: dict[tuple[str, str | None], type[BaseModel]] = {
     ("request", "job_guidance"): JobGuidanceParams,
     ("request", "daemon_status"): DaemonStatusParams,
     ("request", "daemon_info"): DaemonInfoParams,
+    ("request", "task_snapshot"): TaskSnapshotParams,
     ("request", "daemon_shutdown"): DaemonShutdownParams,
     ("request", "config_get"): ConfigGetParams,
     ("request", "config_reload"): ConfigReloadParams,

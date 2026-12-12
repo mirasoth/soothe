@@ -161,7 +161,8 @@ def _queue_options_from_daemon_message(msg: dict[str, Any]) -> dict[str, Any]:
         `interaction_mode` (normalized to `"agent"`/`"ask"`/`"plan"`/`"bypass"` or `None`),
         `resume_interrupted` / `auto_enqueued_exec` (synthetic enqueue-originated
         turn markers, excluded from the organic-input supersession check),
-        `autopilot_rail_id` (builtin rail id → binds LoopRailInterpreter).
+        `autopilot_rail_id` (builtin rail id → binds LoopRailInterpreter),
+        `cron_job_id` (cron-dispatched turn marker → boundary reschedule hook).
     """
     preferred_subagent = msg.get("preferred_subagent")
     preferred_norm = (
@@ -238,6 +239,12 @@ def _queue_options_from_daemon_message(msg: dict[str, Any]) -> dict[str, Any]:
     autopilot_rail_id: str | None = (
         str(raw_rail_id).strip() if isinstance(raw_rail_id, str) and raw_rail_id.strip() else None
     )
+    raw_cron_job_id = msg.get("cron_job_id")
+    cron_job_id: str | None = (
+        str(raw_cron_job_id).strip()
+        if isinstance(raw_cron_job_id, str) and raw_cron_job_id.strip()
+        else None
+    )
     return {
         "preferred_subagent": preferred_norm,
         "intake_scope": msg.get("intake_scope"),
@@ -257,6 +264,7 @@ def _queue_options_from_daemon_message(msg: dict[str, Any]) -> dict[str, Any]:
         "approved_plan_path": approved_plan_path,
         "follow_on_id": follow_on_id,
         "autopilot_rail_id": autopilot_rail_id,
+        "cron_job_id": cron_job_id,
     }
 
 
@@ -2155,6 +2163,22 @@ class MessageRouter:
         """Handle `daemon_info` RPC: daemon identity for client-side restart detection."""
         d = self._daemon
         await self._send_response(client_id, msg.get("request_id"), d.daemon_info())
+
+    async def _handle_task_snapshot(self, client_id: Any, msg: dict[str, Any]) -> None:
+        """Handle `task_snapshot` RPC: read-model projection of background work.
+
+        Aggregates cron jobs and loop rows (never a source of truth); see
+        `soothe_daemon.runtime.task_view.build_task_snapshot`.
+        """
+        from soothe_daemon.runtime.task_view import build_task_snapshot
+
+        d = self._daemon
+        try:
+            limit = int(msg.get("limit") or 50)
+        except (TypeError, ValueError):
+            limit = 50
+        snapshot = await build_task_snapshot(d, limit=limit)
+        await self._send_response(client_id, msg.get("request_id"), snapshot)
 
     async def _handle_stream_resume(self, client_id: Any, msg: dict[str, Any]) -> None:
         """Handle `stream_resume` RPC: replay buffered frames after `last_seq`."""
