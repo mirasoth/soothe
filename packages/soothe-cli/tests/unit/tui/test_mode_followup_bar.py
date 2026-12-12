@@ -29,7 +29,7 @@ from soothe_cli.tui.widgets.message_store import MessageStore
 from soothe_cli.tui.widgets.messages.app import AppMessage
 from soothe_cli.tui.widgets.messages.mode_followup_bar import ModeFollowUpBar
 
-_PLAN_APPLY = ("plan", "Handoff confirmed — drafting a plan for review.")
+_PLAN_APPLY = ("auto", "Handoff confirmed — drafting a plan for review.")
 _EXEC_APPLY = ("auto", "Handoff confirmed — executing in agent mode.")
 _HANDOFF = {
     "follow_on_id": "fol_abc123",
@@ -307,6 +307,50 @@ async def test_ask_origin_handoff_keeps_the_plan_first_ladder() -> None:
 
 
 @pytest.mark.asyncio
+async def test_approved_plan_handoff_defaults_to_agent_execution() -> None:
+    """A handoff carrying an approved plan artifact must not re-enter plan mode.
+
+    Regression (loop c5a4): confirming a plan-origin handoff with the
+    plan-first default re-planned an already-approved plan, which emitted
+    another plan review and left the session stuck in plan mode.
+    """
+    handoff = {
+        **_HANDOFF,
+        "origin_mode": "plan",
+        "plan_path": "/ws/.soothe/plans/demo.md",
+    }
+    app = _BarApp(follow_on=handoff)
+    async with app.run_test() as pilot:
+        bar = app.query_one(ModeFollowUpBar)
+        assert [w.id for w in bar.query(".mfb-option")] == [
+            "mode-followup-exec",
+            "mode-followup-plan",
+        ]
+        bar.claim_keyboard_focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.confirmed == [(handoff, "agent")]
+        assert app.applied == [_EXEC_APPLY]
+
+
+@pytest.mark.asyncio
+async def test_plan_decision_does_not_stick_composer_in_plan_mode() -> None:
+    """A one-off "Draft a plan" choice must not stick the sticky composer mode.
+
+    The daemon owns the continuation turn's mode; flipping the composer to
+    plan turned every later typed prompt into another plan-mode goal.
+    """
+    app = _BarApp(follow_on=_HANDOFF)
+    async with app.run_test() as pilot:
+        await pilot.click("#mode-followup-plan")
+        await pilot.pause()
+        assert app.confirmed == [(_HANDOFF, "plan")]
+        assert app.applied == [_PLAN_APPLY]
+        assert all(mode == "auto" for mode, _ in app.applied)
+
+
+@pytest.mark.asyncio
 async def test_legacy_park_without_origin_mode_keeps_plan_first() -> None:
     """Parks minted before origin_mode existed render in today's order."""
     app = _BarApp(follow_on=dict(_HANDOFF))
@@ -438,3 +482,84 @@ def test_user_confirmed_follow_on_is_not_auto() -> None:
 def test_missing_follow_on_is_not_auto() -> None:
     assert _is_auto_follow_on(None) is False
     assert _is_auto_follow_on("fol_123") is False
+
+
+# ---------------------------------------------------------------------------
+# Confirmed handoff → daemon-owned turn attach
+# ---------------------------------------------------------------------------
+
+
+class _AttachBarApp(_BarApp):
+    """Bar app whose confirm result and attach hook are observable."""
+
+    def __init__(
+        self,
+        *,
+        follow_on: dict[str, Any] | None = None,
+        confirm_result: Any = None,
+        confirm_raises: bool = False,
+    ) -> None:
+        super().__init__(follow_on=follow_on)
+        self._confirm_result = confirm_result
+        self._confirm_raises = confirm_raises
+        self.events: list[str] = []
+
+    def apply_composer_mode(self, mode: str, *, notify_message: str | None = None) -> None:
+        self.events.append("apply")
+        super().apply_composer_mode(mode, notify_message=notify_message)
+
+    async def confirm_pending_follow_on(
+        self, follow_on: dict[str, Any] | None, *, as_mode: str = "agent"
+    ) -> Any:
+        self.events.append("confirm")
+        self.confirmed.append((follow_on, as_mode))
+        if self._confirm_raises:
+            raise RuntimeError("wire down")
+        return self._confirm_result
+
+    async def attach_confirmed_follow_on_turn(self) -> None:
+        self.events.append("attach")
+
+
+@pytest.mark.asyncio
+async def test_confirmed_handoff_attaches_reader_to_daemon_turn() -> None:
+    """A confirmed handoff must start the reader for the daemon-owned turn."""
+    app = _AttachBarApp(follow_on=_HANDOFF, confirm_result=True)
+    async with app.run_test() as pilot:
+        await pilot.click("#mode-followup-plan")
+        await pilot.pause()
+        # Badge flips before the attach so the reader renders plan labels.
+        assert app.events == ["confirm", "apply", "attach"]
+        assert app.applied == [_PLAN_APPLY]
+        assert len(app.query(ModeFollowUpBar)) == 0
+
+
+@pytest.mark.asyncio
+async def test_failed_confirm_keeps_bar_mounted_for_retry() -> None:
+    """A refused confirm enqueued nothing — the decision stays owed."""
+    app = _AttachBarApp(follow_on=_HANDOFF, confirm_result=False)
+    async with app.run_test() as pilot:
+        await pilot.click("#mode-followup-plan")
+        await pilot.pause()
+        assert app.events == ["confirm"]
+        assert app.applied == []
+        assert len(app.query(ModeFollowUpBar)) == 1
+
+        # The wire recovers — a retry still applies.
+        app._confirm_result = True
+        await pilot.click("#mode-followup-plan")
+        await pilot.pause()
+        assert app.applied == [_PLAN_APPLY]
+        assert app.events == ["confirm", "confirm", "apply", "attach"]
+        assert len(app.query(ModeFollowUpBar)) == 0
+
+
+@pytest.mark.asyncio
+async def test_confirm_exception_keeps_bar_mounted() -> None:
+    """A raising confirm hook is treated as a refused handoff."""
+    app = _AttachBarApp(follow_on=_HANDOFF, confirm_raises=True)
+    async with app.run_test() as pilot:
+        await pilot.click("#mode-followup-exec")
+        await pilot.pause()
+        assert app.applied == []
+        assert len(app.query(ModeFollowUpBar)) == 1

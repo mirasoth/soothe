@@ -8,6 +8,7 @@ back after each dispatch.
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -59,6 +60,8 @@ if TYPE_CHECKING:
 
 LLM_CALL_BOUNDARY = "soothe.cognition.llm.call.boundary"
 STRANGE_LOOP_REASONED = "soothe.cognition.strange_loop.reasoned"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -313,20 +316,23 @@ async def _handle_clarification(ctx: TurnEventContext) -> None:
     origin_node = str(data.get("origin_node") or "")
     plan_path = str(data.get("plan_path") or "")
     plan_markdown = str(data.get("plan_markdown") or "")
-    # Defense: skip empty plan-review remounts (resume re-emit with fresh
-    # scratch / no plan body).
+    ctx.clarification_pending = True
+    # Persist on the adapter so the next ``send_turn`` attaches
+    # ``clarification_answer=True`` and the input UI can hint at it.
+    adapter._clarification_pending = True
     if (
         event_type == LOOP_CLARIFICATION_REQUESTED
         and origin_node == ORIGIN_PLAN_MODE_REVIEW
         and not plan_path.strip()
         and not plan_markdown.strip()
     ):
-        ctx.handled_event()
-        return
-    ctx.clarification_pending = True
-    # Persist on the adapter so the next ``send_turn`` attaches
-    # ``clarification_answer=True`` and the input UI can hint at it.
-    adapter._clarification_pending = True
+        # A body-less plan review must still surface: the loop is parked on the
+        # answer, so dropping the event leaves the operator with no decision
+        # surface *and* no `clarification_answer` flag — the next typed prompt
+        # would start a new goal instead of resuming the review. Mount anyway;
+        # `_mount_manual_clarification_input` reuses an existing card for the
+        # same origin, so re-emits do not duplicate the surface.
+        logger.warning("plan review clarification without plan body; mounting degraded card")
     if event_type == LOOP_CLARIFICATION_REQUESTED:
         raw_questions = data.get("questions") or []
         # Preserve structured dicts for all origins (HITL origins now emit

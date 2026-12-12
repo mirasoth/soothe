@@ -17,10 +17,6 @@ from textual.app import App
 from textual.containers import Container, VerticalScroll
 from textual.css.query import NoMatches
 
-from soothe_cli.tui.app._terminal import (
-    _ITERM_CURSOR_GUIDE_ON,
-    _write_iterm_escape,
-)
 from soothe_cli.tui.app._types import (
     DeferredAction,
     _LoopHistoryPayload,
@@ -1193,19 +1189,14 @@ class _MessagesMixin:
         return_code: int = 0,
         message: Any = None,  # noqa: ANN401  # Dynamic LangGraph message type
     ) -> None:
-        """Exit the app, restoring iTerm2 cursor guide if applicable.
-
-        Overrides parent to restore iTerm2's cursor guide before Textual's
-        cleanup. The atexit handler serves as a fallback for abnormal
-        termination.
+        """Exit the app after Soothe shutdown prep.
 
         Args:
-        result: Return value passed to the app runner.
-        return_code: Exit code (non-zero for errors).
-        message: Optional message to display on exit.
+            result: Return value passed to the app runner.
+            return_code: Exit code (non-zero for errors).
+            message: Optional message to display on exit.
         """
         self._prepare_shutdown()
-        _write_iterm_escape(_ITERM_CURSOR_GUIDE_ON)
         App.exit(self, result=result, return_code=return_code, message=message)
 
     def action_shift_tab(self) -> None:
@@ -1254,14 +1245,18 @@ class _MessagesMixin:
 
     async def confirm_pending_follow_on(
         self, follow_on: dict[str, Any] | None, *, as_mode: str = "agent"
-    ) -> None:
+    ) -> bool:
         """Confirm a parked goal follow-on handoff (``loop_follow_on`` wire).
 
         The daemon owns the enqueue — the continuation goal runs in agent
         mode, or as a plan-mode goal when ``as_mode="plan"``. The adapter's
-        pending state is cleared regardless of the wire outcome: the bar is
-        gone and a failed send surfaces via the daemon-side park (the
-        operator can re-confirm from a resumed session).
+        pending state is cleared regardless of the wire outcome.
+
+        Returns:
+            True when the daemon accepted the signal; the caller then attaches
+            the reader to the daemon-owned continuation turn. False means
+            nothing was enqueued, so the caller must keep the decision surface
+            mounted instead of pretending the handoff is running.
         """
         handoff = follow_on if isinstance(follow_on, dict) else self._pending_follow_on
         self._pending_follow_on = None
@@ -1273,8 +1268,18 @@ class _MessagesMixin:
                 severity="warning",
                 timeout=5,
             )
-            return
-        await session.send_follow_on_confirm(handoff_id, as_mode=as_mode)
+            return False
+        try:
+            await session.send_follow_on_confirm(handoff_id, as_mode=as_mode)
+        except Exception:  # noqa: BLE001 — a failed confirm must stay retryable
+            logger.warning("follow_on_confirm send failed", exc_info=True)
+            self.notify(
+                "Could not confirm the handoff — send your message manually.",
+                severity="warning",
+                timeout=5,
+            )
+            return False
+        return True
 
     async def dismiss_pending_follow_on(self, follow_on: dict[str, Any] | None = None) -> None:
         """Dismiss a parked goal follow-on handoff (``loop_follow_on`` wire)."""

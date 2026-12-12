@@ -372,13 +372,24 @@ def _attach_plan_review_payload(
     ctx: LoopRuntimeContext,
     pending: Any,
 ) -> None:
+    """Attach the plan body to a plan-review `clarification_requested` payload.
+
+    Sources, in order: live scratch (same turn), the pending dict keys, then
+    the request metadata. The metadata leg matters on a rehydrated turn: the
+    scratch projection is goal-tagged and is skipped when the goal record
+    differs, and `pending` here is the serialized *request*, which carries the
+    plan body only on its metadata.
+    """
     scratch = getattr(ctx, "scratch", None)
     plan_path = getattr(scratch, "plan_draft_path", None)
     plan_markdown = getattr(scratch, "plan_draft_markdown", None)
+    metadata = pending.get("metadata") if isinstance(pending, dict) else None
+    if not isinstance(metadata, dict):
+        metadata = {}
     if not plan_path and isinstance(pending, dict):
-        plan_path = pending.get("plan_path")
+        plan_path = pending.get("plan_path") or metadata.get("plan_path")
     if not plan_markdown and isinstance(pending, dict):
-        plan_markdown = pending.get("plan_markdown")
+        plan_markdown = pending.get("plan_markdown") or metadata.get("plan_markdown")
     if plan_path:
         payload["plan_path"] = str(plan_path)
     if plan_markdown:

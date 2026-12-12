@@ -142,19 +142,33 @@ def build_plan_mode_review_pending(ctx: LoopRuntimeContext) -> dict[str, Any]:
     hydrate the plan body and any pending refinement comments after a worker
     crash/restart. Also projects into `relay_state` when a relay is wired so
     the relay owns the write path.
+
+    The relay inbox persists only the serialized request, so the plan body is
+    additionally stamped on `ClarificationRequest.metadata` — the scratch
+    projection is goal-tagged and is skipped for a rehydrated turn whose goal
+    record differs, which used to leave the re-emitted review body-less.
     """
     from soothe.sloop.relay.ticket import ResumeTicket
+
+    path = (getattr(ctx.scratch, "plan_draft_path", None) or "").strip()
+    markdown = (getattr(ctx.scratch, "plan_draft_markdown", None) or "").strip()
+    comments = (getattr(ctx.scratch, "plan_review_comments", None) or "").strip()
+    review_metadata: dict[str, Any] = {}
+    if path:
+        review_metadata["plan_path"] = path
+    if markdown:
+        review_metadata["plan_markdown"] = markdown
+    if comments:
+        review_metadata["plan_review_comments"] = comments
 
     req = ClarificationRequest(
         questions=_PLAN_MODE_REVIEW_QUESTIONS,
         origin_node=ORIGIN_PLAN_MODE_REVIEW,
         origin_interrupt_id=(f"{PLAN_MODE_REVIEW_INTERRUPT_PREFIX}{uuid.uuid4().hex[:8]}"),
         loop_state=_build_loop_state_view(ctx),
+        metadata=review_metadata,
     )
     pending = request_to_state(req)
-    path = (getattr(ctx.scratch, "plan_draft_path", None) or "").strip()
-    markdown = (getattr(ctx.scratch, "plan_draft_markdown", None) or "").strip()
-    comments = (getattr(ctx.scratch, "plan_review_comments", None) or "").strip()
     if path:
         pending["plan_path"] = path
     if markdown:

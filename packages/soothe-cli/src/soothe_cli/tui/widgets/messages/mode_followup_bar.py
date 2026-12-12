@@ -10,7 +10,8 @@ ladder — so Enter never flips a normal agent session into plan mode.
 The bar never self-focuses on mount; the mounting surface calls
 `claim_keyboard_focus()`, which takes the docked-head-card authority through
 the focus coordinator so teardown refocus cannot steal the keyboard while a
-decision is owed. The bar removes itself after any decision.
+decision is owed. The bar removes itself after a confirmed decision; a confirm
+the daemon did not accept keeps the bar mounted so the operator can retry.
 """
 
 from __future__ import annotations
@@ -137,8 +138,13 @@ class ModeFollowUpBar(Vertical):
     def __init__(self, *, follow_on: dict[str, Any] | None = None, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._follow_on = dict(follow_on) if isinstance(follow_on, dict) else {}
-        # Seed the row order (and thus the Enter default) from the producing goal's mode.
-        if str(self._follow_on.get("origin_mode") or "").strip() == "agent":
+        # Seed the row order (and thus the Enter default) from the producing
+        # goal's mode. A handoff that already carries an approved plan artifact
+        # must default to execution — re-planning an approved plan only loops
+        # the session back into another plan review.
+        origin_mode = str(self._follow_on.get("origin_mode") or "").strip()
+        has_approved_plan = bool(str(self._follow_on.get("plan_path") or "").strip())
+        if origin_mode == "agent" or has_approved_plan:
             self._rows = _EXEC_FIRST_ROWS
         else:
             self._rows = _PLAN_FIRST_ROWS
@@ -286,23 +292,40 @@ class ModeFollowUpBar(Vertical):
     async def _apply_mode(self, mode: str, message: str) -> None:
         """Confirm the handoff (as_mode per the option), align badge, remove.
 
-        The composer mode flip is a badge side effect only — the daemon owns
-        the follow-on enqueue (same contract as plan-review approve).
+        The daemon owns the follow-on enqueue (same contract as plan-review
+        approve), including the continuation turn's interaction mode. The
+        composer therefore always returns to agent mode after a decision: a
+        one-off "Draft a plan" choice must not stick the session into plan
+        mode, which would silently turn every later typed prompt into another
+        plan-mode goal. After a successful confirm the app attaches its reader
+        to the daemon-owned continuation turn; a failed confirm keeps the bar
+        mounted so the operator can retry or dismiss.
         """
         app = self.app
         as_mode = "plan" if mode == "plan" else "agent"
         confirm = getattr(app, "confirm_pending_follow_on", None)
         if callable(confirm):
             try:
-                await confirm(self._follow_on, as_mode=as_mode)
+                confirmed = await confirm(self._follow_on, as_mode=as_mode)
             except Exception:  # noqa: BLE001 — resilient adapter error handling
                 logger.debug("Failed to confirm pending follow-on", exc_info=True)
+                confirmed = False
+            if confirmed is False:
+                # Nothing was enqueued — keep the decision surface mounted.
+                self._applied = False
+                return
         apply = getattr(app, "apply_composer_mode", None)
         if callable(apply):
-            apply("plan" if as_mode == "plan" else "auto", notify_message=message)
+            apply("auto", notify_message=message)
         # Remove (releasing the focus claim) before refocusing: an active
         # APPROVAL_HEAD claim would drop the weaker chat-input request.
         await self._remove_self()
+        attach = getattr(app, "attach_confirmed_follow_on_turn", None)
+        if callable(attach):
+            try:
+                await attach()
+            except Exception:  # noqa: BLE001 — resilient adapter error handling
+                logger.debug("Failed to attach to confirmed follow-on turn", exc_info=True)
         focus = getattr(app, "focus_primary_input", None)
         if callable(focus):
             focus()

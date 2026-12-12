@@ -26,6 +26,13 @@ def _graph_flags(
         "plan_rejected_terminal": None,
         "plan_approved_follow_on": None,
         "plan_refinement_requested": None,
+        # A fresh (non-resume) invocation must not inherit the previous turn's
+        # relay inbox: an unanswered clarification parked by the prior goal
+        # would re-hydrate here and route the new goal straight back into
+        # `await_clarification`, re-emitting a plan review forever. Answers are
+        # delivered through `Command(resume=...)` / the orphan `goto` path,
+        # neither of which re-enters this node, so clearing is safe here.
+        "relay_state": {},
     }
 
 

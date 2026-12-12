@@ -53,6 +53,12 @@ _monotonic = time.monotonic
 
 logger = logging.getLogger(__name__)
 
+_DEFERRED_CLARIFICATION_POLL_S = 0.25
+"""Idle-poll interval for re-submitting a clarification decision."""
+
+_DEFERRED_CLARIFICATION_TIMEOUT_S = 180.0
+"""Upper bound before a queued decision is handed back to the operator."""
+
 
 class _ExecutionMixin:
     """Agent execution, message routing, queue, shell commands, and daemon events."""
@@ -266,16 +272,22 @@ class _ExecutionMixin:
             return
         # One answer in flight at a time: a second decision during the resume
         # turn would start a second agent worker and overwrite the answer list.
-        # The emitting card has already disabled itself in _finalize, so restore
-        # it here instead of leaving a dead card whose answer is silently lost
-        # (symmetric with AutoConfirmExpired's confirm-timer re-arm).
+        # Queue the decision instead of dropping it — the watcher below
+        # re-submits it as soon as the turn goes idle, so an Approve clicked
+        # while the previous turn is still streaming is never silently lost
+        # (the card stays in its finalized state showing what was decided).
         if getattr(self, "_agent_running", False):
-            rearm = getattr(widget, "rearm_submission", None)
-            if rearm is not None:
-                rearm()
+            self._defer_clarification_submission(
+                step_id=step_id,
+                questions=list(questions),
+                answers=list(answers),
+                origin_node=origin_node,
+                source=source,
+                widget=widget,
+            )
             self.notify(
-                "Wait for the current answer to finish before deciding the next approval.",
-                severity="warning",
+                "Answer queued — it will be sent when the current turn finishes.",
+                severity="information",
                 timeout=3,
             )
             return
@@ -430,6 +442,63 @@ class _ExecutionMixin:
         # Return focus to the chat input so the user can type immediately.
         with suppress(Exception):
             self.focus_primary_input()
+
+    def _defer_clarification_submission(self, **payload: Any) -> None:
+        """Queue a decision submitted while a turn is still running.
+
+        A second answer in flight would start a second agent worker and
+        overwrite the pending answer list, so the decision waits here and a
+        watcher re-submits it as soon as the turn goes idle. The card is left
+        in its finalized state (the operator sees what they decided); it is
+        only re-armed if the queue can never be flushed.
+        """
+        queue: list[dict[str, Any]] = self.__dict__.setdefault(
+            "_deferred_clarification_submissions", []
+        )
+        queue.append(payload)
+        if self.__dict__.get("_deferred_clarification_flush_task") is None:
+            self.__dict__["_deferred_clarification_flush_task"] = asyncio.ensure_future(
+                self._flush_deferred_clarification_submissions()
+            )
+
+    async def _flush_deferred_clarification_submissions(self) -> None:
+        """Re-submit queued clarification decisions once the turn is idle."""
+        deadline = _monotonic() + _DEFERRED_CLARIFICATION_TIMEOUT_S
+        try:
+            while True:
+                await asyncio.sleep(_DEFERRED_CLARIFICATION_POLL_S)
+                queue: list[dict[str, Any]] = (
+                    self.__dict__.get("_deferred_clarification_submissions") or []
+                )
+                if not queue:
+                    return
+                busy = getattr(self, "_agent_running", False) or getattr(
+                    self, "_loop_switching", False
+                )
+                if busy:
+                    if _monotonic() < deadline:
+                        continue
+                    # The turn never went idle — hand the decision back to the
+                    # operator instead of silently dropping it.
+                    self.__dict__["_deferred_clarification_submissions"] = []
+                    for payload in queue:
+                        rearm = getattr(payload.get("widget"), "rearm_submission", None)
+                        if rearm is not None:
+                            with suppress(Exception):
+                                rearm()
+                    self.notify(
+                        "A queued approval was never sent — decide again.",
+                        severity="warning",
+                        timeout=5,
+                    )
+                    return
+                payload = queue.pop(0)
+                try:
+                    await self._handle_clarification_submitted(**payload)
+                except Exception:  # noqa: BLE001
+                    logger.exception("Deferred clarification submission failed")
+        finally:
+            self.__dict__["_deferred_clarification_flush_task"] = None
 
     async def _resolve_default_clarification_mode(self) -> str:
         """Fetch the daemon's default clarification mode for plan approval.
@@ -1594,4 +1663,34 @@ class _ExecutionMixin:
         drained after this successor turn completes.
         """
         logger.info("Attaching TUI to daemon successor turn (skip send_turn)")
+        await self._send_to_agent("", skip_daemon_send_turn=True)
+
+    async def attach_confirmed_follow_on_turn(self) -> None:
+        """Attach the TUI reader to the daemon-owned follow-on continuation turn.
+
+        The follow-on confirm is a control-plane signal: the daemon enqueues and
+        runs the continuation goal (agent mode, or a plan-mode goal for "Draft a
+        plan") without a client `loop_input`. Nothing would consume its frames
+        until the operator typed again, so the confirmed handoff starts an
+        attach-only reader — the same shape as the plan-approve successor
+        attach, except the decision happens after the previous turn already
+        tore down (no cleanup hook is left to attach from).
+        """
+        if self._exit or self._daemon_session is None:
+            return
+        if (
+            not self._runtime_backend_ready()
+            or self._ui_adapter is None
+            or self._session_state is None
+        ):
+            return
+        if self._agent_running:
+            # An in-flight reader owns the stream socket; its teardown attaches
+            # to the daemon successor turn.
+            logger.info("Follow-on confirmed while a turn is running; skipping attach")
+            return
+        from soothe_cli.display.spinner_labels import SPINNER_LABEL_SUBMITTING
+
+        await self._set_spinner(SPINNER_LABEL_SUBMITTING)
+        logger.info("Attaching TUI to confirmed follow-on turn (skip send_turn)")
         await self._send_to_agent("", skip_daemon_send_turn=True)

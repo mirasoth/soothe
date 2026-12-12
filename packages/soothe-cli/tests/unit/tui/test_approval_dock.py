@@ -633,15 +633,17 @@ async def test_second_answer_during_resume_turn_is_rejected() -> None:
 
 
 @pytest.mark.asyncio
-async def test_finalize_during_resume_turn_rearms_card() -> None:
-    """Regression (Major): a human submit refused during a resume turn must
-    not leave a disabled, unanswerable card.
+async def test_finalize_during_resume_turn_queues_the_decision() -> None:
+    """A human submit during a resume turn is queued, never dropped.
 
     Goes through the real ``_finalize()`` path (which disables the widget and
     posts ``Submitted(widget=self)``), unlike the synthetic-event test above.
-    The guard must call ``rearm_submission()`` so the answer is not lost and
-    the card can be submitted again once the resume turn finishes.
+    Loop c5a4: the previous re-arm-and-drop guard silently swallowed an
+    Approve clicked while the previous turn was still streaming. The decision
+    is now queued and re-submitted as soon as the turn goes idle.
     """
+    import asyncio
+
     from soothe_cli.tui.app._execution import _ExecutionMixin
 
     class _Harness(_RelocationHarness, _ExecutionMixin):
@@ -674,18 +676,23 @@ async def test_finalize_during_resume_turn_rearms_card() -> None:
     event = StructuredAskUserWidget.Submitted(
         step_id="step-0",
         questions=widget._questions,  # noqa: SLF001
-        answers=list(widget._answers),  # noqa: SLF001
+        answers=["Approve"],
         widget_id="card-0",
         origin_node="tool_approval",
         widget=widget,
     )
     await app.on_structured_ask_user_widget_submitted(event)
 
-    # No answer was sent, and the card is answerable again.
+    # Nothing was sent while the turn is running; the decision waits in the queue.
     assert app.sent == []
     assert adapter._approval_dock.popped == []
-    assert widget._submitted is False  # noqa: SLF001
-    assert not widget.has_class("is-submitted")
+    assert app.__dict__["_deferred_clarification_submissions"]
+
+    # The turn goes idle → the watcher sends the queued answer.
+    app._agent_running = False
+    await asyncio.sleep(0.6)
+    assert len(app.sent) == 1
+    assert app.__dict__["_deferred_clarification_submissions"] == []
 
 
 @pytest.mark.asyncio
