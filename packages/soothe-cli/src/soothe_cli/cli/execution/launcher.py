@@ -14,7 +14,6 @@ from soothe_cli.config import CLIConfig
 if TYPE_CHECKING:
     from soothe_cli.tui.app._types import AppResult
 
-# Module-level storage for the last TUI result (for post-exit tip display)
 _last_app_result: AppResult | None = None
 
 # Loop statuses that cannot be resumed. The live loop-checkpoint vocabulary is

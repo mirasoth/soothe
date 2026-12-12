@@ -1,18 +1,75 @@
 """Run command for Soothe CLI."""
 
+from __future__ import annotations
+
 import logging
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
+from rich.console import Console
+from rich.markup import escape
 from soothe_client.paths import SOOTHE_HOME
 from soothe_client.utils.logging import resolve_cli_log_level
 
 from soothe_cli.cli.execution import run_headless, run_tui
 from soothe_cli.runtime import load_config, setup_logging
 
+if TYPE_CHECKING:
+    from soothe_cli.config import CLIConfig
+
 logger = logging.getLogger(__name__)
+
+_LABEL_WIDTH = 10
+"""Left-column width for the exit summary (longest label + two spaces)."""
+
+console = Console(stderr=True)
+
+
+def _echo_summary_row(label: str, value: str) -> None:
+    """Print one aligned dim-label/bold-value row of the exit summary."""
+    console.print(f"[dim]{label:<{_LABEL_WIDTH}}[/dim][bold]{escape(value)}[/bold]")
+
+
+async def _fetch_session_topic(cfg: CLIConfig, loop_id: str) -> str:
+    """Look up the loop's resume-picker topic label via the daemon RPC."""
+    from soothe_client import protocol1_rpc, websocket_url_from_config
+
+    try:
+        response = await protocol1_rpc(
+            websocket_url_from_config(cfg),
+            "loop_list",
+            {"limit": 200, "filter": {"exclude_empty": False}},
+            timeout=5.0,
+        )
+    except Exception:
+        return ""
+    if not isinstance(response, dict) or "error" in response:
+        return ""
+    loops = response.get("loops", [])
+    if not isinstance(loops, list):
+        return ""
+    for loop in loops:
+        if isinstance(loop, dict) and loop.get("loop_id") == loop_id:
+            return str(loop.get("topic") or loop.get("prompt") or "").strip()
+    return ""
+
+
+def _echo_exit_summary(cfg: CLIConfig) -> None:
+    """Print the aligned Session/Continue summary after the TUI exits."""
+    import asyncio
+
+    from soothe_cli.cli.execution.launcher import get_last_app_result
+
+    result = get_last_app_result()
+    if result is None or not result.loop_id:
+        return
+
+    topic = asyncio.run(_fetch_session_topic(cfg, result.loop_id)) or "Untitled session"
+    _echo_summary_row("Session", topic)
+    _echo_summary_row("Continue", f"soothe loop resume {result.loop_id}")
 
 
 def run_impl(
@@ -36,7 +93,7 @@ def run_impl(
     passing this flag only emits a warning.
     """
     startup_start = time.perf_counter()
-    use_headless: bool | None = None  # Track execution mode for exit tip
+    use_headless: bool | None = None
 
     try:
         cfg = load_config()
@@ -93,31 +150,15 @@ def run_impl(
             run_tui(cfg, resume_loop_id=resume_loop_id, initial_prompt=prompt)
 
         run_elapsed_s = time.perf_counter() - run_start
-        typer.echo(f"Total running time: {run_elapsed_s:.2f}s", err=True)
+        _echo_summary_row("Running", f"{run_elapsed_s:.2f}s")
 
-        # Show tip to continue the loop after TUI exits normally
         if use_headless is False:
-            from soothe_cli.cli.execution.launcher import get_last_app_result
-
-            result = get_last_app_result()
-            if result is not None and result.loop_id:
-                typer.echo(
-                    f"💡 To continue: soothe loop resume {result.loop_id}",
-                    err=True,
-                )
+            _echo_exit_summary(cfg)
 
     except KeyboardInterrupt:
         typer.echo("\nInterrupted. (daemon query cancelled)")
-        # Also show loop continuation tip on Ctrl+C exit
         if use_headless is False:
-            from soothe_cli.cli.execution.launcher import get_last_app_result
-
-            result = get_last_app_result()
-            if result is not None and result.loop_id:
-                typer.echo(
-                    f"💡 To continue: soothe loop resume {result.loop_id}",
-                    err=True,
-                )
+            _echo_exit_summary(cfg)
         sys.exit(130)
     except Exception as e:
         logger.exception("CLI run error")
