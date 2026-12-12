@@ -1,6 +1,6 @@
 # loop RFC Index (LOOP)
 
-**Last Updated**: 2026-11-30  |  **RFCs**: 29
+**Last Updated**: 2026-12-12  |  **RFCs**: 30
 
 | ID | Title | Kind | Status |
 |----|-------|------|--------|
@@ -33,3 +33,4 @@
 | [RFC-LOOP-028](RFC-LOOP-028-automode-middleware.md) | AutoModeMiddleware — Inline Tool-Approval Gate (Phase 1) | Implementation Interface Design | Implemented |
 | [RFC-LOOP-029](RFC-LOOP-029-askuser-gate-middleware.md) | AskUserGateMiddleware — Inline Veritas Fast Path for `ask_user` | Implementation Interface Design | Implemented |
 | [RFC-LOOP-030](RFC-LOOP-030-risk-tiered-security-and-clarification-automation.md) | Risk-Tiered Security, Loop Grants, and the Veritas Decision Fast Path | Implementation Interface Design | Proposed |
+| [RFC-LOOP-031](RFC-LOOP-031-interaction-mode-authority-and-follow-on-durability.md) | Interaction-Mode Authority and Follow-On Durability | Implementation Interface Design | Implemented |

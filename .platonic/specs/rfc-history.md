@@ -2,8 +2,8 @@
 
 This document tracks the chronological evolution of RFCs in the Soothe project.
 
-**Last Updated**: 2026-12-08
-**Total RFCs**: 100 (81 active + 19 archived)
+**Last Updated**: 2026-12-12
+**Total RFCs**: 101 (82 active + 19 archived)
 
 > Summary statistics (by status and kind) live in [rfc-index.md](rfc-index.md).
 > The RFC lifecycle (Draft → Proposed → Accepted → Implemented → Deprecated →
@@ -11,6 +11,29 @@ This document tracks the chronological evolution of RFCs in the Soothe project.
 > `rfc-index.md`.
 
 ## Recent Changes
+
+### 2026-12-12 (RFC-LOOP-031 — interaction-mode authority and follow-on durability)
+
+- **New RFC-LOOP-031** (Implementation Interface Design, Implemented) with
+  implementation guide IG-839. Origin: the `c5a4` plan-approve post-mortem and
+  the `agent` / `plan` / `ask` state-machine analysis in
+  `.platonic/drafts/2026-12-12-interaction-mode-state-machine-analysis.md` (r2).
+- **Decisions D1–D10**:
+  - D1/D2 — the goal's persisted `interaction_mode` channel is the authority;
+    resume turns (clarification resume, orphan `goto`, static-breakpoint resume,
+    crash auto-resume) inherit it instead of the client composer mode.
+  - D3 — `ask` gets a routing guard to `FINALIZE`.
+  - D4 — read-only goals never take the wired-subagent edge.
+  - D5 — hot-swap is refused while the live goal is `plan` / `ask`.
+  - D6/D9 — `follow_on_park` rows are sticky durable rows, deleted only on
+    confirm / dismiss / supersession; a replacement park voids the older handoff
+    explicitly.
+  - D7 — `FollowOn.interaction_mode` is removed (`origin_mode` stays; the
+    continuation mode is the client's `as_mode`).
+  - D8 — a CE goal parked on an unanswered ask emits `completed` without
+    `follow_on`.
+  - D10 — attach-only readers are labelled with the confirmed `as_mode`.
+- No other RFC changed; no archived RFC affected.
 
 ### 2026-12-08 (impl archive rotation)
 

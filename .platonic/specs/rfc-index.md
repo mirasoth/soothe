@@ -1,7 +1,7 @@
 # RFC Index
 
-**Last Updated**: 2026-12-02
-**Total RFCs**: 100 (80 active, 20 archived)
+**Last Updated**: 2026-12-12
+**Total RFCs**: 101 (81 active, 20 archived)
 
 This index is the canonical catalog of all RFCs in the Soothe project. It also
 serves as the deprecation list and archived-RFC table.
@@ -51,7 +51,7 @@ serves as the deprecation list and archived-RFC table.
 | Namespace | Prefix | RFCs | Description |
 |-----------|--------|------|-------------|
 | [`coreagent/](coreagent/rfc-index.md) | CORE | 12 | CoreAgent runtime - tools, workspace, filesystem security, context injection, local sandbox backends |
-| [`loop/](loop/rfc-index.md) | LOOP | 29 | StrangeLoop plan-execute loop - cognition, prompting, context, intake, middleware |
+| [`loop/](loop/rfc-index.md) | LOOP | 30 | StrangeLoop plan-execute loop - cognition, prompting, context, intake, middleware |
 | [`protocol/](protocol/rfc-index.md) | PROT | 7 | Protocol architectures (context, memory, planner, policy, durability, identity) |
 | [`daemon/](daemon/rfc-index.md) | DAEM | 8 | Daemon - events, MCP, channels, thread management, IPC |
 | [`client/](client/rfc-index.md) | CLNT | 9 | Client & presentation - TUI, display, appkit, streaming, widgets |
@@ -74,7 +74,7 @@ Non-RFC root docs: [`rest-api-spec.md`](rest-api-spec.md) (daemon REST API contr
 | Status | Count |
 |---|---|
 | Implemented (partial) | 39 |
-| Implemented | 30 |
+| Implemented | 31 |
 | Draft | 9 |
 | Proposed | 1 |
 | Deprecated | 0 |
@@ -84,7 +84,7 @@ Non-RFC root docs: [`rest-api-spec.md`](rest-api-spec.md) (daemon REST API contr
 | Kind | Count |
 |---|---|
 | Architecture Design | 60 |
-| Implementation Interface Design | 17 |
+| Implementation Interface Design | 18 |
 | Architecture Design + Protocol Specification | 1 |
 | Architecture Design + Implementation Interface Design | 1 |
 | Conceptual Design | 1 |

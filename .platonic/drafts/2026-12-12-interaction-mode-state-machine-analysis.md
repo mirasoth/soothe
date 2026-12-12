@@ -1,6 +1,6 @@
 # ask / plan / agent 交互模式状态机分析
 
-**Status**: Draft (analysis only — 未实施任何 P0/P1 修复；r2 已按读码复核修订)
+**Status**: r2（已按读码复核修订）— 分析稿；P0/P1/P2 已由 [RFC-LOOP-031](../specs/loop/RFC-LOOP-031-interaction-mode-authority-and-follow-on-durability.md)（决策 D1–D10）与 [IG-839](../impl/IG-839-interaction-mode-authority-and-follow-on-durability.md)（任务 + 验证）落地实施。
 **Date**: 2026-12-12
 **Origin**: loop `c5a4` 事故（plan 模式选 Approve 后无法进入执行、仍停留 plan）修复后的系统性复盘：把 ask / plan / agent 三种交互模式之间的**全部状态转换机**列清，并在每条转换路径上找 bug 与优化点。
 

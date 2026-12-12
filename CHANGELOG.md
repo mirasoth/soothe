@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The TUI no longer re-enables iTerm2's cursor guide on exit, so quitting it no longer turns on the highlighted cursor line.
 - Shutdown drains every background task set through a tracked registry (periodic loops, auto-resume release, per-client dispatch tasks, cancel-orchestrator tasks, loop-seq persist tasks) plus outstanding Feishu channel tasks.
 - `docs/wiki/deployment/scaling.md` now states what is and is not shared between daemon replicas (live event bus, stream replay buffer, turn admission and cancel orchestration are process-local), documents the cron double-dispatch hazard, and replaces the round-robin multi-node guidance with single-daemon or per-loop sharded topologies.
+- The `follow_on` handoff signal no longer carries `interaction_mode`; clients read `origin_mode` and send `as_mode` when confirming.
 
 ### Fixed
 
@@ -30,6 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cron_cancel` now propagates to the dispatched loop: running jobs enter `cancelling`, the loop's active turn is interrupted, and the row finalizes when the turn ends. Dispatch records `last_loop_id`, and stale `cancelling` rows left by a crashed daemon are finalized on start.
 - Typing `go on` after answering a follow-on handoff no longer fails with "Agent error. Invalid params" — the `loop_follow_on` notification is now a registered wire method, and stray protocol error replies are discarded at turn start instead of killing the next turn.
 - The `daemon_info` RPC now passes protocol validation, so client restart detection works again.
+- Answering a clarification, resuming an interrupted turn, or recovering from a daemon crash now keeps the goal's own interaction mode, so an `ask` or `plan` goal can no longer resume in agent mode and start editing files.
+- `ask` goals now stop at the read-only boundary in routing as well, and a `plan` goal with a wired-subagent intent still goes through plan review instead of executing directly.
+- Switching the clarification mode mid-goal is refused while the goal runs in `plan` or `ask`, so a read-only goal keeps its protection.
+- A follow-on handoff waiting for confirmation now survives a daemon restart; it is dropped only when confirmed, dismissed, or replaced by a newer handoff.
+- A goal parked on an unanswered question no longer hands off an execution goal while its question is still open.
+- Confirming "Draft a plan" in the follow-up bar now labels the attached turn as plan mode instead of inheriting the composer mode.
 - Goal-completion report cards are deduplicated structurally (report phase + turn flag) instead of by text-prefix comparison, so a lookalike assistant body can no longer suppress a report.
 - Confirming a parked follow-on handoff ("Draft a plan" / "Execute in agent mode") now attaches the TUI to the daemon-owned continuation turn, so the plan step streams live instead of surfacing only after the next prompt. A confirm the daemon did not accept keeps the follow-up bar mounted for retry instead of flipping the mode badge for a turn that never ran.
 - Plan-mode approve no longer strands the session in plan mode: a fresh turn used to re-hydrate the previous turn's parked plan review, route straight back into `await_clarification` and re-emit the review forever, so no answer was ever consumed. A new (non-resume) turn now starts with an empty relay inbox.
