@@ -13,14 +13,16 @@ from soothe_client.ux.task_namespace import (
     normalize_step_task_tool_call_id,
     parse_unified_tool_call_id,
 )
-from textual.color import Color
 from textual.content import Content
 
 from soothe_cli.commands.subagent_routing import get_subagent_display_name
 from soothe_cli.display import theme
 from soothe_cli.display.preview_limits import (
+    STEP_CARD_COMPACT_FILE_EDIT_PREVIEW_COUNT,
+    STEP_CARD_COMPACT_REASONING_PREVIEW_LINES,
+    STEP_CARD_COMPACT_TOOL_PREVIEW_COUNT,
+    STEP_CARD_COMPACT_WIDTH,
     STEP_CARD_FILE_EDIT_PREVIEW_COUNT,
-    STEP_CARD_PANE_LEAD_RULE_CHARS,
     STEP_CARD_REASONING_PREVIEW_LINES,
     STEP_CARD_TOOL_ACTIVITY_PREVIEW_COUNT,
     TASK_DELEGATION_DESC_MAX_CHARS,
@@ -155,12 +157,14 @@ def compact_step_title_meta(
     retry_attempt: int = 0,
     retry_max: int = 0,
     context_pct: float | None = None,
+    compact: bool = False,
 ) -> str:
     """Compact middot meta for the step title.
 
     Forms: ` · 45s · 12/1 · ↑8.1K ↓2.0K · ctx 42%` plus an in-flight retry
     segment (` · ↻ retry 2/5`). Description is not truncated; callers append
-    this string after the full step brief.
+    this string after the full step brief. Compact mode keeps only elapsed,
+    tool/task count and retry so narrow terminals preserve the description.
     """
     parts: list[str] = []
     if elapsed_secs is not None:
@@ -169,6 +173,8 @@ def compact_step_title_meta(
         parts.append(f"↻ retry {int(retry_attempt)}/{int(retry_max) if retry_max else '?'}")
     if tool_count > 0 or task_count > 0:
         parts.append(f"{max(0, int(tool_count))}/{max(0, int(task_count))}")
+    if compact:
+        return " · " + " · ".join(parts) if parts else ""
     if input_tokens or output_tokens:
         fmt = format_token if callable(format_token) else str
         parts.append(f"↑{fmt(int(input_tokens))} ↓{fmt(int(output_tokens))}")
@@ -860,18 +866,56 @@ class StepCardStatusLine:
 
 
 # Activity panes (embedded windows — flat rows, not a nested tree)
-# ---------------------------------------------------------------------------
-#
 # A step card's activity is rendered as stacked *panes*
 # (`todo`, `thinking`, `tools`, `files`). Each pane is a bounded viewport:
 #
-#   ──── tools ────────────────────────────────────────────── 22 · ⚠1 ────
-#     ✓ Grep(jev, output_mode=files_with_matches)                    0.6s
+#   ──── TODO ──────────────────────────────────────────── 2 completed · 2 remaining
+#     ✓ Locate exit summary implementation and related tests
 #
-# The header is a lightweight rule with the label and counters baked in, so it
-# carries information instead of just naming a section. Rows are flat (no
-# indentation hierarchy) with a right-aligned meta column, which is what makes
-# the card read as windows rather than a tree.
+# The header is a short lead rule with a bold label and a full-width
+# dim rule carrying the counters, so it reads as a quiet section divider.
+# Rows are flat (no indentation hierarchy) with a right-aligned meta column.
+
+_PANE_LABELS: dict[str, str] = {
+    "todo": "TODO",
+    "thinking": "ACTIVITY",
+    "tools": "TOOLS",
+    "files": "WORKSPACE CHANGES",
+}
+"""Bold uppercase section names, keyed by pane label."""
+
+_COMPACT_PANE_LABELS: dict[str, str] = {
+    "todo": "TODO",
+    "thinking": "ACTIVITY",
+    "tools": "TOOLS",
+    "files": "FILES",
+}
+"""Short section names for narrow terminals."""
+
+_COMPACT_PANE_COUNTERS: dict[str, str] = {
+    "todo": "done",
+    "tools": "calls",
+    "files": "files",
+}
+"""Preferred counter words when a narrow header must shorten its counter."""
+
+
+def _compact_counter(label: str, counter: str, *, width: int, name: str) -> str:
+    """Shorten a pane counter to fit a narrow header, keeping its leading number.
+
+    Prefers the pane's short word (`calls`, `files`, `done`) and falls back to
+    the bare number when even that will not fit. Wide headers keep the full
+    counter untouched.
+    """
+    if not counter:
+        return ""
+    lead = counter.split(" ", 1)[0]
+    room = width - display_width(name) - 1
+    word = _COMPACT_PANE_COUNTERS.get(label, "")
+    candidate = f"{lead} {word}" if word else lead
+    if display_width(candidate) <= room:
+        return candidate
+    return lead if display_width(lead) <= room else ""
 
 
 @dataclass
@@ -907,27 +951,6 @@ def _bold(color: str) -> str:
     return f"bold {color}"
 
 
-_PANE_HEADER_DIM_FACTOR = 0.45
-"""Fraction blended toward the background when dimming pane header rules.
-
-Slightly gentler than the report rail's dim factor (0.55): the header also
-carries the bold label and counters, which must stay readable.
-"""
-
-
-def _dim_tone(tone: str, colors: Any) -> str:
-    """Blend a tone toward the background: same hue, dim and unsaturated.
-
-    Falls back to the input tone when the palette lacks a usable background
-    (pure-render callers may pass partial palettes).
-    """
-    try:
-        background = _safe_colors(colors).background
-        return Color.parse(tone).blend(Color.parse(background), _PANE_HEADER_DIM_FACTOR).hex
-    except Exception:  # noqa: BLE001
-        return tone
-
-
 def _thinking_tone(colors: Any) -> str:
     """Muted foreground for captured reasoning (draft-grade content).
 
@@ -945,28 +968,32 @@ def _pane_header_line(
     color: str,
     width: int,
     g: Any,
-    colors: Any,
+    compact: bool = False,
 ) -> PaneLine:
-    """Header line: a rule with the label and right-aligned counters on it.
+    """Header: lead rule, bold label, dim full-width rule, counters.
 
-    `──── todo ──────────────────────────────── 3/7 ────`
+    `──── TODO ────────────────────────────────── 2 completed · 2 remaining`
 
-    The whole rule renders in the pane's own color, dimmed toward the
-    background (same hue, unsaturated — see `_dim_tone`; lead/fill regular,
-    label and counter bold) so each section title reads as a quiet divider
-    instead of a loud accent.
+    The label and counters carry the pane's own color; only the filler rule is
+    dimmed, so sections are distinguishable without loud accent bars. In
+    compact mode the lead rule and long words are dropped so the narrow header
+    keeps a usable label and a short counter.
     """
     rule = g.box_horizontal
-    header_color = _dim_tone(color, colors)
-    lead = f"{rule * STEP_CARD_PANE_LEAD_RULE_CHARS} "
-    counter_w = display_width(counter) if counter else 0
-    fill = max(0, width - display_width(lead) - display_width(label) - 1 - counter_w - 1)
+    fill_tone = theme.SECONDARY_TEXT_STYLE
+    labels = _COMPACT_PANE_LABELS if compact else _PANE_LABELS
+    name = labels.get(label, label.upper())
+    shown_counter = _compact_counter(label, counter, width=width, name=name) if compact else counter
+    counter_w = display_width(shown_counter) if shown_counter else 0
+    lead = "" if compact else f"{rule * 4} "
+    fill = max(0, width - display_width(f"{lead}{name} ") - counter_w - 1)
     segs = [
-        (lead, header_color),
-        (f"{label} ", _bold(header_color)),
-        (rule * fill, header_color),
+        (lead, fill_tone),
+        (name, _bold(color)),
+        (" ", fill_tone),
+        (rule * fill, fill_tone),
     ]
-    meta = [(counter, _bold(header_color))] if counter else []
+    meta = [(shown_counter, _bold(color))] if shown_counter else []
     return PaneLine(segs=segs, meta=meta)
 
 
@@ -1015,7 +1042,7 @@ def _render_pane(
     *,
     width: int,
     g: Any,
-    colors: Any,
+    compact: bool = False,
 ) -> list[list[tuple[str, str]]]:
     """Render one pane (header + rows) into styled line segments."""
     rows: list[list[tuple[str, str]]] = [
@@ -1026,7 +1053,7 @@ def _render_pane(
                 color=pane.color,
                 width=width,
                 g=g,
-                colors=colors,
+                compact=compact,
             ),
             width,
         )
@@ -1056,17 +1083,16 @@ class StepActivityTree:
     """Pure render: activity panes (todo / thinking / tools / files).
 
     Each pane is a bounded viewport rendered as flat rows beneath a
-    lightweight colored header rule::
+    color-coded header rule::
 
-        ──── tools ────────────────────────────────────────────── 22 · ⚠1 ────
+        ──── TOOLS ────────────────────────────────────────────── 30 calls · 5 shown
           ✓ Grep(jev, output_mode=files_with_matches)                    0.6s
 
     Panes stack vertically, each preceded by a blank line.
     Rows carry no indentation hierarchy — kind comes from the row body and the
     right-aligned meta column — so the card reads as windows rather than a
     nested tree. The header rule doubles as the pane's information bar: it
-    carries the label, the row count, and the failure badge, so no line is
-    spent on a bare section name.
+    carries the label and counters, so no line is spent on a bare section name.
 
     Task delegation rows stay flat markers inside the tools pane; while a task
     runs, its line shows that task's subgraph tool count. When tool rows exceed
@@ -1107,6 +1133,9 @@ class StepActivityTree:
         truncated, never wrapped) and falls back to a 100-column budget when
         `None` (pure-render tests / unmounted widgets). A single column keeps
         the reading order stable and avoids re-flowing the card on resize.
+        Below `STEP_CARD_COMPACT_WIDTH`, decorative chrome is dropped: no lead
+        rule or blank pane separators, short labels/counters, and smaller
+        preview caps.
 
         `glyph_override` is accepted for call compatibility; pane rows no
         longer align to a card header glyph because rows are flat.
@@ -1121,6 +1150,16 @@ class StepActivityTree:
         while the step runs.
         """
         colors = _safe_colors(colors)
+        width = max_cols or 100
+        compact = 0 < width < STEP_CARD_COMPACT_WIDTH
+        if compact:
+            preview_limit = min(preview_limit, STEP_CARD_COMPACT_TOOL_PREVIEW_COUNT)
+            file_edit_preview_limit = min(
+                file_edit_preview_limit, STEP_CARD_COMPACT_FILE_EDIT_PREVIEW_COUNT
+            )
+            reasoning_preview_lines = min(
+                reasoning_preview_lines, STEP_CARD_COMPACT_REASONING_PREVIEW_LINES
+            )
         todo_items = list(todos or [])
 
         main_source = list(index.main_tools)
@@ -1180,12 +1219,9 @@ class StepActivityTree:
                 panes.append(
                     ActivityPane(
                         label="todo",
-                        # `primary` (soft blue) instead of `cognition`: the
-                        # cognition slate-gray is nearly invisible once the
-                        # header is dimmed toward the background.
-                        color=colors.primary,
+                        color=colors.success,
                         lines=todo_lines,
-                        counter=f"{done}/{len(todo_items)}",
+                        counter=f"{done} completed · {len(todo_items) - done} remaining",
                     )
                 )
 
@@ -1203,8 +1239,7 @@ class StepActivityTree:
                     continue
                 shown_lines.append(stripped)
             tone = _thinking_tone(colors)
-            pane_width = max_cols if max_cols and max_cols > 0 else 100
-            body_width = pane_width - 2  # "  " indent prefix
+            body_width = width - 2  # "  " indent prefix
             # Wrap every source line first, then keep the tail by rendered
             # rows so wrapped continuations count against the window budget.
             rendered: list[str] = []
@@ -1224,8 +1259,9 @@ class StepActivityTree:
             panes.append(
                 ActivityPane(
                     label="thinking",
-                    color=colors.muted,
+                    color=colors.primary,
                     lines=thinking_lines,
+                    counter="LIVE" if animate_tools else "",
                 )
             )
 
@@ -1337,13 +1373,13 @@ class StepActivityTree:
                 for r in (*main_source, *index.task_delegations)
                 if (r.phase or "").strip().lower() in failure_phases
             )
-            counter = format_tool_count_label(tool_total, singular="tool", plural="tools")
+            counter = format_tool_count_label(tool_total, singular="call", plural="calls")
             if tool_failures:
-                counter = f"{counter}, {tool_failures} failed"
-            # Success green for the header: calm next to the other panes and
-            # it ties to the ✓ row icons below (accent/tool amber is loud).
+                counter = f"{counter} · {tool_failures} failed"
             panes.append(
-                ActivityPane(label="tools", color=colors.success, lines=tool_lines, counter=counter)
+                ActivityPane(
+                    label="tools", color=colors.secondary, lines=tool_lines, counter=counter
+                )
             )
 
         # --- files pane ----------------------------------------------------
@@ -1395,16 +1431,16 @@ class StepActivityTree:
             return Content("")
 
         # --- layout: one vertical column of panes --------------------------
-        # Every pane is preceded by a blank line — adjacent panes are
-        # separated and the first pane is spaced from the step title.
-        width = max_cols or 100
+        # Wide cards precede every pane with a blank line; compact cards drop
+        # those separators so narrow terminals spend rows on content.
         rows: list[list[tuple[str, str]]] = []
         for pane in panes:
-            if rows:
+            if rows and not compact:
                 rows.append([])
-            rows.extend(_render_pane(pane, width=width, g=g, colors=colors))
+            rows.extend(_render_pane(pane, width=width, g=g, compact=compact))
         if not rows:
             return Content("")
+        body = _pane_content(rows)
         # The leading newline renders as the blank line above the first pane
         # (`_pane_content` only emits separators between rows).
-        return Content.assemble("\n", _pane_content(rows))
+        return Content.assemble("\n", body) if not compact else body

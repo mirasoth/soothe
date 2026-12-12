@@ -28,6 +28,7 @@ from soothe_cli.display.card import (
 from soothe_cli.display.error_text import condense_error_text
 from soothe_cli.display.markdown_theme import build_markdown
 from soothe_cli.display.preview_limits import (
+    STEP_CARD_COMPACT_WIDTH,
     STEP_CARD_FILE_EDIT_PREVIEW_COUNT,
     STEP_CARD_TITLE_MAX_CHARS,
 )
@@ -322,6 +323,7 @@ class CognitionStepMessage(Vertical):
             retry_attempt=self._retry_attempt if self._retry_attempt > 0 else 0,
             retry_max=self._retry_max,
             context_pct=self._context_pct,
+            compact=self._is_compact_width(),
         )
 
     def _retry_meta_suffix(self) -> str:
@@ -850,6 +852,11 @@ class CognitionStepMessage(Vertical):
             except Exception:  # noqa: BLE001
                 return None
         return max(0, width - 2)
+
+    def _is_compact_width(self) -> bool:
+        """True when the card's line budget is narrower than the compact threshold."""
+        width = self._available_line_width()
+        return width is not None and 0 < width < STEP_CARD_COMPACT_WIDTH
 
     def _step_task_activity_content(self) -> Content:
         """Reasoning, To-do, and Tool-use (task markers, tool preview, notes) under the step title."""

@@ -70,6 +70,25 @@ def test_compact_step_title_meta_retry_zero_is_hidden() -> None:
     assert meta == " · 45s · 12/0"
 
 
+def test_compact_step_title_meta_narrow_width_drops_tokens_and_context() -> None:
+    """Compact width keeps elapsed/count/retry so the description stays readable."""
+    meta = compact_step_title_meta(
+        elapsed_secs=45,
+        tool_count=12,
+        task_count=1,
+        input_tokens=8100,
+        output_tokens=2000,
+        format_token=lambda n: f"{n / 1000:.1f}K" if n >= 1000 else str(n),
+        context_pct=0.42,
+        retry_attempt=2,
+        retry_max=5,
+        compact=True,
+    )
+    assert meta == " · 45s · ↻ retry 2/5 · 12/1"
+    assert "8.1K" not in meta
+    assert "ctx" not in meta
+
+
 def _running_step_card(step_id: str, description: str) -> CognitionStepMessage:
     card = CognitionStepMessage(step_id, description, id=f"stp-retry-{step_id}")
     card._status = "running"
@@ -187,12 +206,12 @@ def test_activity_tree_todo_above_tools() -> None:
         {"path": "~/Workspace/Longan"},
     )
     text = _plain(card._step_task_activity_content())
-    assert "──── todo" in text
-    assert "──── tools" in text
+    assert "TODO" in text
+    assert "TOOLS" in text
     assert "Survey frontend tree" in text
     assert "ListFiles" in text
-    todo_idx = text.index("──── todo")
-    tools_idx = text.index("──── tools")
+    todo_idx = text.index("TODO")
+    tools_idx = text.index("TOOLS")
     assert todo_idx < tools_idx
     assert tools_idx < text.index("ListFiles")
 
@@ -212,7 +231,7 @@ def test_write_todos_json_string_args_populate_todo_section() -> None:
         {"todos": json.dumps(payload)},
     )
     text = _plain(card._step_task_activity_content())
-    assert "──── todo" in text
+    assert "TODO" in text
     assert "A" in text and "B" in text
 
 
@@ -231,10 +250,10 @@ def test_write_todos_tool_args_populate_todo_section() -> None:
     )
     card.add_tool_call("TD_04:s:grep:0", "grep", {"pattern": "x"})
     text = _plain(card._step_task_activity_content())
-    assert "──── todo" in text
+    assert "TODO" in text
     assert "Survey frontend tree" in text
     assert "Survey backend tree" in text
-    assert "──── tools" in text
+    assert "TOOLS" in text
     assert "Grep" in text
     assert "write_todos" not in text.lower()
 
@@ -248,7 +267,7 @@ def test_write_todos_arg_updates_refresh_todo_section() -> None:
         {"todos": [{"content": "Ship it", "status": "completed"}]},
     )
     text = _plain(card._step_task_activity_content())
-    assert "──── todo" in text
+    assert "TODO" in text
     assert "Ship it" in text
     assert "writetodos" not in text.lower().replace(" ", "")
 
@@ -263,7 +282,7 @@ def test_write_todos_hidden_from_tools_when_todo_section_live() -> None:
     )
     card.add_tool_call("TD_02:s:grep:0", "grep", {"pattern": "x"})
     text = _plain(card._step_task_activity_content())
-    assert "──── todo" in text
+    assert "TODO" in text
     assert "Do work" in text
     assert "write_todos" not in text.lower()
     assert "Grep" in text

@@ -24,9 +24,16 @@ STEP_CARD_REASONING_PREVIEW_LINES: Final[int] = 15
 # Panes always stack vertically in one column (todo → thinking → tools →
 # files) at every terminal width: a single column keeps the reading order
 # stable and avoids re-flowing the card when the terminal is resized.
+# Below this width the card drops decorative chrome (lead rule, blank pane
+# separators, long header labels/counters) so narrow phone terminals keep
+# readable content instead of rule characters.
+STEP_CARD_COMPACT_WIDTH: Final[int] = 60
 
-# Leading rule characters before a pane label (`──── tools ──── 22 · ⚠1`).
-STEP_CARD_PANE_LEAD_RULE_CHARS: Final[int] = 4
+# Narrow-screen caps for pane preview windows (tool rows, file edits,
+# reasoning rows). Wide terminals keep the constants above.
+STEP_CARD_COMPACT_TOOL_PREVIEW_COUNT: Final[int] = 3
+STEP_CARD_COMPACT_FILE_EDIT_PREVIEW_COUNT: Final[int] = 3
+STEP_CARD_COMPACT_REASONING_PREVIEW_LINES: Final[int] = 6
 
 # TUI file-change preview cards (the standalone write/edit/delete diff cards
 # mounted in the chat transcript, NOT the step-card File-edit branch).

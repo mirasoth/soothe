@@ -206,7 +206,7 @@ def test_file_edit_always_shows_branch_with_action_path_deltas() -> None:
         ),
     ]
     text = _render(_make_index(rows))
-    assert "──── files" in text
+    assert "WORKSPACE CHANGES" in text
     assert "Created" in text
     assert "foo.md" in text
     assert "+2" in text
@@ -256,9 +256,9 @@ def test_section_order_todo_tools_fileedit() -> None:
                 todos=todos,
             )
         )
-    todo_idx = text.index("──── todo")
-    tools_idx = text.index("──── tools")
-    file_edit_idx = text.index("──── files")
+    todo_idx = text.index("TODO")
+    tools_idx = text.index("TOOLS")
+    file_edit_idx = text.index("WORKSPACE CHANGES")
     assert todo_idx < tools_idx < file_edit_idx
 
 
@@ -299,8 +299,8 @@ def test_file_edit_excludes_file_write_from_tool_use() -> None:
         ),
     ]
     text = _render(_make_index(rows))
-    tools_idx = text.index("──── tools")
-    file_edit_idx = text.index("──── files")
+    tools_idx = text.index("TOOLS")
+    file_edit_idx = text.index("WORKSPACE CHANGES")
     tools_section = text[tools_idx:file_edit_idx]
     assert "Grep" in tools_section
     assert "WriteFile" not in tools_section
@@ -336,5 +336,5 @@ def test_file_edit_branch_absent_without_file_write_rows() -> None:
         ),
     ]
     text = _render(_make_index(rows))
-    assert "──── files" not in text
-    assert "──── tools" in text
+    assert "WORKSPACE CHANGES" not in text
+    assert "TOOLS" in text

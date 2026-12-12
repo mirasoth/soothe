@@ -1,13 +1,15 @@
 """Step card activity panes (embedded windows) — layout and density rules.
 
 Covers:
-    - Pane headers replace the old nested section tree and carry counters.
+    - Color-coded pane headers carry counters.
     - Consecutive identical tool calls collapse into `×N`.
     - Panes always stack in one vertical column (todo → thinking → tools →
       files) at every width — no side-by-side grid.
     - Failures are counted in the tools pane header.
     - Rows are flat (no deeper indentation than the pane header) with a
       right-aligned meta column.
+    - Narrow terminals switch to a compact layout (short headers, fewer
+      preview rows, no decorative rules or blank separators).
 """
 
 from __future__ import annotations
@@ -25,10 +27,10 @@ from soothe_cli.tui.widgets.messages.cognition_step_activity import (
 COLORS = theme.DARK_COLORS
 G = get_glyphs()
 
-TOOLS_HEADER = "──── tools"
-TODO_HEADER = "──── todo"
-FILES_HEADER = "──── files"
-THINKING_HEADER = "──── thinking"
+TOOLS_HEADER = "TOOLS"
+TODO_HEADER = "TODO"
+FILES_HEADER = "WORKSPACE CHANGES"
+THINKING_HEADER = "ACTIVITY"
 
 
 def _tool(
@@ -82,11 +84,41 @@ def test_pane_headers_replace_section_tree() -> None:
     assert "To-do" not in text
 
 
+def test_pane_labels_follow_reading_order() -> None:
+    """Panes stack in the fixed reading order, unnumbered."""
+    text = _render(
+        [_tool("c0", "grep", {"pattern": "jev"})],
+        todos=[{"content": "verify", "status": "pending"}],
+        reasoning="thinking out loud",
+    )
+    headers = [
+        ln.strip()
+        for ln in text.splitlines()
+        if any(h in ln for h in (TODO_HEADER, THINKING_HEADER, TOOLS_HEADER, FILES_HEADER))
+    ]
+    assert len(headers) == 3
+    assert [h.removeprefix("──── ").split(" ")[0] for h in headers] == [
+        "TODO",
+        "ACTIVITY",
+        "TOOLS",
+    ]
+
+
+def test_pane_header_label_is_bold_and_accent_colored() -> None:
+    """Section names get their pane accent; the filler rule stays dim."""
+    from soothe_cli.tui.widgets.messages.cognition_step_activity import _pane_header_line
+
+    line = _pane_header_line("tools", "2 calls", color=COLORS.secondary, width=60, g=G)
+    assert line.segs[1] == ("TOOLS", f"bold {COLORS.secondary}")
+    assert line.segs[0][1] == theme.SECONDARY_TEXT_STYLE
+    assert line.meta == [("2 calls", f"bold {COLORS.secondary}")]
+
+
 def test_pane_header_carries_the_row_counter() -> None:
-    """The header line doubles as the information bar (`──── tools ── 2 tools`)."""
+    """The header line doubles as the information bar (`TOOLS ── 2 calls`)."""
     text = _render([_tool(f"c{i}", "grep", {"pattern": f"p{i}"}) for i in range(2)])
     header = next(ln for ln in text.splitlines() if TOOLS_HEADER in ln)
-    assert header.rstrip().endswith("2 tools")
+    assert header.rstrip().endswith("2 calls")
 
 
 def test_pane_header_counts_failures() -> None:
@@ -98,7 +130,7 @@ def test_pane_header_counts_failures() -> None:
         ]
     )
     header = next(ln for ln in text.splitlines() if TOOLS_HEADER in ln)
-    assert header.rstrip().endswith("2 tools, 1 failed")
+    assert header.rstrip().endswith("2 calls · 1 failed")
 
 
 # ---------------------------------------------------------------------------
@@ -245,3 +277,100 @@ def test_lines_fit_the_width_budget() -> None:
     )
     for line in text.splitlines():
         assert len(line) <= 100
+
+
+# ---------------------------------------------------------------------------
+# Compact layout for narrow terminals (phone / Termius)
+# ---------------------------------------------------------------------------
+
+
+def _compact_render(**kwargs: object) -> str:
+    return _render(
+        [
+            _tool("c0", "grep", {"pattern": "jev"}),
+            _tool("c1", "write_file", {"file_path": "a.py", "content": "x\ny"}),
+        ],
+        todos=[{"content": "verify", "status": "pending"}],
+        reasoning="draft thought",
+        max_cols=40,
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.parametrize("cols", [32, 40, 50, 59])
+def test_compact_headers_drop_the_lead_rule_and_short_labels(cols: int) -> None:
+    """Narrow headers keep content, not decorative rule characters."""
+    text = _render(
+        [_tool("c0", "grep", {"pattern": "jev"})],
+        todos=[{"content": "verify", "status": "pending"}],
+        max_cols=cols,
+    )
+    lines = text.splitlines()
+    assert lines[0].startswith("TODO ")
+    assert "──── TODO" not in text  # no lead rule before the label
+    assert "completed ·" not in text
+    assert "0 done" in text
+    tools_header = next(ln for ln in lines if ln.startswith("TOOLS "))
+    assert tools_header.rstrip().endswith("1 calls")
+    assert all(len(ln) <= cols for ln in lines)
+
+
+def test_compact_files_pane_uses_short_label() -> None:
+    """`WORKSPACE CHANGES` becomes `FILES` so the narrow header stays useful."""
+    text = _compact_render()
+    assert "FILES " in text
+    assert FILES_HEADER not in text
+    assert "3 files" not in text  # compact counter keeps the leading number
+
+
+def test_compact_layout_drops_blank_separators_and_leading_blank() -> None:
+    """Every row of a compact card carries content."""
+    text = _compact_render()
+    lines = text.splitlines()
+    assert lines and lines[0].startswith("TODO ")
+    assert all(ln.strip() for ln in lines)
+
+
+def test_compact_layout_keeps_pane_reading_order() -> None:
+    """Compact cards still stack todo → thinking → tools → files."""
+    lines = _compact_render().splitlines()
+    headers = [ln.split(" ")[0] for ln in lines if " " in ln and ln.split(" ")[0].isupper()]
+    assert headers == ["TODO", "ACTIVITY", "TOOLS", "FILES"]
+
+
+def test_compact_preview_caps_reduce_rows() -> None:
+    """Narrow terminals show fewer tool and file rows, with an overflow line."""
+    rows = [_tool(f"c{i}", "grep", {"pattern": f"p{i}"}) for i in range(6)]
+    text = _render(rows, max_cols=40)
+    assert "+3 more tools" in text
+    assert text.count("Grep(") == 3
+
+
+def test_compact_reasoning_window_is_shorter() -> None:
+    """The thinking window shows fewer rows so the card stays scannable."""
+    lines = [f"thought-{i}" for i in range(12)]
+    text = _render([], reasoning="\n".join(lines), max_cols=40)
+    shown = [ln for ln in text.splitlines() if "thought-" in ln]
+    assert len(shown) == 6
+    assert "thought-11" in text
+    assert "thought-5" not in text
+
+
+@pytest.mark.parametrize("cols", [60, 80, 96, None])
+def test_wide_layout_keeps_full_chrome(cols: int | None) -> None:
+    """At/above the threshold the original header and separators remain."""
+    text = _render(
+        [_tool("c0", "grep", {"pattern": "jev"})],
+        todos=[{"content": "verify", "status": "pending"}],
+        max_cols=cols,
+    )
+    assert "──── TODO " in text
+    assert "0 completed ·" in text
+    assert text.startswith("\n")
+
+
+def test_compact_header_fits_extremely_narrow_width() -> None:
+    """Even a 12-column budget never wraps or overflows the header."""
+    text = _render([_tool("c0", "grep", {"pattern": "jev"})], max_cols=12)
+    for ln in text.splitlines():
+        assert len(ln) <= 12

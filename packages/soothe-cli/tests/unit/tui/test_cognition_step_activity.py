@@ -120,6 +120,8 @@ def test_step_activity_tree_shows_collapsed_tool_overflow() -> None:
         foreground="f",
         accent="a",
         success="s",
+        secondary="p",
+        primary="b",
         warning="w",
         card_border="b",
     )

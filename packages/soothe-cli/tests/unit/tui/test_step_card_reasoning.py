@@ -63,8 +63,8 @@ def test_render_reasoning_section_appears_after_todo() -> None:
         todos=[{"content": "Read file", "status": "pending"}],
     )
     text = str(content)
-    thinking_pos = text.find("──── thinking")
-    todo_pos = text.find("──── todo")
+    thinking_pos = text.find("ACTIVITY")
+    todo_pos = text.find("TODO")
     assert thinking_pos >= 0
     assert todo_pos >= 0
     assert todo_pos < thinking_pos
@@ -84,7 +84,7 @@ def test_render_reasoning_section_content_shown() -> None:
         reasoning="Let me analyze the code.",
     )
     text = str(content)
-    assert "──── thinking" in text
+    assert "ACTIVITY" in text
     assert "Let me analyze the code." in text
 
 
@@ -353,8 +353,8 @@ def test_render_reasoning_with_tools_section_ordering() -> None:
         reasoning="I need to read the file first.",
     )
     text = str(content)
-    thinking_pos = text.find("──── thinking")
-    tools_pos = text.find("──── tools")
+    thinking_pos = text.find("ACTIVITY")
+    tools_pos = text.find("TOOLS")
     assert thinking_pos >= 0
     assert tools_pos >= 0
     assert thinking_pos < tools_pos
