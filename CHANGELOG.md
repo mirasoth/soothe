@@ -7,42 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.14] - 2026-12-12
+
 ### Added
 
-- Add `background_process_gc` daemon config to periodically remove stale `run_background` markers and tune the cancel-drain grace.
-- `/context` now shows a moderate-sized Context Engine view with an abbreviated ledger message list (ids, kinds, statuses, previews), goal dependency edges, and status labels; press `L` to focus the ledger pane.
-- `/tasks` opens a background-task panel listing scheduled cron jobs and daemon loops with live polling, next/last run, linked loop, goal count and duration; `↑/↓` navigate, `R` refreshes, `C` cancels the selected cron job, `Esc` closes.
-- The new `task_snapshot` RPC projects cron jobs and loops into one operator-facing read model (`daemon_id`, `generated_at`, `tasks`, `totals`); every source failure degrades to an empty section instead of failing the RPC.
-- Goal boundaries now record real telemetry — `duration_ms` and `tokens_used` are populated at commit time and surfaced by `/goals` (`duration · tokens`).
+- Add `background_process_gc` daemon config to reap stale `run_background` markers and tune the cancel-drain grace.
+- Add `/context` Context Engine view with an abbreviated ledger, goal dependency edges and status labels; press `L` to focus the ledger pane.
+- Add `/tasks` background-task panel for cron jobs and daemon loops with live polling, next/last run, linked loop, goal count and duration; `↑/↓` navigate, `R` refreshes, `C` cancels, `Esc` closes.
+- Add `task_snapshot` RPC projecting cron jobs and loops into one read model, with each source degrading to an empty section on failure.
+- Show real `duration_ms` and `tokens_used` telemetry for goal boundaries in `/goals`.
 
 ### Changed
 
-- Cancel now terminates `run_background` process groups in one batched grace window, so cancel latency no longer scales with the number of running commands.
-- Step-card activity panes now stack as todo → thinking → tools → files, so reasoning reads directly under the progress readout.
-- The TUI no longer re-enables iTerm2's cursor guide on exit, so quitting it no longer turns on the highlighted cursor line.
-- Shutdown drains every background task set through a tracked registry (periodic loops, auto-resume release, per-client dispatch tasks, cancel-orchestrator tasks, loop-seq persist tasks) plus outstanding Feishu channel tasks.
-- `docs/wiki/deployment/scaling.md` now states what is and is not shared between daemon replicas (live event bus, stream replay buffer, turn admission and cancel orchestration are process-local), documents the cron double-dispatch hazard, and replaces the round-robin multi-node guidance with single-daemon or per-loop sharded topologies.
-- The `follow_on` handoff signal no longer carries `interaction_mode`; clients read `origin_mode` and send `as_mode` when confirming.
+- Cancel `run_background` process groups in one batched grace window, so cancel latency no longer scales with the number of running commands.
+- Stack step-card activity panes as todo → thinking → tools → files, and keep the iTerm2 cursor guide off after TUI exit.
+- Drain every background task set and outstanding Feishu channel tasks on shutdown through a tracked registry.
+- Document what daemon replicas do and do not share in `docs/wiki/deployment/scaling.md`, including the cron double-dispatch hazard and single-daemon or per-loop sharded topologies.
+- Read `origin_mode` and send `as_mode` for `follow_on` handoffs instead of carrying `interaction_mode` on the signal.
+- Raise the `soothe-nano` floor to `>=2.1.15` and the `pillow` ceiling to `<14.0.0`, resolving `pillow` 13.0.0 for the workspace.
 
 ### Fixed
 
-- Protect the live daemon on non-default WebSocket ports and reject forged or incomplete `run_background` ownership sidecars before signalling any process group.
-- Recurring cron jobs reschedule at the goal boundary of the turn they dispatched (they previously fired once per daemon process because the boundary callback had no caller and only pending rows were selected).
-- `cron_cancel` now propagates to the dispatched loop: running jobs enter `cancelling`, the loop's active turn is interrupted, and the row finalizes when the turn ends. Dispatch records `last_loop_id`, and stale `cancelling` rows left by a crashed daemon are finalized on start.
-- Typing `go on` after answering a follow-on handoff no longer fails with "Agent error. Invalid params" — the `loop_follow_on` notification is now a registered wire method, and stray protocol error replies are discarded at turn start instead of killing the next turn.
-- The `daemon_info` RPC now passes protocol validation, so client restart detection works again.
-- Answering a clarification, resuming an interrupted turn, or recovering from a daemon crash now keeps the goal's own interaction mode, so an `ask` or `plan` goal can no longer resume in agent mode and start editing files.
-- `ask` goals now stop at the read-only boundary in routing as well, and a `plan` goal with a wired-subagent intent still goes through plan review instead of executing directly.
-- Switching the clarification mode mid-goal is refused while the goal runs in `plan` or `ask`, so a read-only goal keeps its protection.
-- A follow-on handoff waiting for confirmation now survives a daemon restart; it is dropped only when confirmed, dismissed, or replaced by a newer handoff.
-- A goal parked on an unanswered question no longer hands off an execution goal while its question is still open.
-- Confirming "Draft a plan" in the follow-up bar now labels the attached turn as plan mode instead of inheriting the composer mode.
-- Goal-completion report cards are deduplicated structurally (report phase + turn flag) instead of by text-prefix comparison, so a lookalike assistant body can no longer suppress a report.
-- Confirming a parked follow-on handoff ("Draft a plan" / "Execute in agent mode") now attaches the TUI to the daemon-owned continuation turn, so the plan step streams live instead of surfacing only after the next prompt. A confirm the daemon did not accept keeps the follow-up bar mounted for retry instead of flipping the mode badge for a turn that never ran.
-- Plan-mode approve no longer strands the session in plan mode: a fresh turn used to re-hydrate the previous turn's parked plan review, route straight back into `await_clarification` and re-emit the review forever, so no answer was ever consumed. A new (non-resume) turn now starts with an empty relay inbox.
-- A plan review re-emitted after a turn/worker boundary keeps its plan body (it is now carried on the clarification request metadata), so the client no longer drops a body-less review event and leaves the loop parked with no decision surface.
-- The follow-up bar defaults to "Execute in agent mode" for a handoff that already carries an approved plan, confirming "Draft a plan" no longer sticks the composer in plan mode for later prompts, and the daemon falls back to the handoff's declared mode when a client omits `as_mode`.
-- A plan-review or tool-approval decision submitted while a turn is still running is queued and sent as soon as the turn goes idle, instead of being re-armed with a warning and silently lost.
+- Protect the live daemon on non-default WebSocket ports and reject forged or incomplete `run_background` ownership sidecars before signalling a process group.
+- Reschedule recurring cron jobs at the goal boundary of the turn they dispatched, and propagate `cron_cancel` to the dispatched loop.
+- Pass protocol validation in `daemon_info` so client restart detection works again.
+- Keep a goal's own `ask`/`plan`/agent interaction mode across clarifications, resumes and crash recovery, and refuse mid-goal mode switches on read-only goals.
+- Survive daemon restarts with a pending follow-on handoff, and attach confirmed handoffs to the daemon-owned continuation turn so the plan step streams live.
+- Stop plan-mode approve from re-hydrating a stale plan review, and keep the plan body when a review is re-emitted after a turn or worker boundary.
+- Queue plan-review and tool-approval decisions submitted while a turn runs, sending them as soon as the turn goes idle.
+- Strip Python stack traces from TUI error surfaces, keeping only the prose and final exception line; the full trace stays in the daemon log.
+- Mount one error banner per distinct `fatal_error` message per turn, and deduplicate goal-completion report cards structurally instead of by text prefix.
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.4.13...v1.4.14
 
 ## [1.4.13] - 2026-12-08
 
