@@ -15,6 +15,8 @@ if TYPE_CHECKING:
     from textual.timer import Timer
     from textual.worker import Worker
 
+    from soothe_cli.config import CLIConfig
+    from soothe_cli.runtime.transport.session import TuiDaemonSession
     from soothe_cli.tui.skills.load import ExtendedSkillMetadata
     from soothe_cli.tui.textual_adapter import TextualUIAdapter
 
@@ -160,7 +162,7 @@ class SootheApp(
     class DaemonReady(Message):
         """Posted by the background daemon-connect worker on success."""
 
-        def __init__(self, session: Any, status_event: dict[str, Any]) -> None:  # noqa: D107, ANN401
+        def __init__(self, session: TuiDaemonSession, status_event: dict[str, Any]) -> None:  # noqa: D107
             super().__init__()
             self.session = session
             self.status_event = status_event
@@ -168,7 +170,7 @@ class SootheApp(
     def __init__(
         self,
         *,
-        daemon_config: Any,
+        daemon_config: CLIConfig,
         assistant_id: str | None = None,
         cwd: str | Path | None = None,
         resume_loop_id: str | None = None,
@@ -206,7 +208,7 @@ class SootheApp(
 
         self._daemon_config = daemon_config
 
-        self._daemon_session: Any | None = None
+        self._daemon_session: TuiDaemonSession | None = None
 
         self._daemon_skills_wire: list[dict[str, Any]] = []
         """Cached ``skills_list_response`` rows when the TUI uses ``TuiDaemonSession``."""
@@ -398,8 +400,8 @@ class SootheApp(
         """Exit with Soothe shutdown prep.
 
         `App.exit` appears before `_MessagesMixin` in the MRO, so this
-        delegate ensures custom teardown (worker cancel, stats merge, iTerm2
-        restore) runs for every quit path.
+        delegate ensures custom teardown (worker cancel, stats merge) runs for
+        every quit path.
         """
         _MessagesMixin.exit(self, result=result, return_code=return_code, message=message)
 

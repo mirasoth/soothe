@@ -21,8 +21,8 @@ STEP_CARD_FILE_EDIT_PREVIEW_COUNT: Final[int] = 5
 STEP_CARD_REASONING_PREVIEW_LINES: Final[int] = 15
 
 # --- Step card activity panes (embedded windows, not a nested tree) ---
-# Panes always stack vertically in one column (todo → tools → files →
-# thinking) at every terminal width: a single column keeps the reading order
+# Panes always stack vertically in one column (todo → thinking → tools →
+# files) at every terminal width: a single column keeps the reading order
 # stable and avoids re-flowing the card when the terminal is resized.
 
 # Leading rule characters before a pane label (`──── tools ──── 22 · ⚠1`).

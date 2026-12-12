@@ -213,7 +213,7 @@ def test_file_edit_always_shows_branch_with_action_path_deltas() -> None:
 
 
 def test_section_order_todo_tools_fileedit() -> None:
-    """Render order: tools → todo → files."""
+    """Render order: todo → tools → files."""
     rows = [
         StepToolRow(
             tool_call_id="FE_01:s:grep:0",

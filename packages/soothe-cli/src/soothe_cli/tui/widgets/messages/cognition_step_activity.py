@@ -863,7 +863,7 @@ class StepCardStatusLine:
 # ---------------------------------------------------------------------------
 #
 # A step card's activity is rendered as stacked *panes*
-# (`tools`, `todo`, `files`, `thinking`). Each pane is a bounded viewport:
+# (`todo`, `thinking`, `tools`, `files`). Each pane is a bounded viewport:
 #
 #   ──── tools ────────────────────────────────────────────── 22 · ⚠1 ────
 #     ✓ Grep(jev, output_mode=files_with_matches)                    0.6s
@@ -1053,7 +1053,7 @@ def _pane_content(rows: list[list[tuple[str, str]]]) -> Content:
 
 
 class StepActivityTree:
-    """Pure render: activity panes (tools / todo / files / thinking).
+    """Pure render: activity panes (todo / thinking / tools / files).
 
     Each pane is a bounded viewport rendered as flat rows beneath a
     lightweight colored header rule::
@@ -1102,7 +1102,7 @@ class StepActivityTree:
     ) -> Content:
         """Render the step card activity body as one vertical column of panes.
 
-        Panes always stack in reading order (todo → tools → files → thinking)
+        Panes always stack in reading order (todo → thinking → tools → files)
         at every terminal width; `max_cols` only bounds line width (rows are
         truncated, never wrapped) and falls back to a 100-column budget when
         `None` (pure-render tests / unmounted widgets). A single column keeps
@@ -1188,6 +1188,46 @@ class StepActivityTree:
                         counter=f"{done}/{len(todo_items)}",
                     )
                 )
+
+        # --- thinking pane -------------------------------------------------
+        thinking_lines: list[PaneLine] = []
+        if reasoning_text:
+            # Plain text window (no bullets, no per-line cap): the pane shows
+            # the latest lines verbatim so reasoning reads as a contiguous
+            # draft. Lines wider than the pane hard-wrap across rows instead
+            # of truncating, so reasoning content is never dropped.
+            shown_lines: list[str] = []
+            for ln in reasoning_text.splitlines():
+                stripped = ln.strip()
+                if not stripped:
+                    continue
+                shown_lines.append(stripped)
+            tone = _thinking_tone(colors)
+            pane_width = max_cols if max_cols and max_cols > 0 else 100
+            body_width = pane_width - 2  # "  " indent prefix
+            # Wrap every source line first, then keep the tail by rendered
+            # rows so wrapped continuations count against the window budget.
+            rendered: list[str] = []
+            for ln in shown_lines:
+                rendered.extend(wrap_to_width(ln, body_width))
+            tail_chunks = rendered[-reasoning_preview_lines:] if reasoning_preview_lines > 0 else []
+            for chunk in tail_chunks:
+                thinking_lines.append(
+                    PaneLine(
+                        segs=[
+                            ("  ", theme.SECONDARY_TEXT_STYLE),
+                            (chunk, tone),
+                        ]
+                    )
+                )
+        if thinking_lines:
+            panes.append(
+                ActivityPane(
+                    label="thinking",
+                    color=colors.muted,
+                    lines=thinking_lines,
+                )
+            )
 
         # --- tools pane ----------------------------------------------------
         tool_lines: list[PaneLine] = []
@@ -1348,46 +1388,6 @@ class StepActivityTree:
                     color=colors.warning,
                     lines=files_lines,
                     counter=stats,
-                )
-            )
-
-        # --- thinking pane -------------------------------------------------
-        thinking_lines: list[PaneLine] = []
-        if reasoning_text:
-            # Plain text window (no bullets, no per-line cap): the pane shows
-            # the latest lines verbatim so reasoning reads as a contiguous
-            # draft. Lines wider than the pane hard-wrap across rows instead
-            # of truncating, so reasoning content is never dropped.
-            shown_lines: list[str] = []
-            for ln in reasoning_text.splitlines():
-                stripped = ln.strip()
-                if not stripped:
-                    continue
-                shown_lines.append(stripped)
-            tone = _thinking_tone(colors)
-            pane_width = max_cols if max_cols and max_cols > 0 else 100
-            body_width = pane_width - 2  # "  " indent prefix
-            # Wrap every source line first, then keep the tail by rendered
-            # rows so wrapped continuations count against the window budget.
-            rendered: list[str] = []
-            for ln in shown_lines:
-                rendered.extend(wrap_to_width(ln, body_width))
-            tail_chunks = rendered[-reasoning_preview_lines:] if reasoning_preview_lines > 0 else []
-            for chunk in tail_chunks:
-                thinking_lines.append(
-                    PaneLine(
-                        segs=[
-                            ("  ", theme.SECONDARY_TEXT_STYLE),
-                            (chunk, tone),
-                        ]
-                    )
-                )
-        if thinking_lines:
-            panes.append(
-                ActivityPane(
-                    label="thinking",
-                    color=colors.muted,
-                    lines=thinking_lines,
                 )
             )
 

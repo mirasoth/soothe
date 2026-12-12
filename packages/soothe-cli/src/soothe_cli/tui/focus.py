@@ -31,7 +31,10 @@ import time
 from contextlib import suppress
 from enum import IntEnum
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from soothe_cli.tui.app._app import SootheApp
 
 __all__ = ["FocusCoordinator", "FocusPriority"]
 
@@ -94,7 +97,7 @@ class _PendingRequest:
 class FocusCoordinator:
     """Single arbiter for automatic keyboard focus within one app instance."""
 
-    def __init__(self, app: Any) -> None:  # noqa: ANN401
+    def __init__(self, app: SootheApp) -> None:
         self._app = app
         self._pending: _PendingRequest | None = None
         self._deadline_timer: Any | None = None

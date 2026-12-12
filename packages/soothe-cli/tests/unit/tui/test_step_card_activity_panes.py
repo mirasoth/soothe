@@ -3,8 +3,8 @@
 Covers:
     - Pane headers replace the old nested section tree and carry counters.
     - Consecutive identical tool calls collapse into `×N`.
-    - Panes always stack in one vertical column (tools → todo → files →
-      thinking) at every width — no side-by-side grid.
+    - Panes always stack in one vertical column (todo → thinking → tools →
+      files) at every width — no side-by-side grid.
     - Failures are counted in the tools pane header.
     - Rows are flat (no deeper indentation than the pane header) with a
       right-aligned meta column.
@@ -189,9 +189,9 @@ def test_panes_stack_in_one_column_at_every_width(cols: int | None) -> None:
     # Four panes, four header lines, each on its own row (never side by side).
     assert len(header_lines) == 4
     assert TODO_HEADER in lines[header_lines[0]]
-    assert TOOLS_HEADER in lines[header_lines[1]]
-    assert FILES_HEADER in lines[header_lines[2]]
-    assert THINKING_HEADER in lines[header_lines[3]]
+    assert THINKING_HEADER in lines[header_lines[1]]
+    assert TOOLS_HEADER in lines[header_lines[2]]
+    assert FILES_HEADER in lines[header_lines[3]]
 
 
 def test_adjacent_panes_are_separated_by_a_blank_line() -> None:

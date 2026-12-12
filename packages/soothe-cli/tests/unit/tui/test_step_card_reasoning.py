@@ -47,8 +47,8 @@ def test_has_task_activity_body_false_with_whitespace_reasoning() -> None:
 def test_render_reasoning_section_appears_after_todo() -> None:
     """The thinking pane header appears after the todo pane header.
 
-    Pane order follows information value: todo, tools, files, thinking — the
-    reasoning draft is last because it is the lowest-density pane.
+    Pane order follows information value: todo, thinking, tools, files — the
+    reasoning draft sits next to the progress readout, above tool activity.
     """
     content = StepActivityTree.render(
         step_id="s1",
@@ -328,7 +328,7 @@ def test_render_reasoning_skips_empty_lines() -> None:
 
 
 def test_render_reasoning_with_tools_section_ordering() -> None:
-    """The thinking pane appears after the tools pane when both are present."""
+    """The thinking pane appears before the tools pane when both are present."""
     from soothe_cli.tui.widgets.messages.cognition_step_activity import StepToolRow
 
     index = StepRowIndex(
@@ -357,7 +357,7 @@ def test_render_reasoning_with_tools_section_ordering() -> None:
     tools_pos = text.find("──── tools")
     assert thinking_pos >= 0
     assert tools_pos >= 0
-    assert tools_pos < thinking_pos
+    assert thinking_pos < tools_pos
 
 
 def test_append_reasoning_delta_from_subgraph_namespace() -> None:

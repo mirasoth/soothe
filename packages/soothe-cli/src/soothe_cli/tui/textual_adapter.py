@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
     from langchain_core.runnables import RunnableConfig
 
+    from soothe_cli.runtime.transport.session import TuiDaemonSession
+
     class _SeedLoopTokenFromCheckpointCallback(Protocol):
         def __call__(self, total: int, *, approximate: bool = False) -> None: ...
 
@@ -534,7 +536,7 @@ def _clear_adapter_step_tool_registry(
 
 def _stream_end_pending_error_message(
     adapter: TextualUIAdapter,
-    daemon_session: Any,  # noqa: ANN401  # TuiDaemonSession
+    daemon_session: TuiDaemonSession,
 ) -> str:
     """Choose a user-visible label when the stream ends with in-flight steps."""
     from soothe_cli.cli.execution.daemon_errors import (
@@ -2388,7 +2390,7 @@ async def _replace_stale_offloading_spinner(
     )
 
 
-def _loop_id_for_remote_state(config: RunnableConfig, daemon_session: Any) -> str:
+def _loop_id_for_remote_state(config: RunnableConfig, daemon_session: TuiDaemonSession) -> str:
     """Resolve checkpoint thread id for daemon `loop_state_*` RPCs.
 
     Prefer `configurable.thread_id` from the stream config; fall back to the
@@ -2714,7 +2716,7 @@ async def _handle_interrupt_cleanup(
     *,
     adapter: TextualUIAdapter,
     config: RunnableConfig,
-    daemon_session: Any,  # noqa: ANN401  # TuiDaemonSession
+    daemon_session: TuiDaemonSession,
     pending_text_by_namespace: dict[tuple, str],
     turn_stats: SessionStats,
     start_time: float,
@@ -2831,7 +2833,7 @@ async def _persist_loop_token_total(
     config: RunnableConfig,
     tokens: int,
     *,
-    daemon_session: Any,  # noqa: ANN401  # TuiDaemonSession
+    daemon_session: TuiDaemonSession,
 ) -> None:
     """Best-effort persist of accumulated loop token usage into remote loop state."""
     try:
@@ -2850,7 +2852,7 @@ async def _report_and_persist_tokens(
     adapter: TextualUIAdapter,
     config: RunnableConfig,
     *,
-    daemon_session: Any,  # noqa: ANN401  # TuiDaemonSession
+    daemon_session: TuiDaemonSession,
     shield: bool = False,
     approximate: bool = False,
     turn_stats: SessionStats | None = None,
@@ -3015,7 +3017,7 @@ async def _flush_assistant_text_ns(
 
 def _snapshot_turn_event_stats(
     ev_stats: TurnEventStats,
-    daemon_session: Any,  # noqa: ANN401
+    daemon_session: TuiDaemonSession,
 ) -> TurnEventStats:
     """Return turn + daemon transport counters without mutating `ev_stats`."""
     snapshot = TurnEventStats()
@@ -3037,7 +3039,7 @@ def _warn_inbound_dropped(ev_stats: TurnEventStats) -> None:
 def _log_goal_completed_event_stats(
     ev_stats: TurnEventStats,
     turn_stats: SessionStats,
-    daemon_session: Any,  # noqa: ANN401
+    daemon_session: TuiDaemonSession,
     *,
     status: str,
     goal_progress: str,
@@ -3064,7 +3066,7 @@ def _log_goal_completed_event_stats(
 def _log_turn_event_stats(
     ev_stats: TurnEventStats,
     turn_stats: SessionStats,
-    daemon_session: Any,  # noqa: ANN401
+    daemon_session: TuiDaemonSession,
 ) -> None:
     """Merge daemon-side counters and emit final turn summary to `cli.log`."""
     snapshot = _snapshot_turn_event_stats(ev_stats, daemon_session)
@@ -3327,7 +3329,7 @@ async def execute_task_textual(
     image_tracker: MediaTracker | None = None,
     context: CLIContext | None = None,
     *,
-    daemon_session: Any,  # noqa: ANN401  # TuiDaemonSession
+    daemon_session: TuiDaemonSession,
     sandbox_type: str | None = None,
     workspace: str | None = None,
     turn_stats: SessionStats | None = None,

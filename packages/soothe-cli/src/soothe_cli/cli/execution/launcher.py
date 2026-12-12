@@ -1,17 +1,21 @@
 """TUI execution mode."""
 
+from __future__ import annotations
+
 import asyncio
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import typer
 from soothe_client import protocol1_rpc, websocket_url_from_config
 
 from soothe_cli.config import CLIConfig
 
+if TYPE_CHECKING:
+    from soothe_cli.tui.app._types import AppResult
+
 # Module-level storage for the last TUI result (for post-exit tip display)
-# Use Any to avoid circular import issues at module load time
-_last_app_result: Any = None
+_last_app_result: AppResult | None = None
 
 # Loop statuses that cannot be resumed. The live loop-checkpoint vocabulary is
 # ``created`` / ``idle`` / ``running`` — all resumable, since ``idle`` is the
@@ -22,7 +26,7 @@ _UNRESUMABLE_STATUSES: frozenset[str] = frozenset(
 )
 
 
-def get_last_app_result() -> Any:
+def get_last_app_result() -> AppResult | None:
     """Return the result from the most recent TUI run.
 
     Returns:

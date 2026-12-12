@@ -10,11 +10,14 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from soothe_cli._version import CHANGELOG_URL, DOCS_URL
 from soothe_cli.tui.app._terminal import init_terminal_integration
 from soothe_cli.tui.app._types import AppResult
+
+if TYPE_CHECKING:
+    from soothe_cli.config import CLIConfig
 
 _COMMAND_URLS: dict[str, str] = {
     "/changelog": CHANGELOG_URL,
@@ -26,7 +29,7 @@ _COMMAND_URLS: dict[str, str] = {
 
 async def run_textual_app(
     *,
-    daemon_config: Any,  # noqa: ANN401
+    daemon_config: CLIConfig,
     assistant_id: str | None = None,
     cwd: str | Path | None = None,
     resume_loop_id: str | None = None,
@@ -69,7 +72,7 @@ async def run_textual_app(
 
 
 def run_textual_tui(
-    config: Any,  # noqa: ANN401
+    config: CLIConfig,
     resume_loop_id: str | None = None,
     initial_prompt: str | None = None,
 ) -> AppResult:
