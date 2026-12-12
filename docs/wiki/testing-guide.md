@@ -473,7 +473,16 @@ This runs:
 
 # Dependency validation only
 ./scripts/verify_finally.sh --deps
+
+# Ignore a green cache hit and run the full suite
+./scripts/verify_finally.sh --force
 ```
+
+A successful run is cached in `.git/verify_finally/last-green` keyed by a
+fingerprint of the tree and tool versions. If nothing changed since that green
+run, the script prints a short `cache` section and exits green — no need to
+force a verbose re-run. `--quick` and `--deps` greens are cached separately and
+do not satisfy a full-run gate.
 
 ### CI/CD Pipeline
 
@@ -686,6 +695,7 @@ pytest -m slow
 | `./scripts/verify_finally.sh` | Full verification (format + lint + tests) |
 | `./scripts/verify_finally.sh --fix` | Auto-fix issues |
 | `./scripts/verify_finally.sh --quick` | Quick check (skip tests) |
+| `./scripts/verify_finally.sh --force` | Bypass the green-run cache |
 | `pytest -v <test_file>` | Verbose test output |
 | `pytest -m <marker>` | Run tests by marker |
 | `pytest -k <pattern>` | Run tests matching pattern |

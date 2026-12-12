@@ -155,6 +155,13 @@ cd - && ./scripts/verify_finally.sh
 | `--quick` | Skip tests (format + lint only) |
 | `--fix` | Auto-fix formatting and linting, then re-check |
 | `--deps` | Dependency/boundary validation only |
+| `--force` | Ignore a green cache hit and run the full suite |
+
+A successful run is cached in `.git/verify_finally/last-green`, keyed by a
+fingerprint of the tree and tool versions. On an unchanged tree the script
+prints a short `cache` section and exits green — do not force a verbose re-run.
+Cache keys are mode-specific: a `--quick`/`--deps` green does not satisfy the
+full-run gate.
 
 All checks must pass: zero lint errors, all unit tests green (900+). Do not
 stop at a failing run — fix the implementation, not the test expectations

@@ -4,7 +4,7 @@
 
 **Soothe** — a goal-driven orchestration framework for 24/7 autonomous agents. Extends `deepagents` with durable planning, reentrant loop state, and remote agent interop across a one-way monorepo dependency DAG.
 
-**Read the rules files below before any non-trivial change.** Substantial work requires a design doc; minor changes follow commit/PR context. Run `./scripts/verify_finally.sh` before every commit. When in doubt, stop and ask.
+**Read the rules files below before any non-trivial change.** Substantial work requires a design doc; minor changes follow commit/PR context. Run `./scripts/verify_finally.sh` before every commit; an unchanged tree yields a short cached green — do not force a verbose re-run. When in doubt, stop and ask.
 
 ---
 
@@ -33,12 +33,13 @@
 | 17 | Docstrings (MUST) | [code-style.md](.agents/rules/code-style.md) |
 | 18 | Comment Hygiene (MUST) | [code-style.md](.agents/rules/code-style.md) |
 | 19 | Dead Code & Legacy Removal (MUST) | [development-process.md](.agents/rules/development-process.md) |
+| 20 | Commit Splitting (MUST) | [development-process.md](.agents/rules/development-process.md) |
 
 ## 📁 Rules Files
 
 | File | Contents |
 |------|----------|
-| [development-process.md](.agents/rules/development-process.md) | Design docs, ecosystem-first, test location, verification, cleanse→verify→fix, dead code removal, workflow |
+| [development-process.md](.agents/rules/development-process.md) | Design docs, ecosystem-first, test location, verification, commit splitting, cleanse→verify→fix, dead code removal, workflow |
 | [package-boundaries.md](.agents/rules/package-boundaries.md) | DAG, placement table, import allow/deny, hard bans, API exposure |
 | [code-style.md](.agents/rules/code-style.md) | Terminology, no keyword heuristics, docstrings, comment hygiene, code style |
 | [persistence-and-loops.md](.agents/rules/persistence-and-loops.md) | Unified persistence backend, reentrant loop state |

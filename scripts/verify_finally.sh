@@ -15,8 +15,12 @@
 # 7. Wiki CHANGELOG sync (root CHANGELOG.md → docs/wiki/changelog.md)
 # 8. Unit tests (all packages, parallel execution)
 #
+# A successful run is recorded in .git/verify_finally/last-green keyed by a
+# fingerprint of the tree + tool versions. An unchanged tree short-circuits to
+# a short cached result; --force always runs the full suite.
+#
 # Exit codes:
-#   0 - All checks passed
+#   0 - All checks passed (or a green run already covered this tree)
 #   1 - One or more checks failed
 #
 # ⚠️  MUST APPLY: Run this script before every commit!
@@ -26,10 +30,11 @@
 # maintaining code quality and preventing regressions.
 #
 # Usage:
-#   ./scripts/verify_finally.sh              # Run all checks
+#   ./scripts/verify_finally.sh              # Run all checks (or reuse a green cache hit)
 #   ./scripts/verify_finally.sh --fix        # Auto-fix formatting and linting issues
 #   ./scripts/verify_finally.sh --quick      # Skip tests (format + lint only)
 #   ./scripts/verify_finally.sh --deps       # Dependency validation only
+#   ./scripts/verify_finally.sh --force      # Ignore the cache and run the full suite
 #
 # Integration with git hooks (optional):
 #   You can add this to your pre-commit hook to run automatically:
@@ -75,6 +80,12 @@ VENV_PYTHON="${WORKSPACE_ROOT}/.venv/bin/python"
 VENV_RUFF="${WORKSPACE_ROOT}/.venv/bin/ruff"
 VENV_VULTURE="${WORKSPACE_ROOT}/.venv/bin/vulture"
 
+# Green-run cache: a recorded successful run is reused when the verification
+# fingerprint (tracked/untracked source, configs, script, tool versions) is
+# unchanged. Stored inside .git so it never dirties the working tree.
+VERIFY_CACHE_DIR="${WORKSPACE_ROOT}/.git/verify_finally"
+VERIFY_CACHE_FILE="${VERIFY_CACHE_DIR}/last-green"
+
 # Report tests taking longer than this (seconds), or with no pytest output (hang).
 SLOW_TEST_THRESHOLD_SEC=60
 
@@ -82,6 +93,7 @@ SLOW_TEST_THRESHOLD_SEC=60
 AUTO_FIX=false
 SKIP_TESTS=false
 DEPS_ONLY=false
+FORCE_VERIFY=false
 
 for arg in "$@"; do
   case $arg in
@@ -97,6 +109,10 @@ for arg in "$@"; do
     DEPS_ONLY=true
     shift
     ;;
+  --force)
+    FORCE_VERIFY=true
+    shift
+    ;;
   --help)
     echo "Usage: $0 [OPTIONS]"
     echo ""
@@ -104,6 +120,7 @@ for arg in "$@"; do
     echo "  --fix     Auto-fix formatting and linting issues"
     echo "  --quick   Skip tests (format + lint only)"
     echo "  --deps    Dependency validation only (skip format/lint/tests)"
+    echo "  --force   Ignore a green cache hit and run the full suite"
     echo "  --help    Show this help message"
     exit 0
     ;;
@@ -405,6 +422,55 @@ _collect_failures_file() {
   while IFS='|' read -r entry_pkg entry_test entry_reason; do
     FAILED_TEST_ENTRIES+=("${entry_pkg}|${entry_test}|${entry_reason}")
   done <"$failures_file"
+}
+
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# GREEN-RUN CACHE
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# Hash everything that can change verification results: the git index (staged
+# content), the working tree (tracked + untracked source/config, excluding
+# caches and build output), this script, and the pinned tool versions.
+_verify_cache_tree() {
+  git ls-files -s | LC_ALL=C sort -k4
+  git ls-files -z --cached --others --exclude-standard \
+    -- . ':!dist' ':!client' ':!docs/wiki/changelog.md' \
+    | xargs -0 sha1sum 2>/dev/null \
+    | sed "s|  ${WORKSPACE_ROOT}/||" \
+    | LC_ALL=C sort -k2
+}
+
+_verification_fingerprint() {
+  cd "$WORKSPACE_ROOT" || return 1
+  {
+    _verify_cache_tree
+    printf 'script|'
+    sha1sum "$WORKSPACE_ROOT/scripts/verify_finally.sh" | cut -d' ' -f1
+    printf 'tools|'
+    "${VENV_RUFF}" --version </dev/null 2>/dev/null
+    "${VENV_VULTURE}" --version </dev/null 2>/dev/null
+    "${VENV_PYTHON}" -c 'import pytest, sys; print(pytest.__version__, sys.version)' </dev/null 2>/dev/null
+  } | sha1sum | cut -d' ' -f1
+}
+
+# Args: $1 = fingerprint, $2 = mode (full/quick/deps)
+_verify_cache_mode() {
+  local fingerprint="$1" mode="$2"
+  local cached_mode cached_fingerprint
+  if [ ! -f "$VERIFY_CACHE_FILE" ]; then
+    return 1
+  fi
+  IFS='|' read -r cached_fingerprint cached_mode <"$VERIFY_CACHE_FILE"
+  if [ "$cached_fingerprint" = "$fingerprint" ] && [ "$cached_mode" = "$mode" ]; then
+    return 0
+  fi
+  return 1
+}
+
+_record_green_run() {
+  local fingerprint="$1" mode="$2"
+  mkdir -p "$VERIFY_CACHE_DIR"
+  printf '%s|%s\n' "$fingerprint" "$mode" >"$VERIFY_CACHE_FILE"
 }
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1338,10 +1404,38 @@ cd "$WORKSPACE_ROOT"
 
 echo -e "${BOLD}verify_finally${NC} — pre-commit checks"
 
+if $AUTO_FIX || $FORCE_VERIFY; then
+  VERIFY_FINGERPRINT=""
+  print_note "full run requested (--fix/--force); cache bypassed"
+else
+  VERIFY_FINGERPRINT="$(_verification_fingerprint)"
+  if $DEPS_ONLY; then
+    VERIFY_MODE="deps"
+  elif $SKIP_TESTS; then
+    VERIFY_MODE="quick"
+  else
+    VERIFY_MODE="full"
+  fi
+  if _verify_cache_mode "$VERIFY_FINGERPRINT" "$VERIFY_MODE"; then
+    print_section "cache"
+    print_ok "green run already covers this exact tree — nothing to verify"
+    print_note "fingerprint: ${VERIFY_FINGERPRINT}"
+    print_note "use --force to run the full suite anyway"
+    echo ""
+    echo -e "${GREEN}${BOLD}All checks passed${NC} — ready to commit (cached)."
+    echo ""
+    exit 0
+  fi
+  print_note "no green run for this tree; running ${VERIFY_MODE} verification"
+fi
+
 setup_workspace
 
 if $DEPS_ONLY; then
   validate_package_dependencies
+  if [ $OVERALL_STATUS -eq 0 ] && [ -n "${VERIFY_FINGERPRINT:-}" ]; then
+    _record_green_run "$VERIFY_FINGERPRINT" "$VERIFY_MODE"
+  fi
   print_final_summary
   exit $OVERALL_STATUS
 fi
@@ -1408,6 +1502,10 @@ if ! $SKIP_TESTS; then
 fi
 
 run_tests || true
+
+if [ $OVERALL_STATUS -eq 0 ] && [ -n "${VERIFY_FINGERPRINT:-}" ]; then
+  _record_green_run "$VERIFY_FINGERPRINT" "$VERIFY_MODE"
+fi
 
 print_final_summary
 exit $OVERALL_STATUS
