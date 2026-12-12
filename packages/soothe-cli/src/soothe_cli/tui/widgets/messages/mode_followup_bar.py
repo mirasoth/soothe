@@ -55,8 +55,7 @@ _OPTIONS: tuple[tuple[str, str, str, str], ...] = (
 
 # Display order (positions into `_OPTIONS`) by the producing goal's mode:
 # agent-origin defaults to agent execution (Enter must not flip a normal
-# agent session into plan mode); ask-origin keeps the plan-first ladder;
-# legacy parks without `origin_mode` render in today's order.
+# agent session into plan mode); ask-origin keeps the plan-first ladder.
 _PLAN_FIRST_ROWS: tuple[int, ...] = (0, 1)
 _EXEC_FIRST_ROWS: tuple[int, ...] = (1, 0)
 

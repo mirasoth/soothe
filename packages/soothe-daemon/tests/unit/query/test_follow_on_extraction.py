@@ -24,7 +24,7 @@ def test_extracts_current_follow_on_contract() -> None:
                 "kind": "exec",
                 "goal_prompt": "do it",
                 "plan_path": "/ws/plans/p.md",
-                "interaction_mode": "agent",
+                "origin_mode": "plan",
                 "confirmation": "auto",
             }
         }

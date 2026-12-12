@@ -351,18 +351,6 @@ async def test_plan_decision_does_not_stick_composer_in_plan_mode() -> None:
 
 
 @pytest.mark.asyncio
-async def test_legacy_park_without_origin_mode_keeps_plan_first() -> None:
-    """Parks minted before origin_mode existed render in today's order."""
-    app = _BarApp(follow_on=dict(_HANDOFF))
-    async with app.run_test():
-        bar = app.query_one(ModeFollowUpBar)
-        assert [w.id for w in bar.query(".mfb-option")] == [
-            "mode-followup-plan",
-            "mode-followup-exec",
-        ]
-
-
-@pytest.mark.asyncio
 async def test_organic_input_supersedes_mounted_bar_without_dismiss() -> None:
     """An organic prompt removes the bar without firing its decision hooks."""
     app = _BarApp(follow_on=_HANDOFF)

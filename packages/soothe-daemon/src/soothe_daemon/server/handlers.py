@@ -212,24 +212,18 @@ class DaemonHandlersMixin:
     ) -> None:
         """Delete sticky durable park rows for a loop (best effort).
 
-        RFC-LOOP-031 D6: park rows survive worker pickup, so every consume /
-        supersede path must clear them or a restart resurrects the handoff.
+        Park rows survive worker pickup, so every consume / supersede path
+        must clear them or a restart resurrects the handoff.
         """
-        dispatcher = getattr(self, "_loop_input_dispatcher", None)
-        if dispatcher is None:
-            return
-        if follow_on_id:
-            delete = getattr(dispatcher, "delete_parked_follow_on_by_id", None)
-            args: tuple[Any, ...] = (loop_id, follow_on_id)
-        elif keep_follow_on_id:
-            delete = getattr(dispatcher, "delete_other_parked_follow_on", None)
-            args = (loop_id, keep_follow_on_id)
-        else:
-            return
-        if not callable(delete):
-            return
         try:
-            await delete(*args)
+            if follow_on_id:
+                await self._loop_input_dispatcher.delete_parked_follow_on_by_id(
+                    loop_id, follow_on_id
+                )
+            elif keep_follow_on_id:
+                await self._loop_input_dispatcher.delete_other_parked_follow_on(
+                    loop_id, keep_follow_on_id
+                )
         except Exception:
             logger.warning(
                 "[follow_on] durable park delete failed loop=%s",
@@ -244,21 +238,17 @@ class DaemonHandlersMixin:
         continuation — the operator typed instead of confirming — so the
         stale park must never re-surface the follow-up bar. Park rows are
         sticky durable rows replayed on restart, so void them at the durable
-        layer too — including rows that have not reached the registry yet
-        (RFC-LOOP-031 D6).
+        layer too — including rows that have not reached the registry yet.
         """
         parked = self._pending_follow_ons.pop(loop_id, None)
-        dispatcher = getattr(self, "_loop_input_dispatcher", None)
-        delete_parked = getattr(dispatcher, "delete_parked_follow_on", None)
-        if callable(delete_parked):
-            try:
-                await delete_parked(loop_id)
-            except Exception:
-                logger.warning(
-                    "[follow_on] durable park void failed loop=%s",
-                    loop_id[:16],
-                    exc_info=True,
-                )
+        try:
+            await self._loop_input_dispatcher.delete_parked_follow_on(loop_id)
+        except Exception:
+            logger.warning(
+                "[follow_on] durable park void failed loop=%s",
+                loop_id[:16],
+                exc_info=True,
+            )
         if parked is None:
             return
         logger.info(
