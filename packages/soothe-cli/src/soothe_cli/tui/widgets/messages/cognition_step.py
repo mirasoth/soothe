@@ -1368,12 +1368,17 @@ class CognitionStepMessage(Vertical):
         self._sync_step_card_surface()
 
     def set_tool_error(self, tool_call_id: str, error: str, *, duration_ms: int = 0) -> None:
-        """Finalize a tool row as error."""
+        """Finalize a tool row as error.
+
+        The error text is condensed on entry so a tool payload carrying a
+        traceback never keeps frames in widget state or in the persisted
+        snapshot.
+        """
         row = self._row_index.get(str(tool_call_id))
         if row is None:
             return
         row.phase = "error"
-        row.output = error
+        row.output = condense_error_text(error)
         row.duration_ms = duration_ms
         row.started_at = None
         self._sync_step_card_surface()
@@ -1785,13 +1790,17 @@ class CognitionStepMessage(Vertical):
             self._status_widget.display = True
 
     def set_interrupted(self, message: str) -> None:
-        """Mark step as aborted (stream error / cancel) while still running."""
+        """Mark step as aborted (stream error / cancel) while still running.
+
+        The message is condensed so an abort carrying a traceback renders as
+        the plain reason instead of a stack dump.
+        """
         self._stop_animation()
         self._status = "error"
         self._refresh_header_title()
         self._execute_assistant_buffer = ""
         self._last_completed_execute_prose = ""
-        self._interrupt_message = message
+        self._interrupt_message = condense_error_text(message)
         for row in self._rows:
             if row.phase in ("pending", "running"):
                 row.phase = "skipped"

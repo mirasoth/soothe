@@ -354,7 +354,7 @@ def test_render_reasoning_with_tools_section_ordering() -> None:
     )
     text = str(content)
     thinking_pos = text.find("ACTIVITY")
-    tools_pos = text.find("TOOLS")
+    tools_pos = text.find("TOOL CALLS")
     assert thinking_pos >= 0
     assert tools_pos >= 0
     assert thinking_pos < tools_pos

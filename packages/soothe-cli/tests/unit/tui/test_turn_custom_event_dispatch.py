@@ -142,6 +142,43 @@ async def test_error_event_finalizes_and_mounts_message() -> None:
 
 
 @pytest.mark.asyncio
+async def test_error_event_mounts_exact_repeat_banner_once() -> None:
+    """A cascading failure repeats its banner only once per turn."""
+    adapter, ctx = _make_ctx(
+        event_type="soothe.error.runtime",
+        data={"type": "soothe.error.runtime", "error": "boom"},
+    )
+    adapter.finalize_pending_tools_with_error = MagicMock()
+    adapter.finalize_pending_steps_with_error = MagicMock()
+
+    await dispatch_custom_event(ctx)
+    ctx.handled = False
+    await dispatch_custom_event(ctx)
+
+    adapter._mount_message.assert_awaited_once()
+    assert ctx.handled
+
+
+@pytest.mark.asyncio
+async def test_error_event_mounts_every_distinct_error() -> None:
+    """A different error text still gets its own banner."""
+    adapter, ctx = _make_ctx(
+        event_type="soothe.error.runtime",
+        data={"type": "soothe.error.runtime", "error": "boom"},
+    )
+    adapter.finalize_pending_tools_with_error = MagicMock()
+    adapter.finalize_pending_steps_with_error = MagicMock()
+
+    await dispatch_custom_event(ctx)
+    ctx.handled = False
+    ctx.data = {"type": "soothe.error.runtime", "error": "different failure"}
+    await dispatch_custom_event(ctx)
+
+    assert adapter._mount_message.await_count == 2
+    assert ctx.handled
+
+
+@pytest.mark.asyncio
 async def test_plan_decision_skipped_for_subgraph_namespace() -> None:
     """A plan decision in a subgraph namespace falls through, not consumed."""
     adapter, ctx = _make_ctx(

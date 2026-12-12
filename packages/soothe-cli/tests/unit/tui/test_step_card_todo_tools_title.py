@@ -207,11 +207,11 @@ def test_activity_tree_todo_above_tools() -> None:
     )
     text = _plain(card._step_task_activity_content())
     assert "TODO" in text
-    assert "TOOLS" in text
+    assert "TOOL CALLS" in text
     assert "Survey frontend tree" in text
     assert "ListFiles" in text
     todo_idx = text.index("TODO")
-    tools_idx = text.index("TOOLS")
+    tools_idx = text.index("TOOL CALLS")
     assert todo_idx < tools_idx
     assert tools_idx < text.index("ListFiles")
 
@@ -253,7 +253,7 @@ def test_write_todos_tool_args_populate_todo_section() -> None:
     assert "TODO" in text
     assert "Survey frontend tree" in text
     assert "Survey backend tree" in text
-    assert "TOOLS" in text
+    assert "TOOL CALLS" in text
     assert "Grep" in text
     assert "write_todos" not in text.lower()
 

@@ -10,6 +10,7 @@ from textual.widgets import Static
 
 from soothe_cli.display import theme
 from soothe_cli.display.card import _assemble_card_header
+from soothe_cli.display.error_text import condense_error_text
 from soothe_cli.tui.widgets._links import open_style_link
 from soothe_cli.tui.widgets.clipboard import screen_has_text_selection
 
@@ -43,10 +44,11 @@ class AppMessage(Static):
         message: The system message as a string or pre-styled `Content`.
         **kwargs: Additional arguments passed to parent
         """
-        # Store raw content for serialization
-        self._content = message
+        # Store raw content for serialization — string messages are condensed so
+        # an error payload carrying a traceback never renders a stack.
+        self._content = message if isinstance(message, Content) else condense_error_text(message)
         rendered = (
-            message if isinstance(message, Content) else Content.styled(message, "dim italic")
+            message if isinstance(message, Content) else Content.styled(self._content, "dim italic")
         )
         super().__init__(rendered, **kwargs)
 

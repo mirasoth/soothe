@@ -257,7 +257,7 @@ def test_section_order_todo_tools_fileedit() -> None:
             )
         )
     todo_idx = text.index("TODO")
-    tools_idx = text.index("TOOLS")
+    tools_idx = text.index("TOOL CALLS")
     file_edit_idx = text.index("WORKSPACE CHANGES")
     assert todo_idx < tools_idx < file_edit_idx
 
@@ -299,7 +299,7 @@ def test_file_edit_excludes_file_write_from_tool_use() -> None:
         ),
     ]
     text = _render(_make_index(rows))
-    tools_idx = text.index("TOOLS")
+    tools_idx = text.index("TOOL CALLS")
     file_edit_idx = text.index("WORKSPACE CHANGES")
     tools_section = text[tools_idx:file_edit_idx]
     assert "Grep" in tools_section
@@ -337,4 +337,4 @@ def test_file_edit_branch_absent_without_file_write_rows() -> None:
     ]
     text = _render(_make_index(rows))
     assert "WORKSPACE CHANGES" not in text
-    assert "TOOLS" in text
+    assert "TOOL CALLS" in text

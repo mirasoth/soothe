@@ -27,7 +27,8 @@ from soothe_cli.tui.widgets.messages.cognition_step_activity import (
 COLORS = theme.DARK_COLORS
 G = get_glyphs()
 
-TOOLS_HEADER = "TOOLS"
+TOOLS_HEADER = "TOOL CALLS"
+COMPACT_TOOLS_HEADER = "TOOLS"
 TODO_HEADER = "TODO"
 FILES_HEADER = "WORKSPACE CHANGES"
 THINKING_HEADER = "ACTIVITY"
@@ -97,10 +98,10 @@ def test_pane_labels_follow_reading_order() -> None:
         if any(h in ln for h in (TODO_HEADER, THINKING_HEADER, TOOLS_HEADER, FILES_HEADER))
     ]
     assert len(headers) == 3
-    assert [h.removeprefix("──── ").split(" ")[0] for h in headers] == [
+    assert [h.removeprefix("──── ").split(" ─")[0] for h in headers] == [
         "TODO",
         "ACTIVITY",
-        "TOOLS",
+        TOOLS_HEADER,
     ]
 
 
@@ -109,13 +110,13 @@ def test_pane_header_label_is_bold_and_accent_colored() -> None:
     from soothe_cli.tui.widgets.messages.cognition_step_activity import _pane_header_line
 
     line = _pane_header_line("tools", "2 calls", color=COLORS.secondary, width=60, g=G)
-    assert line.segs[1] == ("TOOLS", f"bold {COLORS.secondary}")
+    assert line.segs[1] == (TOOLS_HEADER, f"bold {COLORS.secondary}")
     assert line.segs[0][1] == theme.SECONDARY_TEXT_STYLE
     assert line.meta == [("2 calls", f"bold {COLORS.secondary}")]
 
 
 def test_pane_header_carries_the_row_counter() -> None:
-    """The header line doubles as the information bar (`TOOLS ── 2 calls`)."""
+    """The header line doubles as the information bar (`TOOL CALLS ── 2 calls`)."""
     text = _render([_tool(f"c{i}", "grep", {"pattern": f"p{i}"}) for i in range(2)])
     header = next(ln for ln in text.splitlines() if TOOLS_HEADER in ln)
     assert header.rstrip().endswith("2 calls")
@@ -310,8 +311,9 @@ def test_compact_headers_drop_the_lead_rule_and_short_labels(cols: int) -> None:
     assert "──── TODO" not in text  # no lead rule before the label
     assert "completed ·" not in text
     assert "0 done" in text
-    tools_header = next(ln for ln in lines if ln.startswith("TOOLS "))
+    tools_header = next(ln for ln in lines if ln.startswith(COMPACT_TOOLS_HEADER + " "))
     assert tools_header.rstrip().endswith("1 calls")
+    assert TOOLS_HEADER not in text  # narrow cards keep the short label
     assert all(len(ln) <= cols for ln in lines)
 
 
@@ -335,7 +337,7 @@ def test_compact_layout_keeps_pane_reading_order() -> None:
     """Compact cards still stack todo → thinking → tools → files."""
     lines = _compact_render().splitlines()
     headers = [ln.split(" ")[0] for ln in lines if " " in ln and ln.split(" ")[0].isupper()]
-    assert headers == ["TODO", "ACTIVITY", "TOOLS", "FILES"]
+    assert headers == ["TODO", "ACTIVITY", COMPACT_TOOLS_HEADER, "FILES"]
 
 
 def test_compact_preview_caps_reduce_rows() -> None:
@@ -365,6 +367,7 @@ def test_wide_layout_keeps_full_chrome(cols: int | None) -> None:
         max_cols=cols,
     )
     assert "──── TODO " in text
+    assert f"──── {TOOLS_HEADER} " in text
     assert "0 completed ·" in text
     assert text.startswith("\n")
 

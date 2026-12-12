@@ -1,10 +1,13 @@
-"""Error summaries with embedded tracebacks render as short crash summaries."""
+"""No stack trace ever reaches a TUI surface."""
 
 from __future__ import annotations
 
 from soothe_cli.display.error_text import condense_error_text
 from soothe_cli.display.tool_display import abbreviate_tool_error_message
+from soothe_cli.tui.widgets.messages.app import AppMessage
+from soothe_cli.tui.widgets.messages.cognition_reason import CognitionReasonMessage
 from soothe_cli.tui.widgets.messages.cognition_step import CognitionStepMessage
+from soothe_cli.tui.widgets.messages.error import ErrorMessage
 
 _PROSE = "Permission/authentication error"
 
@@ -23,6 +26,14 @@ Traceback (most recent call last):
 litellm.llms.openai.common_utils.OpenAIError: Error code: 401
 """
 
+_FINAL_EXCEPTION = "litellm.llms.openai.common_utils.OpenAIError: Error code: 401"
+
+
+def _assert_stack_free(text: str) -> None:
+    assert "Traceback" not in text
+    assert 'File "' not in text
+    assert "line 1" not in text
+
 
 def test_condense_error_text_keeps_plain_errors_untouched() -> None:
     assert condense_error_text("File not found: /tmp/x") == "File not found: /tmp/x"
@@ -30,22 +41,17 @@ def test_condense_error_text_keeps_plain_errors_untouched() -> None:
     assert condense_error_text(None) == ""
 
 
-def test_condense_error_text_extracts_final_exception_and_frame() -> None:
+def test_condense_error_text_keeps_prose_and_final_exception_only() -> None:
     out = condense_error_text(_TRACEBACK)
-    lines = out.splitlines()
-    assert lines[0] == _PROSE
-    assert lines[1] == "litellm.llms.openai.common_utils.OpenAIError: Error code: 401"
-    assert lines[2] == "at openai.py:1290 in async_streaming"
-    assert "Traceback" not in out
-    assert len(lines) == 3
+    assert out.splitlines() == [_PROSE, _FINAL_EXCEPTION]
+    _assert_stack_free(out)
 
 
 def test_condense_error_text_without_prose_keeps_exception_only() -> None:
     raw = _TRACEBACK.split("\n", 2)[2]
     out = condense_error_text(raw)
-    lines = out.splitlines()
-    assert lines[0] == "litellm.llms.openai.common_utils.OpenAIError: Error code: 401"
-    assert lines[1] == "at openai.py:1290 in async_streaming"
+    assert out == _FINAL_EXCEPTION
+    _assert_stack_free(out)
 
 
 def test_condense_error_text_tolerates_missing_frame() -> None:
@@ -53,29 +59,51 @@ def test_condense_error_text_tolerates_missing_frame() -> None:
     assert condense_error_text(raw) == "boom\nValueError: bad input"
 
 
-def test_condense_error_text_picks_innermost_frame_of_final_block() -> None:
-    out = condense_error_text(_TRACEBACK)
-    assert out.endswith("at openai.py:1290 in async_streaming")
+def test_condense_error_text_picks_final_chained_block() -> None:
+    assert condense_error_text(_TRACEBACK).endswith(_FINAL_EXCEPTION)
 
 
-def test_step_error_detail_renders_condensed_body() -> None:
+def test_condense_error_text_handles_header_glued_to_frame() -> None:
+    # Truncated / wrapped payloads put the header and a frame on one line.
+    raw = (
+        f"{_PROSE}\n"
+        'Traceback (most recent call last): File "/venv/openai.py", line 1240, i\n'
+        "litellm.AuthenticationError: Error code: 401"
+    )
+    out = condense_error_text(raw)
+    assert out.splitlines() == [_PROSE, "litellm.AuthenticationError: Error code: 401"]
+    _assert_stack_free(out)
+
+
+def test_condense_error_text_drops_frames_without_header() -> None:
+    raw = 'File "/venv/openai.py", line 1240, in async_streaming\nValueError: bad input'
+    assert condense_error_text(raw) == "ValueError: bad input"
+
+
+def test_condense_error_text_drops_indented_header() -> None:
+    raw = "  Traceback (most recent call last):\n  ValueError: bad input"
+    assert condense_error_text(raw) == "ValueError: bad input"
+
+
+def test_condense_error_text_drops_stack_only_payload() -> None:
+    raw = 'Traceback (most recent call last):\n  File "/venv/x.py", line 3, in main'
+    assert condense_error_text(raw) == ""
+
+
+def test_step_error_detail_renders_stack_free_body() -> None:
     card = CognitionStepMessage("S-1", "Do things", id="step-err")
-    # set_complete condenses the summary before it reaches the renderer.
     body = str(card._step_branched_error_detail(condense_error_text(_TRACEBACK)))
-    assert "Traceback" not in body
+    _assert_stack_free(body)
     assert "Error code: 401" in body
-    assert "at openai.py:1290 in async_streaming" in body
     assert _PROSE in body
 
 
 def test_set_complete_condenses_summary_for_footer_reason() -> None:
     card = CognitionStepMessage("S-2", "Do things", id="step-complete")
     card.set_complete(False, 1_500, 3, _TRACEBACK)
-    # Stored summary (footer reason source) is condensed.
-    assert "Traceback" not in card._last_summary
-    assert card._last_summary.startswith(_PROSE)
+    assert card._last_summary == f"{_PROSE}\n{_FINAL_EXCEPTION}"
     assert card._failure_reason_suffix().startswith(f" · {_PROSE}")
-    assert card._last_summary.endswith("at openai.py:1290 in async_streaming")
+    _assert_stack_free(card._last_summary)
 
 
 def test_error_detail_renders_prose_quoting_traceback_verbatim() -> None:
@@ -92,14 +120,51 @@ def test_error_detail_renders_prose_quoting_traceback_verbatim() -> None:
     composed = condense_error_text(_TRACEBACK) + f"\n\n{prose}"
     body = str(CognitionStepMessage("S-4", "Do things")._step_branched_error_detail(composed))
     assert "I fixed the root cause above." in body
-    assert "at openai.py:1290 in async_streaming" in body
+    _assert_stack_free(condense_error_text(_TRACEBACK))
 
 
 def test_set_retry_condenses_error_preview() -> None:
     card = CognitionStepMessage("S-3", "Do things", id="step-retry")
     card.set_retry(2, 5, error_preview=_TRACEBACK, next_backoff_ms=1_000)
-    assert "Traceback" not in card._last_retry_error
     assert card._last_retry_error.startswith(_PROSE)
+    _assert_stack_free(card._last_retry_error)
+
+
+def test_set_interrupted_condenses_message() -> None:
+    card = CognitionStepMessage("S-5", "Do things", id="step-interrupted")
+    card.set_interrupted(_TRACEBACK)
+    assert card._interrupt_message == f"{_PROSE}\n{_FINAL_EXCEPTION}"
+    _assert_stack_free(card._interrupt_message)
+
+
+def test_set_tool_error_stores_no_stack() -> None:
+    card = CognitionStepMessage("S-6", "Do things", id="step-tool-error")
+    card.add_tool_call("call-1", "run_python", {})
+    card.set_tool_error("call-1", _TRACEBACK)
+    row = card._row_index["call-1"]
+    assert row.phase == "error"
+    _assert_stack_free(str(row.output))
+
+
+def test_error_message_widget_condenses_content() -> None:
+    widget = ErrorMessage(_TRACEBACK)
+    _assert_stack_free(str(widget._content))
+    assert "Error code: 401" in str(widget._content)
+
+
+def test_app_message_widget_condenses_string_content() -> None:
+    widget = AppMessage(_TRACEBACK)
+    _assert_stack_free(str(widget._content))
+    assert _PROSE in str(widget._content)
+
+
+def test_reason_card_condenses_plan_reasoning() -> None:
+    card = CognitionReasonMessage(
+        status="continue",
+        iteration=1,
+        plan_reasoning=f"Step failed: {_TRACEBACK}"[:200],
+    )
+    _assert_stack_free(card._plan_body_text())
 
 
 def test_abbreviate_tool_error_message_extracts_final_exception() -> None:

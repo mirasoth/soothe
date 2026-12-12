@@ -34,6 +34,7 @@ from soothe_client.core.events import (
 from soothe_client.core.subagent_wire import is_allowlisted_subagent_event_type
 from soothe_client.ux.stream_tool_wire import TOOL_CALL_UPDATES_BATCH
 
+from soothe_cli.display.error_text import condense_error_text
 from soothe_cli.display.spinner_labels import (
     SPINNER_LABEL_EXECUTING,
     SPINNER_LABEL_INPUT,
@@ -94,6 +95,8 @@ class TurnEventContext:
     goal_completed_logged: bool = False
     goal_loop_start_monotonic: float | None = None
     summarization_in_progress: bool = False
+    mounted_error_texts: set[str] = field(default_factory=set)
+    """Condensed error banners already mounted this turn (exact-text dedupe)."""
     handled: bool = field(default=False, init=False)
 
     def handled_event(self) -> None:
@@ -156,10 +159,18 @@ async def _handle_tool_call_wire_update(ctx: TurnEventContext) -> None:
 
 
 async def _handle_error(ctx: TurnEventContext) -> None:
-    error_text = str(ctx.data.get("error") or ctx.data.get("message") or "Agent error")
+    # Fatal-error payloads carry the full traceback; the TUI shows the message only.
+    error_text = condense_error_text(
+        ctx.data.get("error") or ctx.data.get("message") or "Agent error"
+    )
     ctx.adapter.finalize_pending_tools_with_error(error_text)
     ctx.adapter.finalize_pending_steps_with_error(error_text)
-    await ctx.adapter._mount_message(AppMessage(error_text))
+    # A single failure can cascade into several `fatal_error` events. Exact
+    # repeats of an already-mounted banner are dropped; any different error
+    # text still gets its own banner.
+    if error_text not in ctx.mounted_error_texts:
+        ctx.mounted_error_texts.add(error_text)
+        await ctx.adapter._mount_message(AppMessage(error_text))
     if ctx.adapter._set_spinner:
         await ctx.adapter._set_spinner(None)
     ctx.handled_event()

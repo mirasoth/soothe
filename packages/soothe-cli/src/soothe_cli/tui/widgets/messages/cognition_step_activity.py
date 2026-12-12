@@ -879,7 +879,7 @@ class StepCardStatusLine:
 _PANE_LABELS: dict[str, str] = {
     "todo": "TODO",
     "thinking": "ACTIVITY",
-    "tools": "TOOLS",
+    "tools": "TOOL CALLS",
     "files": "WORKSPACE CHANGES",
 }
 """Bold uppercase section names, keyed by pane label."""

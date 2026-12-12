@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from soothe_cli.display.error_text import condense_error_text
 from soothe_cli.display.text_preview import preview_line
 from soothe_cli.runtime.state.session_stats import format_token_count
 from soothe_cli.runtime.token_usage import fetch_conversation_token_count
@@ -234,7 +235,7 @@ def _live_step_nodes(rows: list[dict[str, Any]]) -> list[StepDagNode]:
                 description=_truncate_step_description(str(item.get("description") or "")),
                 status=status,
                 dependencies=deps,
-                execution_summary=str(item.get("summary") or ""),
+                execution_summary=condense_error_text(str(item.get("summary") or "")),
             )
 
     for card in rows:
@@ -260,7 +261,7 @@ def _live_step_nodes(rows: list[dict[str, Any]]) -> list[StepDagNode]:
             ),
             status=status,
             dependencies=existing.dependencies if existing else (),
-            execution_summary=str(card.get("step_summary") or ""),
+            execution_summary=condense_error_text(str(card.get("step_summary") or "")),
         )
 
     return list(steps.values())

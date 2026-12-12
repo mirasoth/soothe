@@ -15,6 +15,7 @@ from soothe_cli.display.card import (
     _card_dot_prefix_content,
     _card_item_indent,
 )
+from soothe_cli.display.error_text import condense_error_text
 from soothe_cli.display.markdown_theme import ThemedMarkdownRenderer, resolve_markdown_theme_parts
 from soothe_cli.settings import get_glyphs
 from soothe_cli.tui.widgets.clipboard import screen_has_text_selection
@@ -160,7 +161,9 @@ class CognitionReasonMessage(Vertical):
         self._iteration = iteration
         self._plan_action = plan_action if plan_action in ("keep", "new") else ""
         self._assessment_reasoning = assessment_reasoning.strip()
-        self._plan_reasoning = plan_reasoning.strip()
+        # Step-completion cards carry the step failure text here, which may
+        # embed a traceback — condense so no frame reaches the Markdown body.
+        self._plan_reasoning = condense_error_text(plan_reasoning).strip()
         self._last_agent_message = last_agent_message.strip()
         # Branch starts collapsed; only cards that carry a last agent message
         # are collapsible (the chevron and click toggle stay inert otherwise).

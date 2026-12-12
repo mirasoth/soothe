@@ -9,6 +9,7 @@ from textual.widgets import Static
 
 from soothe_cli.display import theme
 from soothe_cli.display.card import _assemble_card_header
+from soothe_cli.display.error_text import condense_error_text
 
 
 class ErrorMessage(Static):
@@ -35,8 +36,9 @@ class ErrorMessage(Static):
         error: The error message
         **kwargs: Additional arguments passed to parent
         """
-        # Store raw content for serialization
-        self._content = error
+        # Store raw content for serialization — condensed so a traceback in the
+        # payload never reaches the card or the persisted transcript.
+        self._content = condense_error_text(error)
         super().__init__(**kwargs)
 
     def render(self) -> Content:

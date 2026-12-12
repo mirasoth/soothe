@@ -3455,6 +3455,10 @@ async def execute_task_textual(
     goal_completion_stream_by_namespace: dict[tuple, AssistantMessage] = {}
     goal_loop_start_monotonic: float | None = None
     task_loop_assistant_by_tcid: dict[str, str] = {}
+    # Error banners already mounted this turn — exact repeats are dropped so a
+    # cascading failure does not stack identical banners, while any different
+    # error text still surfaces.
+    mounted_error_texts: set[str] = set()
 
     # Drop tracker state after snapshotting attachments for this turn.
     if image_tracker:
@@ -4420,6 +4424,7 @@ async def execute_task_textual(
                                 goal_completed_logged=goal_completed_logged,
                                 goal_loop_start_monotonic=goal_loop_start_monotonic,
                                 summarization_in_progress=summarization_in_progress,
+                                mounted_error_texts=mounted_error_texts,
                             )
                             await dispatch_custom_event(event_ctx)
                             clarification_pending = event_ctx.clarification_pending

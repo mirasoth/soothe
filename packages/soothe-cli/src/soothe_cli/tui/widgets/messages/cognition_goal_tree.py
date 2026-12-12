@@ -937,8 +937,10 @@ class CognitionGoalTreeMessage(Vertical):
         Completed rows keep their results, running rows keep their real
         elapsed time and counters, and rows that never started stay pending.
         A late stream-end safety net must not overwrite a success footer.
+        The reason is condensed so an abort carrying a traceback never puts
+        frames in the footer.
         """
-        msg = (message or "").strip()
+        msg = condense_error_text((message or "").strip())
         running_rows = [st for st in self._steps.values() if st.phase == "running"]
         if not running_rows and self._footer_visible and self._footer_tone == "success":
             return
