@@ -41,7 +41,6 @@ def test_stashed_answer_mints_user_confirmed_handoff() -> None:
         "A: Approve & implement (Recommended)"
     )
     assert follow_on.confirmation == "user"
-    assert follow_on.interaction_mode == "agent"
     assert follow_on.plan_path is None
     assert follow_on.follow_on_id.startswith("fol_")
 

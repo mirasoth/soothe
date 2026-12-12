@@ -34,8 +34,6 @@ VALID_COMPOSER_MODES: frozenset[str] = frozenset(COMPOSER_MODE_ORDER)
 AGENT_SUB_MODES: frozenset[str] = frozenset(
     {COMPOSER_MODE_AUTO, COMPOSER_MODE_BYPASS, COMPOSER_MODE_MANUAL}
 )
-# Standalone working modes (not agent sub-modes).
-STANDALONE_WORKING_MODES: frozenset[str] = frozenset({COMPOSER_MODE_PLAN, COMPOSER_MODE_ASK})
 
 
 @dataclass(frozen=True)

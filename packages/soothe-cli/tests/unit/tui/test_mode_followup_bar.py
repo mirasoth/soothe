@@ -503,6 +503,7 @@ class _AttachBarApp(_BarApp):
         self._confirm_result = confirm_result
         self._confirm_raises = confirm_raises
         self.events: list[str] = []
+        self.attached: list[str | None] = []
 
     def apply_composer_mode(self, mode: str, *, notify_message: str | None = None) -> None:
         self.events.append("apply")
@@ -517,8 +518,9 @@ class _AttachBarApp(_BarApp):
             raise RuntimeError("wire down")
         return self._confirm_result
 
-    async def attach_confirmed_follow_on_turn(self) -> None:
+    async def attach_confirmed_follow_on_turn(self, *, as_mode: str | None = None) -> None:
         self.events.append("attach")
+        self.attached.append(as_mode)
 
 
 @pytest.mark.asyncio
@@ -531,6 +533,20 @@ async def test_confirmed_handoff_attaches_reader_to_daemon_turn() -> None:
         # Badge flips before the attach so the reader renders plan labels.
         assert app.events == ["confirm", "apply", "attach"]
         assert app.applied == [_PLAN_APPLY]
+        # D10: the attach reader is labelled with the confirmed continuation
+        # mode, not the sticky composer mode.
+        assert app.attached == ["plan"]
+        assert len(app.query(ModeFollowUpBar)) == 0
+
+
+@pytest.mark.asyncio
+async def test_confirmed_agent_handoff_attaches_as_agent() -> None:
+    app = _AttachBarApp(follow_on=_HANDOFF, confirm_result=True)
+    async with app.run_test() as pilot:
+        await pilot.click("#mode-followup-exec")
+        await pilot.pause()
+        assert app.events == ["confirm", "apply", "attach"]
+        assert app.attached == ["agent"]
         assert len(app.query(ModeFollowUpBar)) == 0
 
 
@@ -543,6 +559,7 @@ async def test_failed_confirm_keeps_bar_mounted_for_retry() -> None:
         await pilot.pause()
         assert app.events == ["confirm"]
         assert app.applied == []
+        assert app.attached == []
         assert len(app.query(ModeFollowUpBar)) == 1
 
         # The wire recovers — a retry still applies.
@@ -551,6 +568,7 @@ async def test_failed_confirm_keeps_bar_mounted_for_retry() -> None:
         await pilot.pause()
         assert app.applied == [_PLAN_APPLY]
         assert app.events == ["confirm", "confirm", "apply", "attach"]
+        assert app.attached == ["plan"]
         assert len(app.query(ModeFollowUpBar)) == 0
 
 
@@ -562,4 +580,5 @@ async def test_confirm_exception_keeps_bar_mounted() -> None:
         await pilot.click("#mode-followup-exec")
         await pilot.pause()
         assert app.applied == []
+        assert app.attached == []
         assert len(app.query(ModeFollowUpBar)) == 1

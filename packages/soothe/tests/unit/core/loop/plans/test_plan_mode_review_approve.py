@@ -107,7 +107,7 @@ def test_approve_stashes_follow_on_handoff() -> None:
     # Unified contract: plan approve is the auto-confirmed exec producer.
     assert sig.kind == "exec"
     assert sig.confirmation == "auto"
-    assert sig.interaction_mode == "agent"
+    assert sig.origin_mode == "plan"
     assert sig.follow_on_id.startswith("fol_")
     # Each approve mints a distinct handoff id (consume-once key for the daemon).
     other_ctx = _build_ctx()

@@ -317,10 +317,19 @@ class StrangeLoop:
 
         Returns:
             `True` when swapped on a live context, `False` when no goal is
-            running.
+            running or the goal is read-only.
         """
         ctx = self._live_runtime_ctx
         if ctx is None:
+            return False
+        # RFC-LOOP-031 D5: a read-only goal keeps its mode. Hot-swapping the
+        # context to an agent sub-mode would desync the context from the
+        # goal's channel mode and drop the read-only protection.
+        if ctx.interaction_mode in ("plan", "ask"):
+            logger.info(
+                "[StrangeLoop] set_clarification_mode refused: goal is %s (read-only)",
+                ctx.interaction_mode,
+            )
             return False
         from soothe.sloop.clarification.runtime_factory import (
             build_clarification_policy_for_runner,

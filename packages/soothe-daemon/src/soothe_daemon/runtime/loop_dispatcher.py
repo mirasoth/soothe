@@ -392,9 +392,9 @@ class LoopInputDispatcher:
     async def delete_parked_follow_on(self, loop_id: str) -> int:
         """Void durable `follow_on_park` rows for a loop (supersession).
 
-        The park is a durable dispatcher row replayed on restart, so clearing
-        only the in-memory registry would let a superseded handoff re-surface.
-        Returns the number of deleted rows.
+        The park is a sticky durable dispatcher row replayed on restart, so
+        clearing only the in-memory registry would let a superseded handoff
+        re-surface. Returns the number of deleted rows.
         """
         store = self._durable_store()
         if store is None:
@@ -404,6 +404,40 @@ class LoopInputDispatcher:
         except Exception:
             logger.warning(
                 "Durable follow-on park void failed for loop %s",
+                loop_id,
+                exc_info=True,
+            )
+            return 0
+        self._durable_pending = max(0, self._durable_pending - int(deleted))
+        return int(deleted)
+
+    async def delete_parked_follow_on_by_id(self, loop_id: str, follow_on_id: str) -> int:
+        """Delete the park rows of one consumed (confirmed / dismissed) handoff."""
+        store = self._durable_store()
+        if store is None:
+            return 0
+        try:
+            deleted = await store.delete_parked_follow_on_by_id(loop_id, follow_on_id)
+        except Exception:
+            logger.warning(
+                "Durable follow-on park consume failed for loop %s",
+                loop_id,
+                exc_info=True,
+            )
+            return 0
+        self._durable_pending = max(0, self._durable_pending - int(deleted))
+        return int(deleted)
+
+    async def delete_other_parked_follow_on(self, loop_id: str, keep_follow_on_id: str) -> int:
+        """Delete every park row except the named handoff's (replacement)."""
+        store = self._durable_store()
+        if store is None:
+            return 0
+        try:
+            deleted = await store.delete_other_parked_follow_on(loop_id, keep_follow_on_id)
+        except Exception:
+            logger.warning(
+                "Durable follow-on park replacement failed for loop %s",
                 loop_id,
                 exc_info=True,
             )
@@ -441,8 +475,13 @@ class LoopInputDispatcher:
             # loses that single in-flight message; the loop itself is resumed
             # by auto-resume. Re-processing a half-ingested turn would risk a
             # duplicate user message in loop history.
+            #
+            # RFC-LOOP-031 D6: `follow_on_park` rows are the exception — they
+            # are sticky state, not one-shot work. They survive pickup and are
+            # deleted only by confirm / dismiss / supersession, so a restart
+            # between park and confirm rebuilds the registry.
             durable_id = msg.durable_id
-            if durable_id:
+            if durable_id and msg.type != "follow_on_park":
                 store = self._durable_store()
                 if store is not None:
                     with contextlib.suppress(Exception):

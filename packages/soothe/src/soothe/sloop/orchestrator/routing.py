@@ -53,9 +53,24 @@ def _has_relay_answer(state: dict[str, Any]) -> bool:
     return bool(recorded_answers(relay_state))
 
 
+def _read_only_mode(state: dict[str, Any]) -> str | None:
+    """Return the goal's read-only interaction mode (`plan` / `ask`), if any.
+
+    Reads the `interaction_mode` channel — the goal's authority for the mode
+    (RFC-LOOP-031 D1).
+    """
+    mode = state.get("interaction_mode")
+    return mode if mode in ("plan", "ask") else None
+
+
 def route_after_enter(state: dict[str, Any]) -> str:
-    """Branch after enter_loop: wired delegate or DISPATCH."""
-    if state.get("intent_route") == "wired_subagent":
+    """Branch after enter_loop: wired delegate or DISPATCH.
+
+    RFC-LOOP-031 D4: a read-only goal never takes the wired-subagent edge.
+    Delegation would skip `root_eval`, so a plan goal could finalize without
+    ever reaching `PLAN_REVIEW` and an ask goal without its routing guard.
+    """
+    if state.get("intent_route") == "wired_subagent" and _read_only_mode(state) is None:
         logger.debug("[routing] route_after_enter → delegate")
         return DELEGATE
 
@@ -94,9 +109,16 @@ def route_after_root_eval(state: dict[str, Any]) -> str:
     if state.get("root_eval_route") == "fatal" or state.get("last_outcome") == "fatal":
         logger.debug("[routing] route_after_root_eval → finalize (root_eval fatal)")
         return FINALIZE
-    if state.get("interaction_mode") == "plan":
+    read_only = _read_only_mode(state)
+    if read_only == "plan":
         logger.debug("[routing] route_after_root_eval → plan_review (plan mode)")
         return PLAN_REVIEW
+    if read_only == "ask":
+        # RFC-LOOP-031 D3: ask is read-only, so it gets the same routing-level
+        # guarantee plan has — `root_eval`'s context check is not the only
+        # thing standing between an ask goal and mutating execution.
+        logger.debug("[routing] route_after_root_eval → finalize (ask mode)")
+        return FINALIZE
     if state.get("root_eval_route") == "dispatch":
         return DISPATCH
     return FINALIZE

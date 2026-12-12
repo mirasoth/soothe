@@ -325,10 +325,6 @@ class FollowOn(BaseModel):
             "plan-mode producer only; None otherwise."
         ),
     )
-    interaction_mode: Literal["agent", "plan", "ask"] = Field(
-        default="agent",
-        description="Interaction mode of the follow-on goal's turn.",
-    )
     origin_mode: Literal["agent", "plan", "ask"] = Field(
         default="agent",
         description=(

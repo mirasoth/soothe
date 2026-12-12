@@ -1098,6 +1098,7 @@ class _ExecutionMixin:
         skip_daemon_send_turn: bool = False,
         autopilot_rail_id: str | None = None,
         from_queue: bool = False,
+        interaction_mode_override: str | None = None,
     ) -> None:
         """Send a message to the agent and start execution.
 
@@ -1116,6 +1117,9 @@ class _ExecutionMixin:
             from_queue: Whether this prompt is a locally queued goal. Queue
             goals must always issue a real `send_turn`; a lagging daemon
             liveness signal must not turn them into attach-only readers.
+            interaction_mode_override: Mode label for an attach-only reader
+            (RFC-LOOP-031 D10). The daemon owns the turn's mode, so the sticky
+            composer mode would mislabel it.
         """
         # Anchor to bottom so streaming response stays visible
         with suppress(NoMatches, ScreenStackError):
@@ -1154,6 +1158,7 @@ class _ExecutionMixin:
                     autopilot_rail_id=autopilot_rail_id,
                     from_queue=from_queue,
                     turn_generation=generation,
+                    interaction_mode_override=interaction_mode_override,
                 ),
                 exclusive=False,
             )
@@ -1316,6 +1321,7 @@ class _ExecutionMixin:
         autopilot_rail_id: str | None = None,
         from_queue: bool = False,
         turn_generation: int | None = None,
+        interaction_mode_override: str | None = None,
     ) -> None:
         """Run the agent task in a background worker.
 
@@ -1330,6 +1336,8 @@ class _ExecutionMixin:
         daemon binds a ``LoopRailInterpreter`` for this goal.
         from_queue: When `True`, never downgrade this turn to attach-only.
         turn_generation: Token identifying the worker that owns cleanup.
+        interaction_mode_override: Mode label for an attach-only reader
+            (RFC-LOOP-031 D10); ignored when the turn sends its own `loop_input`.
         """
         # Caller ensures _ui_adapter is set (checked in _handle_user_message)
         if self._ui_adapter is None:
@@ -1383,7 +1391,9 @@ class _ExecutionMixin:
                         skip_daemon_send_turn=attach_only,
                         clarification_mode=wire_clar,
                         sticky_preferred_subagent=sticky_subagent,
-                        interaction_mode=wire_interaction,
+                        interaction_mode=(
+                            interaction_mode_override if attach_only else wire_interaction
+                        ),
                         autopilot_rail_id=autopilot_rail_id,
                         is_shutting_down=lambda: getattr(self, "_exit", False),
                     )
@@ -1665,7 +1675,7 @@ class _ExecutionMixin:
         logger.info("Attaching TUI to daemon successor turn (skip send_turn)")
         await self._send_to_agent("", skip_daemon_send_turn=True)
 
-    async def attach_confirmed_follow_on_turn(self) -> None:
+    async def attach_confirmed_follow_on_turn(self, *, as_mode: str | None = None) -> None:
         """Attach the TUI reader to the daemon-owned follow-on continuation turn.
 
         The follow-on confirm is a control-plane signal: the daemon enqueues and
@@ -1675,6 +1685,10 @@ class _ExecutionMixin:
         attach-only reader — the same shape as the plan-approve successor
         attach, except the decision happens after the previous turn already
         tore down (no cleanup hook is left to attach from).
+
+        `as_mode` is the confirmed continuation mode; it labels the attached
+        reader (RFC-LOOP-031 D10) because the sticky composer mode is not the
+        mode of the daemon-owned turn.
         """
         if self._exit or self._daemon_session is None:
             return
@@ -1693,4 +1707,8 @@ class _ExecutionMixin:
 
         await self._set_spinner(SPINNER_LABEL_SUBMITTING)
         logger.info("Attaching TUI to confirmed follow-on turn (skip send_turn)")
-        await self._send_to_agent("", skip_daemon_send_turn=True)
+        await self._send_to_agent(
+            "",
+            skip_daemon_send_turn=True,
+            interaction_mode_override="plan" if as_mode == "plan" else None,
+        )

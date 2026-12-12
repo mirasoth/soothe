@@ -171,6 +171,76 @@ async def test_voided_park_is_not_replayed_on_restart(store: LoopInputStore) -> 
 
 
 @pytest.mark.asyncio
+async def test_park_row_survives_worker_pickup(store: LoopInputStore) -> None:
+    """RFC-LOOP-031 D6: a `follow_on_park` row is sticky state, not one-shot
+    work — it must outlive pickup so a restart between park and confirm
+    rebuilds the registry."""
+    daemon = _FakeDaemon()
+    dispatcher = LoopInputDispatcher(daemon, max_queue_size=0)
+    dispatcher._store = store
+
+    await dispatcher.enqueue(
+        "loop-a",
+        LoopInputMessage(type="follow_on_park", follow_on={"follow_on_id": "fol_1"}),
+    )
+    for _ in range(100):
+        if daemon.processed:
+            break
+        await asyncio.sleep(0.01)
+
+    assert daemon.processed[0][1].type == "follow_on_park"
+    assert len(await store.pending_rows("loop-a")) == 1
+
+    await dispatcher.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_consumed_park_row_is_deleted_by_id(store: LoopInputStore) -> None:
+    """Confirm / dismiss consumes exactly one handoff's rows."""
+    daemon = _FakeDaemon()
+    dispatcher = LoopInputDispatcher(daemon, max_queue_size=0)
+    dispatcher._store = store
+
+    await dispatcher.enqueue(
+        "loop-a",
+        LoopInputMessage(type="follow_on_park", follow_on={"follow_on_id": "fol_1"}),
+    )
+    await dispatcher.enqueue(
+        "loop-a",
+        LoopInputMessage(type="follow_on_park", follow_on={"follow_on_id": "fol_2"}),
+    )
+    await dispatcher.shutdown()
+
+    assert await dispatcher.delete_parked_follow_on_by_id("loop-a", "fol_1") == 1
+    rows = await store.pending_rows("loop-a")
+    assert len(rows) == 1
+    assert '"fol_2"' in rows[0]["payload"]
+
+
+@pytest.mark.asyncio
+async def test_replacement_park_deletes_other_rows(store: LoopInputStore) -> None:
+    """D9: a new park voids every other handoff's rows for the loop."""
+    daemon = _FakeDaemon()
+    dispatcher = LoopInputDispatcher(daemon, max_queue_size=0)
+    dispatcher._store = store
+
+    await dispatcher.enqueue(
+        "loop-a",
+        LoopInputMessage(type="follow_on_park", follow_on={"follow_on_id": "fol_old"}),
+    )
+    await dispatcher.enqueue(
+        "loop-a",
+        LoopInputMessage(type="follow_on_park", follow_on={"follow_on_id": "fol_new"}),
+    )
+    await dispatcher.shutdown()
+
+    assert await dispatcher.delete_other_parked_follow_on("loop-a", "fol_new") == 1
+    rows = await store.pending_rows("loop-a")
+    assert len(rows) == 1
+    assert '"fol_new"' in rows[0]["payload"]
+
+
+@pytest.mark.asyncio
 async def test_worker_survives_processing_exception(store: LoopInputStore) -> None:
     class _ExplodingDaemon(_FakeDaemon):
         async def _process_loop_input_message(self, loop_id: str, msg: LoopInputMessage) -> None:

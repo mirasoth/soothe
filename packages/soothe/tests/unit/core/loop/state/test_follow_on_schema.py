@@ -16,9 +16,16 @@ from soothe.sloop.state.schemas import FollowOn, PlanResult
 def test_follow_on_defaults() -> None:
     sig = FollowOn(follow_on_id="fol_abc", goal_prompt="do it")
     assert sig.kind == "exec"
-    assert sig.interaction_mode == "agent"
+    assert sig.origin_mode == "agent"
     assert sig.confirmation == "auto"
     assert sig.plan_path is None
+
+
+def test_follow_on_has_no_continuation_mode() -> None:
+    """RFC-LOOP-031 D7: the continuation mode is the client's `as_mode`."""
+    assert "interaction_mode" not in FollowOn.model_fields
+    dumped = FollowOn(follow_on_id="fol_abc", goal_prompt="do it").model_dump(mode="json")
+    assert "interaction_mode" not in dumped
 
 
 def test_follow_on_requires_id_and_prompt() -> None:

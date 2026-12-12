@@ -323,7 +323,7 @@ class ModeFollowUpBar(Vertical):
         attach = getattr(app, "attach_confirmed_follow_on_turn", None)
         if callable(attach):
             try:
-                await attach()
+                await attach(as_mode=as_mode)
             except Exception:  # noqa: BLE001 — resilient adapter error handling
                 logger.debug("Failed to attach to confirmed follow-on turn", exc_info=True)
         focus = getattr(app, "focus_primary_input", None)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from soothe_nano.core.subagent_wire import is_curated_subagent_wire_event_type
 from soothe_nano.wire.stream_tool_wire import STREAM_TOOL_CALL_UPDATE
@@ -59,6 +59,11 @@ _AGENTIC_FINAL_STDOUT_CAP = 50_000
 
 _STREAM_CHUNK_LEN = 3
 _MSG_PAIR_LEN = 2
+
+#: Sentinel for "the checkpoint carries no usable interaction_mode channel"
+#: (RFC-LOOP-031 D1) — distinct from the valid persisted value ``None``
+#: (an agent-mode goal).
+_NO_PERSISTED_MODE: Final = object()
 
 # Loop status liveness heartbeat: tick `updated_at` every N seconds while the
 # loop is in flight, so periodic reconciliation can trust the timestamp.
@@ -592,6 +597,40 @@ class StrangeLoopMixin:
     on the concrete class.
     """
 
+    async def _persisted_goal_interaction_mode(self, loop_id: str, core_agent: Any) -> Any:
+        """Read the goal's persisted `interaction_mode` channel (RFC-LOOP-031 D1).
+
+        Returns the channel value (`None` for an agent goal), or the
+        ``_NO_PERSISTED_MODE`` sentinel when the checkpoint has no such channel
+        or cannot be read — callers then keep the wire mode.
+        """
+        from soothe.sloop.orchestrator.checkpoint import strange_loop_configurable
+
+        checkpointer = getattr(self, "_checkpointer", None)
+        if checkpointer is None:
+            graph = getattr(core_agent, "graph", None)
+            checkpointer = getattr(graph, "checkpointer", None)
+        if checkpointer is None:
+            return _NO_PERSISTED_MODE
+        try:
+            snapshot = await checkpointer.aget_tuple(
+                {"configurable": strange_loop_configurable(loop_id)}
+            )
+        except Exception:
+            logger.warning(
+                "[StrangeLoop] persisted interaction_mode read failed (loop=%s); "
+                "keeping the wire mode",
+                loop_id,
+                exc_info=True,
+            )
+            return _NO_PERSISTED_MODE
+        checkpoint = getattr(snapshot, "checkpoint", None) or {}
+        values = checkpoint.get("channel_values") or {}
+        if "interaction_mode" not in values:
+            return _NO_PERSISTED_MODE
+        mode = values.get("interaction_mode")
+        return mode if mode in ("plan", "ask", "bypass") else None
+
     async def _run_strange_loop(
         self,
         user_input: str,
@@ -658,18 +697,27 @@ class StrangeLoopMixin:
             ).to_dict()
         )
 
-        await self._materialize_core_agent(interaction_mode)  # type: ignore[attr-defined]
+        core_agent = await self._materialize_core_agent(interaction_mode)  # type: ignore[attr-defined]
 
         from soothe.sloop.strange_loop import StrangeLoop
 
-        if interaction_mode == "plan":
-            core_agent = self._plan_core_agent
-        elif interaction_mode == "ask":
-            core_agent = self._ask_core_agent
-        elif interaction_mode == "bypass":
-            core_agent = self._bypass_core_agent
-        else:
-            core_agent = self._agent
+        # RFC-LOOP-031 D1/D2: a turn that resumes an existing goal runs in the
+        # mode that goal was started in, not the mode the client composer is
+        # currently on. Read the persisted channel before selecting the graph
+        # so graph selection, the per-step configurable and the guards agree.
+        if clarification_answer or clarification_answers or resume_interrupted:
+            persisted_mode = await self._persisted_goal_interaction_mode(
+                strange_loop_id, core_agent
+            )
+            if persisted_mode is not _NO_PERSISTED_MODE and persisted_mode != interaction_mode:
+                logger.info(
+                    "[StrangeLoop] resume inherits goal interaction_mode=%s (wire=%s)",
+                    persisted_mode,
+                    interaction_mode,
+                )
+                interaction_mode = persisted_mode
+                core_agent = await self._materialize_core_agent(interaction_mode)  # type: ignore[attr-defined]
+
         loop_agent = StrangeLoop(
             core_agent=core_agent,
             config=self._config,

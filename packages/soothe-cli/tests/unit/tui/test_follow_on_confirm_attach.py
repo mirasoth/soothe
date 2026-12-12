@@ -61,6 +61,7 @@ class _AttachApp(_ExecutionMixin):
         self.backend_ready = True
         self.spinners: list[str] = []
         self.sent: list[tuple[str, bool]] = []
+        self.overrides: list[str | None] = []
 
     def _runtime_backend_ready(self) -> bool:
         return self.backend_ready
@@ -70,6 +71,7 @@ class _AttachApp(_ExecutionMixin):
 
     async def _send_to_agent(self, message: str, **kwargs: Any) -> None:
         self.sent.append((message, bool(kwargs.get("skip_daemon_send_turn"))))
+        self.overrides.append(kwargs.get("interaction_mode_override"))
 
 
 @pytest.mark.asyncio
@@ -134,6 +136,30 @@ async def test_attach_starts_reader_without_sending_a_turn() -> None:
 
     assert app.sent == [("", True)]
     assert app.spinners == ["Submitting"]
+    # No continuation mode was confirmed → the sticky composer mode labels it.
+    assert app.overrides == [None]
+
+
+@pytest.mark.asyncio
+async def test_attach_labels_a_plan_continuation() -> None:
+    """RFC-LOOP-031 D10: a "Draft a plan" confirmation runs a daemon-owned
+    plan-mode turn; the attach reader must not inherit the sticky composer
+    mode (which is always reset to agent after a decision)."""
+    app = _AttachApp()
+
+    await app.attach_confirmed_follow_on_turn(as_mode="plan")
+
+    assert app.sent == [("", True)]
+    assert app.overrides == ["plan"]
+
+
+@pytest.mark.asyncio
+async def test_attach_labels_an_agent_continuation_without_override() -> None:
+    app = _AttachApp()
+
+    await app.attach_confirmed_follow_on_turn(as_mode="agent")
+
+    assert app.overrides == [None]
 
 
 @pytest.mark.asyncio

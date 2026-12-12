@@ -134,17 +134,30 @@ class DaemonHandlersMixin:
             ):
                 logger.warning("[follow_on] ignoring malformed park loop=%s", (loop_id or "?")[:16])
                 return
+            # RFC-LOOP-031 D9: a new park never silently overwrites an
+            # unconfirmed one — the older handoff is voided explicitly at the
+            # durable layer so a restart cannot resurrect it.
+            if pending is not None and str(pending.get("follow_on_id") or "") != parked_id:
+                logger.warning(
+                    "[follow_on] replacing unconfirmed park loop=%s old=%s new=%s",
+                    loop_id[:16],
+                    pending.get("follow_on_id"),
+                    parked_id,
+                )
+                await self._delete_follow_on_park_rows(loop_id, keep_follow_on_id=parked_id)
             self._pending_follow_ons[loop_id] = dict(follow_on)
             logger.info("[follow_on] parked loop=%s follow_on=%s", loop_id[:16], parked_id)
             return
 
         if msg_type == "follow_on_dismiss":
             if pending and (not follow_on_id or pending.get("follow_on_id") == follow_on_id):
+                dismissed_id = str(pending.get("follow_on_id") or "").strip()
                 self._pending_follow_ons.pop(loop_id, None)
+                await self._delete_follow_on_park_rows(loop_id, follow_on_id=dismissed_id or None)
                 logger.info(
                     "[follow_on] dismissed loop=%s follow_on=%s",
                     loop_id[:16],
-                    follow_on_id or pending.get("follow_on_id"),
+                    follow_on_id or dismissed_id,
                 )
             else:
                 logger.debug(
@@ -164,13 +177,14 @@ class DaemonHandlersMixin:
             logger.warning("[follow_on] confirm id mismatch loop=%s", loop_id[:16])
             return
         goal_prompt = str(pending.get("goal_prompt") or "").strip()
+        handoff_id = str(pending.get("follow_on_id") or "").strip() or None
         self._pending_follow_ons.pop(loop_id, None)
+        await self._delete_follow_on_park_rows(loop_id, follow_on_id=handoff_id)
         if not goal_prompt:
             return
         as_mode = str(msg.get("as_mode") or "agent").strip()
         if as_mode not in ("agent", "plan"):
             as_mode = "agent"
-        handoff_id = str(pending.get("follow_on_id") or "").strip() or None
         await self._loop_input_dispatcher.enqueue(
             loop_id,
             LoopInputMessage(
@@ -189,19 +203,51 @@ class DaemonHandlersMixin:
             as_mode,
         )
 
+    async def _delete_follow_on_park_rows(
+        self,
+        loop_id: str,
+        *,
+        follow_on_id: str | None = None,
+        keep_follow_on_id: str | None = None,
+    ) -> None:
+        """Delete sticky durable park rows for a loop (best effort).
+
+        RFC-LOOP-031 D6: park rows survive worker pickup, so every consume /
+        supersede path must clear them or a restart resurrects the handoff.
+        """
+        dispatcher = getattr(self, "_loop_input_dispatcher", None)
+        if dispatcher is None:
+            return
+        if follow_on_id:
+            delete = getattr(dispatcher, "delete_parked_follow_on_by_id", None)
+            args: tuple[Any, ...] = (loop_id, follow_on_id)
+        elif keep_follow_on_id:
+            delete = getattr(dispatcher, "delete_other_parked_follow_on", None)
+            args = (loop_id, keep_follow_on_id)
+        else:
+            return
+        if not callable(delete):
+            return
+        try:
+            await delete(*args)
+        except Exception:
+            logger.warning(
+                "[follow_on] durable park delete failed loop=%s",
+                loop_id[:16],
+                exc_info=True,
+            )
+
     async def _void_parked_follow_on(self, loop_id: str, *, reason: str) -> None:
         """Drop the loop's parked (unconfirmed) follow-on handoff.
 
         An organic user input starting a new goal turn replaces the parked
         continuation — the operator typed instead of confirming — so the
-        stale park must never re-surface the follow-up bar. The park is a
-        durable dispatcher row replayed on restart, so void it at the durable
-        layer too; otherwise a restart between park and pickup re-mounts the
-        superseded bar.
+        stale park must never re-surface the follow-up bar. Park rows are
+        sticky durable rows replayed on restart, so void them at the durable
+        layer too — including rows that have not reached the registry yet
+        (RFC-LOOP-031 D6).
         """
         parked = self._pending_follow_ons.pop(loop_id, None)
-        if parked is None:
-            return
         dispatcher = getattr(self, "_loop_input_dispatcher", None)
         delete_parked = getattr(dispatcher, "delete_parked_follow_on", None)
         if callable(delete_parked):
@@ -213,6 +259,8 @@ class DaemonHandlersMixin:
                     loop_id[:16],
                     exc_info=True,
                 )
+        if parked is None:
+            return
         logger.info(
             "[follow_on] voided superseded park loop=%s follow_on=%s reason=%s",
             loop_id[:16],

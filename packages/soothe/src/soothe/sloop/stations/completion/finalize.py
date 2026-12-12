@@ -59,7 +59,7 @@ def _goal_completion_ledger_human_content() -> str:
     )
 
 
-async def _finalize_ce_goal_if_unparked(ctx: LoopRuntimeContext) -> None:
+async def _finalize_ce_goal_if_unparked(ctx: LoopRuntimeContext) -> bool:
     """Complete the CE goal unless it is parked for an unanswered ask.
 
     Park invariant: a CE goal in ``awaiting_clarification`` holds an
@@ -69,11 +69,14 @@ async def _finalize_ce_goal_if_unparked(ctx: LoopRuntimeContext) -> None:
     continuation (bf99 incident). The park is cleared by the answer path
     (``resolve_clarification``), so seeing it here means the
     completion raced the ask and must hold.
+
+    Returns:
+        `True` when the goal is parked and completion was refused.
     """
     ce = ctx.ce
     goal_id = ctx.ce_goal_id
     if ce is None or not goal_id:
-        return
+        return False
     get_goal = getattr(ce, "get_goal", None)
     if callable(get_goal):
         try:
@@ -91,8 +94,9 @@ async def _finalize_ce_goal_if_unparked(ctx: LoopRuntimeContext) -> None:
                 "refusing to complete — holding the park for the pending ask",
                 goal_id,
             )
-            return
+            return True
     await ce.finalize_goal(goal_id, status="completed")
+    return False
 
 
 def _append_goal_completion_ledger_pair(
@@ -442,9 +446,10 @@ async def _finalize_plan_mode_approve(
             working_memory=None,
         )
 
+    ce_goal_parked = False
     if ctx.ce is not None:
         try:
-            await _finalize_ce_goal_if_unparked(ctx)
+            ce_goal_parked = await _finalize_ce_goal_if_unparked(ctx)
         except Exception:
             logger.warning("[goal_completion] CE goal finalization failed", exc_info=True)
 
@@ -453,12 +458,16 @@ async def _finalize_plan_mode_approve(
     # Empty ``full_output`` + ``skip_goal_completion_wire_duplicate`` ensures
     # the runner surfaces nothing to the user; ``follow_on`` is carried
     # so the daemon enqueues the exec goal after this goal terminates.
+    #
+    # RFC-LOOP-031 D8: while the CE goal is parked on an unanswered ask the
+    # handoff is withheld — the daemon must not start an exec goal for a goal
+    # whose question is still open.
     updated_result = plan_result.model_copy(
         update={
             "full_output": "",
             "status": "done",
             "evidence_summary": "",
-            "follow_on": getattr(ctx.scratch, "follow_on", None),
+            "follow_on": (None if ce_goal_parked else getattr(ctx.scratch, "follow_on", None)),
         }
     )
     await ctx.emit(
@@ -651,7 +660,6 @@ def _answered_follow_on(
         kind="exec",
         goal_prompt=goal_prompt,
         plan_path=None,
-        interaction_mode="agent",
         origin_mode=mode,
         confirmation="user",
     )
@@ -963,7 +971,6 @@ async def node_goal_completion(
                 kind="exec",
                 goal_prompt=ask_prompt,
                 plan_path=None,
-                interaction_mode="agent",
                 origin_mode="ask",
                 confirmation="user",
             )
@@ -972,16 +979,11 @@ async def node_goal_completion(
             "full_output": final_output,
             "status": "done",
             "evidence_summary": seeded_evidence or plan_result.evidence_summary,
-            # Bug #3: carry the follow-on handoff so the daemon runs its single
-            # follow-on branch after this goal ends. ``ctx.scratch.follow_on``
-            # is set by handle_plan_mode_review_answer on approve (auto);
-            # answered-clarification and ask completions get the
-            # user-confirmed handoffs below.
-            "follow_on": (
-                getattr(ctx.scratch, "follow_on", None)
-                or _answered_follow_on(ctx, interaction_mode=goal_mode)
-                or ask_follow_on
-            ),
+            # Unified goal follow-on: the continuation turn's mode is the
+            # client's `as_mode` at confirm, so the handoff only carries the
+            # producing mode (`origin_mode`). `ctx.scratch.follow_on` never
+            # reaches here — plan approve short-circuits above.
+            "follow_on": (_answered_follow_on(ctx, interaction_mode=goal_mode) or ask_follow_on),
         }
     )
 

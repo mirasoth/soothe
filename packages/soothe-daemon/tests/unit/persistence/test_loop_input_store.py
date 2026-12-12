@@ -72,6 +72,50 @@ async def test_delete_parked_follow_on_only_removes_park_rows(store: LoopInputSt
 
 
 @pytest.mark.asyncio
+async def test_delete_parked_follow_on_by_id_removes_only_that_handoff(
+    store: LoopInputStore,
+) -> None:
+    """RFC-LOOP-031 D6: park rows are sticky, so a consumed handoff is deleted
+    by id — a sibling park (and every non-park row) must survive."""
+    await store.enqueue(
+        "loop-a", "park1", '{"type": "follow_on_park", "follow_on": {"follow_on_id": "fol_1"}}'
+    )
+    await store.enqueue(
+        "loop-a", "park2", '{"type": "follow_on_park", "follow_on": {"follow_on_id": "fol_2"}}'
+    )
+    await store.enqueue("loop-a", "input1", '{"type": "input", "text": "go"}')
+
+    assert await store.delete_parked_follow_on_by_id("loop-a", "fol_1") == 1
+    assert {r["id"] for r in await store.pending_rows("loop-a")} == {"park2", "input1"}
+
+    # Idempotent: an unknown handoff id deletes nothing.
+    assert await store.delete_parked_follow_on_by_id("loop-a", "fol_1") == 0
+
+
+@pytest.mark.asyncio
+async def test_delete_other_parked_follow_on_keeps_the_named_handoff(
+    store: LoopInputStore,
+) -> None:
+    """D9: a replacement park voids every other park row for the loop."""
+    await store.enqueue(
+        "loop-a", "park1", '{"type": "follow_on_park", "follow_on": {"follow_on_id": "fol_1"}}'
+    )
+    await store.enqueue(
+        "loop-a", "park2", '{"type": "follow_on_park", "follow_on": {"follow_on_id": "fol_2"}}'
+    )
+    await store.enqueue(
+        "loop-a", "park3", '{"type": "follow_on_park", "follow_on": {"follow_on_id": "fol_2"}}'
+    )
+    await store.enqueue("loop-a", "input1", '{"type": "input", "text": "go"}')
+    await store.enqueue(
+        "loop-b", "park4", '{"type": "follow_on_park", "follow_on": {"follow_on_id": "fol_1"}}'
+    )
+
+    assert await store.delete_other_parked_follow_on("loop-a", "fol_2") == 1
+    assert {r["id"] for r in await store.pending_rows()} == {"park2", "park3", "input1", "park4"}
+
+
+@pytest.mark.asyncio
 async def test_meta_roundtrip_and_upsert(store: LoopInputStore) -> None:
     assert await store.get_meta("event_seq:loop-a") is None
     await store.set_meta("event_seq:loop-a", "12")

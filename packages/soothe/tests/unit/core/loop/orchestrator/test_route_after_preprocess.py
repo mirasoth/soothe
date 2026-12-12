@@ -29,6 +29,38 @@ def test_route_after_enter_missing_route_falls_back_to_dispatch() -> None:
     assert route_after_enter({}) == "dispatch"
 
 
+def test_route_after_enter_plan_mode_never_delegates() -> None:
+    """RFC-LOOP-031 D4: delegation skips root_eval, so plan review would too."""
+    state = {"intent_route": "wired_subagent", "interaction_mode": "plan"}
+    assert route_after_enter(state) == "dispatch"
+
+
+def test_route_after_enter_ask_mode_never_delegates() -> None:
+    """RFC-LOOP-031 D4: an ask goal keeps its routing guard."""
+    state = {"intent_route": "wired_subagent", "interaction_mode": "ask"}
+    assert route_after_enter(state) == "dispatch"
+
+
+@pytest.mark.asyncio
+async def test_init_or_resume_plan_mode_wired_hint_still_dispatches() -> None:
+    """A plan-mode goal with a wired-subagent hint stays on the plan path."""
+    ctx = SimpleNamespace(
+        loop_state=SimpleNamespace(
+            routing_classification=build_routing_classification(None, "deep_research"),
+            goal="draft a research plan",
+            goal_user_submission="draft a research plan",
+        ),
+        preferred_subagent="deep_research",
+        interaction_mode="plan",
+        emit=_noop_emit,
+    )
+
+    result = await node_init_or_resume(ctx, {})  # type: ignore[arg-type]
+
+    assert result["intent_route"] == "wired_subagent"
+    assert route_after_enter(result) == "dispatch"
+
+
 # -- node_init_or_resume ----------------------------------------------------------
 
 

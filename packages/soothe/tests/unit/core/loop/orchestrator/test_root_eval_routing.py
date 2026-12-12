@@ -59,3 +59,19 @@ def test_root_eval_plan_mode_takes_precedence_over_dispatch() -> None:
         route_after_root_eval({"interaction_mode": "plan", "root_eval_route": "dispatch"})
         == "plan_review"
     )
+
+
+def test_root_eval_ask_mode_never_dispatches() -> None:
+    """RFC-LOOP-031 D3: ask is read-only, so a dispatch route still finalizes.
+
+    `root_eval`'s context check is no longer the only thing between an ask
+    goal and mutating execution.
+    """
+    assert (
+        route_after_root_eval({"interaction_mode": "ask", "root_eval_route": "dispatch"})
+        == "finalize"
+    )
+
+
+def test_root_eval_ask_mode_routes_to_finalize() -> None:
+    assert route_after_root_eval({"interaction_mode": "ask"}) == "finalize"

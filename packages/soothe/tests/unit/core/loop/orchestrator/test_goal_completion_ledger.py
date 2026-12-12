@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -1030,7 +1031,6 @@ async def test_plan_mode_approve_skips_summary() -> None:
         kind="exec",
         goal_prompt="count one to five",
         plan_path="/ws/.soothe/plans/p.md",
-        interaction_mode="agent",
         confirmation="auto",
     )
 
@@ -1047,27 +1047,83 @@ async def test_plan_mode_approve_skips_summary() -> None:
     ]
     assert stream_events == []
 
-    # No NEW goal_completion ledger pair was appended by finalize (the two
-    # pre-existing entries are the plan body + approve action).
-    gc_ai = [
-        m
-        for m in loop_state.loop_messages
-        if getattr(m, "phase", None) == "goal_completion" and isinstance(m, LoopAIMessage)
-    ]
-    assert len(gc_ai) == 2
-    assert gc_ai[0].content == "## Plan: count\n1, 2, 3, 4, 5"
-    assert gc_ai[1].content == "Plan approved by operator."
 
-    # completed event carries follow_on and empty full_output.
+@pytest.mark.asyncio
+async def test_plan_mode_approve_withholds_follow_on_while_ce_goal_parked() -> None:
+    """RFC-LOOP-031 D8: a goal parked on an unanswered ask must not hand off.
+
+    The daemon would otherwise enqueue an exec goal while the original goal's
+    question is still open.
+    """
+    ce = _make_ce()
+    loop_state = LoopState(goal="count one to five", thread_id="thr-plan-parked")
+    goal = GoalNode(description="count one to five")
+    ce._dag.add_goal(goal)
+    loop_state.bind_ce(ce, goal.id)
+    plan_result = PlanResult(
+        status="done",
+        goal_progress="complete",
+        require_goal_completion=False,
+        full_output="## Plan: count",
+    )
+    pm = StepPlanManagerAdapter(subengine=ce.planning.step, goal_id=goal.id)
+    pm.determine_completion_strategy = Mock(return_value=CompletionStrategy.SYNTHESIZE)
+
+    strange_loop = Mock()
+    strange_loop.loop_planner = Mock()
+    strange_loop.loop_planner._model = Mock()
+    strange_loop.core_agent = Mock()
+    strange_loop._fast_llm = Mock()
+
+    sm = Mock()
+    sm.record_iteration = AsyncMock()
+    sm.finalize_goal = AsyncMock()
+
+    ctx = _ctx(
+        loop_state=loop_state,
+        plan_manager=pm,
+        strange_loop=strange_loop,
+        state_manager=sm,
+        plan_result=plan_result,
+        ce=ce,
+        goal=goal,
+    )
+    ctx.scratch.follow_on = FollowOn(
+        follow_on_id="fol_parked0001",
+        kind="exec",
+        goal_prompt="count one to five",
+        plan_path="/ws/.soothe/plans/p.md",
+        confirmation="auto",
+    )
+    # The CE goal is parked awaiting an unanswered clarification.
+    ctx.ce.get_goal = AsyncMock(  # type: ignore[method-assign]
+        return_value=SimpleNamespace(status="awaiting_clarification")
+    )
+    ctx.ce.finalize_goal = AsyncMock()  # type: ignore[method-assign]
+
+    await node_goal_completion(ctx, {})
+
     completed_payload = next(
         (c.args[1] for c in ctx.emit.await_args_list if c.args and c.args[0] == "completed"),
         None,
     )
     assert completed_payload is not None
+    assert completed_payload["result"].follow_on is None
     assert completed_payload["result"].full_output == ""
     assert completed_payload["result"].status == "done"
     assert completed_payload["skip_goal_completion_wire_duplicate"] is True
-    assert completed_payload["result"].follow_on is ctx.scratch.follow_on
+
+    # The park is held: the CE goal must stay resumable by the pending answer.
+    ctx.ce.finalize_goal.assert_not_awaited()
+
+    # The plan-mode approve path never appends a goal_completion pair, and the
+    # withheld handoff must not leak one either.
+    gc_ai = [
+        m
+        for m in loop_state.loop_messages
+        if getattr(m, "phase", None) == "goal_completion" and isinstance(m, LoopAIMessage)
+    ]
+    assert gc_ai == []
 
 
 @pytest.mark.asyncio
@@ -1263,7 +1319,6 @@ async def test_ask_completion_carries_user_confirmed_follow_on() -> None:
     assert sig is not None
     assert sig.confirmation == "user"
     assert sig.kind == "exec"
-    assert sig.interaction_mode == "agent"
     assert sig.origin_mode == "ask"
     assert sig.goal_prompt == "diagnose the flaky test"
     assert sig.plan_path is None

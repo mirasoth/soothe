@@ -19,7 +19,7 @@ _HANDOFF = {
     "kind": "exec",
     "goal_prompt": "do the thing",
     "plan_path": None,
-    "interaction_mode": "agent",
+    "origin_mode": "agent",
     "confirmation": "user",
 }
 
@@ -42,6 +42,7 @@ class _StubDaemonHandlers:
         self._convert_orphan_clarification_answer = AsyncMock(return_value=None)
 
     _handle_follow_on_signal = DaemonHandlersMixin._handle_follow_on_signal
+    _delete_follow_on_park_rows = DaemonHandlersMixin._delete_follow_on_park_rows
     _void_parked_follow_on = DaemonHandlersMixin._void_parked_follow_on
     _process_loop_input_message = DaemonHandlersMixin._process_loop_input_message
 
@@ -146,10 +147,73 @@ async def test_void_drops_parked_handoff() -> None:
     h._loop_input_dispatcher.delete_parked_follow_on.assert_awaited_once_with("loop-1")
 
 
-async def test_void_without_park_is_noop() -> None:
+async def test_void_without_registry_still_clears_durable_rows() -> None:
+    """RFC-LOOP-031 D6: park rows are sticky, so an empty registry does not
+    mean an empty durable queue — a row enqueued but not yet replayed must be
+    voided too."""
     h = _stub()
     await h._void_parked_follow_on("loop-1", reason="organic input")
     assert h._pending_follow_ons == {}
+    h._loop_input_dispatcher.delete_parked_follow_on.assert_awaited_once_with("loop-1")
+
+
+# ---------------------------------------------------------------------------
+# Sticky park rows: consume / replace by handoff id (RFC-LOOP-031 D6/D9)
+# ---------------------------------------------------------------------------
+
+
+async def test_confirm_deletes_only_the_consumed_park_row() -> None:
+    h = _stub()
+    h._pending_follow_ons["loop-1"] = dict(_HANDOFF)
+    await h._handle_follow_on_signal("loop-1", "follow_on_confirm", {"follow_on_id": "fol_abc123"})
+    h._loop_input_dispatcher.delete_parked_follow_on_by_id.assert_awaited_once_with(
+        "loop-1", "fol_abc123"
+    )
+    h._loop_input_dispatcher.delete_other_parked_follow_on.assert_not_awaited()
+
+
+async def test_dismiss_deletes_only_the_consumed_park_row() -> None:
+    h = _stub()
+    h._pending_follow_ons["loop-1"] = dict(_HANDOFF)
+    await h._handle_follow_on_signal("loop-1", "follow_on_dismiss", {"follow_on_id": "fol_abc123"})
+    h._loop_input_dispatcher.delete_parked_follow_on_by_id.assert_awaited_once_with(
+        "loop-1", "fol_abc123"
+    )
+
+
+async def test_rejected_confirm_keeps_durable_park_row() -> None:
+    """A mismatched confirm consumed nothing — the park must stay replayable."""
+    h = _stub()
+    h._pending_follow_ons["loop-1"] = dict(_HANDOFF)
+    await h._handle_follow_on_signal("loop-1", "follow_on_confirm", {"follow_on_id": "fol_other"})
+    h._loop_input_dispatcher.delete_parked_follow_on_by_id.assert_not_awaited()
+    h._loop_input_dispatcher.delete_parked_follow_on.assert_not_awaited()
+
+
+async def test_dismiss_without_parked_handoff_keeps_durable_rows() -> None:
+    h = _stub()
+    await h._handle_follow_on_signal("loop-1", "follow_on_dismiss", {"follow_on_id": "fol_abc123"})
+    h._loop_input_dispatcher.delete_parked_follow_on_by_id.assert_not_awaited()
+
+
+async def test_new_park_voids_the_superseded_handoff_explicitly() -> None:
+    """D9: a replacement never silently overwrites an unconfirmed park."""
+    h = _stub()
+    h._pending_follow_ons["loop-1"] = dict(_HANDOFF)
+    newer = dict(_HANDOFF, follow_on_id="fol_new")
+    await h._handle_follow_on_signal("loop-1", "follow_on_park", {"follow_on": newer})
+    assert h._pending_follow_ons["loop-1"] == newer
+    h._loop_input_dispatcher.delete_other_parked_follow_on.assert_awaited_once_with(
+        "loop-1", "fol_new"
+    )
+
+
+async def test_reparking_the_same_handoff_deletes_nothing() -> None:
+    """A replayed park row (restart recovery) must not void itself."""
+    h = _stub()
+    h._pending_follow_ons["loop-1"] = dict(_HANDOFF)
+    await h._handle_follow_on_signal("loop-1", "follow_on_park", {"follow_on": dict(_HANDOFF)})
+    h._loop_input_dispatcher.delete_other_parked_follow_on.assert_not_awaited()
     h._loop_input_dispatcher.delete_parked_follow_on.assert_not_awaited()
 
 

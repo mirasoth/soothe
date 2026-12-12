@@ -52,13 +52,44 @@ def _now_iso() -> str:
     return datetime.now(tz=UTC).isoformat()
 
 
-def _payload_is_follow_on_park(payload: str) -> bool:
-    """Return True when a durable row holds a `follow_on_park` control message."""
+def _payload_follow_on_park_id(payload: str) -> str | None:
+    """Return the handoff id of a durable row, or `None` when it is not a park row.
+
+    RFC-LOOP-031 D6: park rows are sticky (not deleted at worker pickup), so
+    consumers need to address them by handoff id. An empty string means a park
+    row whose payload carries no id (malformed; treated as its own key).
+    """
     try:
         data = json.loads(payload)
     except (TypeError, ValueError):
-        return False
-    return isinstance(data, dict) and data.get("type") == "follow_on_park"
+        return None
+    if not isinstance(data, dict) or data.get("type") != "follow_on_park":
+        return None
+    follow_on = data.get("follow_on")
+    if not isinstance(follow_on, dict):
+        return ""
+    return str(follow_on.get("follow_on_id") or "")
+
+
+def _park_row_ids(
+    rows: list[Any], *, only: str | None = None, keep: str | None = None
+) -> list[str]:
+    """Select durable park row ids by handoff id.
+
+    `only` keeps rows of that handoff (delete the rest is NOT implied);
+    `keep` drops rows of that handoff (delete every other park row).
+    """
+    selected: list[str] = []
+    for row in rows:
+        row_id = _payload_follow_on_park_id(row["payload"])
+        if row_id is None:
+            continue
+        if only is not None and row_id != only:
+            continue
+        if keep is not None and row_id == keep:
+            continue
+        selected.append(str(row["id"]))
+    return selected
 
 
 class LoopInputStore:
@@ -133,23 +164,41 @@ class LoopInputStore:
         return conn.execute("SELECT changes()").fetchone()[0]
 
     async def delete_parked_follow_on(self, loop_id: str) -> int:
-        """Remove durable `follow_on_park` rows for a loop (supersession void).
+        """Remove every durable `follow_on_park` row for a loop (supersession void).
 
-        Park rows are replayed by `recover_pending_inputs` on restart, so a
-        superseded handoff must be voided at the durable layer too — clearing
-        only the in-memory registry would let the park re-surface. Returns the
-        number of deleted rows.
+        Park rows are sticky and replayed by `recover_pending_inputs` on
+        restart, so a superseded handoff must be voided at the durable layer
+        too. Returns the number of deleted rows.
         """
         return await self._runtime.run_write(
             lambda conn: self._delete_parked_follow_on_sync(conn, loop_id)
         )
 
-    def _delete_parked_follow_on_sync(self, conn: sqlite3.Connection, loop_id: str) -> int:
+    async def delete_parked_follow_on_by_id(self, loop_id: str, follow_on_id: str) -> int:
+        """Remove the park rows of one handoff (confirm / dismiss consumed it)."""
+        return await self._runtime.run_write(
+            lambda conn: self._delete_parked_follow_on_sync(conn, loop_id, only=follow_on_id)
+        )
+
+    async def delete_other_parked_follow_on(self, loop_id: str, keep_follow_on_id: str) -> int:
+        """Remove every park row except the named handoff's (new park replaces old)."""
+        return await self._runtime.run_write(
+            lambda conn: self._delete_parked_follow_on_sync(conn, loop_id, keep=keep_follow_on_id)
+        )
+
+    def _delete_parked_follow_on_sync(
+        self,
+        conn: sqlite3.Connection,
+        loop_id: str,
+        *,
+        only: str | None = None,
+        keep: str | None = None,
+    ) -> int:
         rows = conn.execute(
             "SELECT id, payload FROM loop_input_queue WHERE loop_id = ?",
             (loop_id,),
         ).fetchall()
-        ids = [row["id"] for row in rows if _payload_is_follow_on_park(row["payload"])]
+        ids = _park_row_ids([dict(row) for row in rows], only=only, keep=keep)
         for row_id in ids:
             conn.execute("DELETE FROM loop_input_queue WHERE id = ?", (row_id,))
         return len(ids)
@@ -279,12 +328,34 @@ class PostgresLoopInputStore:
         return max(0, deleted)
 
     async def delete_parked_follow_on(self, loop_id: str) -> int:
-        """Remove durable `follow_on_park` rows for a loop (supersession void)."""
+        """Remove every durable `follow_on_park` row for a loop (supersession void)."""
         async with self._writer_lock:
             pool = await self._ensure_pool()
             return await asyncio.to_thread(self._delete_parked_follow_on_sync, pool, loop_id)
 
-    def _delete_parked_follow_on_sync(self, pool: Any, loop_id: str) -> int:
+    async def delete_parked_follow_on_by_id(self, loop_id: str, follow_on_id: str) -> int:
+        """Remove the park rows of one handoff (confirm / dismiss consumed it)."""
+        async with self._writer_lock:
+            pool = await self._ensure_pool()
+            return await asyncio.to_thread(
+                self._delete_parked_follow_on_sync, pool, loop_id, follow_on_id
+            )
+
+    async def delete_other_parked_follow_on(self, loop_id: str, keep_follow_on_id: str) -> int:
+        """Remove every park row except the named handoff's (new park replaces old)."""
+        async with self._writer_lock:
+            pool = await self._ensure_pool()
+            return await asyncio.to_thread(
+                self._delete_parked_follow_on_sync, pool, loop_id, None, keep_follow_on_id
+            )
+
+    def _delete_parked_follow_on_sync(
+        self,
+        pool: Any,
+        loop_id: str,
+        only: str | None = None,
+        keep: str | None = None,
+    ) -> int:
         with pool.connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -292,7 +363,7 @@ class PostgresLoopInputStore:
                     (loop_id,),
                 )
                 rows = cur.fetchall()
-                ids = [row["id"] for row in rows if _payload_is_follow_on_park(row["payload"])]
+                ids = _park_row_ids(list(rows), only=only, keep=keep)
                 for row_id in ids:
                     cur.execute("DELETE FROM loop_input_queue WHERE id = %s", (row_id,))
             conn.commit()

@@ -120,6 +120,30 @@ def build_loop_graph_invoke_config(ctx: LoopRuntimeContext) -> dict[str, Any]:
     return out
 
 
+def _inherit_persisted_interaction_mode(ctx: LoopRuntimeContext, snapshot: Any) -> None:
+    """Mirror the goal's persisted channel mode onto the runtime context.
+
+    RFC-LOOP-031 D1: `enter_loop` is the only writer of the `interaction_mode`
+    channel, and resume paths never pass through it. Without this mirror the
+    context keeps the wire mode while the routing edges and `finalize` read the
+    persisted goal mode — a resumed read-only goal could then run its guards
+    under an agent mode (or the reverse).
+    """
+    values = getattr(snapshot, "values", None)
+    if not isinstance(values, dict) or "interaction_mode" not in values:
+        return
+    persisted = values.get("interaction_mode")
+    if persisted == ctx.interaction_mode:
+        return
+    logger.info(
+        "[runner] resume inherits goal interaction_mode=%s (wire=%s) loop=%s",
+        persisted,
+        ctx.interaction_mode,
+        ctx.state_manager.loop_id,
+    )
+    ctx.interaction_mode = persisted
+
+
 async def _clarification_resume_command(
     *,
     snapshot: Any,
@@ -197,6 +221,7 @@ async def invoke_strange_loop_graph(ctx: LoopRuntimeContext) -> None:
                 )
                 if resume_cmd is not None:
                     graph_input = resume_cmd
+                    _inherit_persisted_interaction_mode(ctx, snapshot)
                 else:
                     logger.warning(
                         "[runner] clarification resume aborted (unsafe origin); "
@@ -227,7 +252,12 @@ async def invoke_strange_loop_graph(ctx: LoopRuntimeContext) -> None:
         # with `None` (LangGraph breakpoint resume) instead of starting a
         # fresh iteration with new input.
         try:
-            pending_nodes = await _breakpoint_pending_nodes(compiled, config)
+            snapshot = await compiled.aget_state(config)
+            pending_nodes = (
+                [str(node) for node in (getattr(snapshot, "next", None) or ())]
+                if _paused_at_static_breakpoint(snapshot)
+                else []
+            )
             if pending_nodes:
                 logger.info(
                     "[runner] Resuming static breakpoint pause at %s (loop=%s)",
@@ -235,6 +265,7 @@ async def invoke_strange_loop_graph(ctx: LoopRuntimeContext) -> None:
                     loop_id,
                 )
                 graph_input = None
+                _inherit_persisted_interaction_mode(ctx, snapshot)
         except Exception:
             logger.exception(
                 "[runner] failed to read graph state for breakpoint resume (loop=%s); "
