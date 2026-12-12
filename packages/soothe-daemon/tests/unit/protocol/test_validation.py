@@ -22,7 +22,7 @@ async def test_models_list_response_shape() -> None:
         _active_threads: set[Any] = set()
         _runner = SimpleNamespace(current_thread_id="t-models")
 
-        async def _send_client_message(self, client_id: Any, msg: dict[str, Any]) -> None:
+        async def _send_client_message(self, client_id: str, msg: dict[str, Any]) -> None:
             sent.append((client_id, msg))
 
     router = MessageRouter(_FakeDaemon())

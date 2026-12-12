@@ -17,7 +17,7 @@ async def test_command_request_enqueued_for_loop_dispatcher() -> None:
     """WebSocket ``command_request`` must reach the per-loop input dispatcher."""
     q: asyncio.Queue = asyncio.Queue()
 
-    async def enqueue(loop_id: str, msg: dict[str, Any]) -> None:
+    async def enqueue(loop_id: str, msg: Any) -> None:
         await q.put((loop_id, msg))
 
     loop_id = "loop-r"
@@ -50,7 +50,7 @@ async def test_command_request_enqueued_for_loop_dispatcher() -> None:
     # Flattened envelope: ``type`` is the method name (rpc_command), and the
     # envelope ``id`` is carried as ``request_id``. Operation fields
     # (``command``/``params``) are spread to the top level from envelope params.
-    assert queued["type"] == "rpc_command"
-    assert queued["request_id"] == "rid-cmd-404"
-    assert queued["client_id"] == "client-ws"
-    assert queued["command"] == "memory"
+    assert queued.type == "rpc_command"
+    assert queued.request_id == "rid-cmd-404"
+    assert queued.client_id == "client-ws"
+    assert queued.command == "memory"

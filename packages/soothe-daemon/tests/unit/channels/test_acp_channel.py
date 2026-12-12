@@ -32,6 +32,7 @@ from soothe_daemon.channels.base import Channel
 from soothe_daemon.channels.message import ChannelMessage
 from soothe_daemon.config.models import ACPConfig
 from soothe_daemon.events.constants import OUTPUT_TEXT_DELTA
+from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
 
 
 def make_manager(loop_id: str = "acp:test-session") -> MagicMock:
@@ -306,7 +307,7 @@ class TestACPChannelSession:
             # publishing a `command: cancel` event reached nothing.
             manager._loop_input_dispatcher.enqueue.assert_awaited_once_with(
                 "acp:cancel-test",
-                {"type": "command", "cmd": "/cancel", "client_id": None},
+                LoopInputMessage(type="command", cmd="/cancel"),
             )
         finally:
             pending.cancel()

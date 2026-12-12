@@ -17,7 +17,7 @@ from langchain_core.messages import AIMessage
 
 from soothe.config.models import CompletionRulesConfig
 from soothe.sloop.engine.execute.executor import Executor
-from soothe.sloop.engine.execute.step_wave_types import _StreamCollectChunk
+from soothe.sloop.engine.execute.step_wave_types import ToolOutcome, _StreamCollectChunk
 from soothe.sloop.state.schemas import StepAction, StepExecutionRecord
 from soothe.sloop.stations.completion.finalize import (
     _simple_verified_leaf,
@@ -86,7 +86,7 @@ async def test_assess_step_close_runs_for_tool_step() -> None:
             main_tool_count=1,
             messages=[AIMessage(content="edited the file")],
             delegate_final="",
-            outcomes=[{"has_error": False, "tool_name": "edit"}],
+            outcomes=[ToolOutcome.from_dict({"has_error": False, "tool_name": "edit"})],
             has_error=False,
             subgraph_tool_count=0,
         )

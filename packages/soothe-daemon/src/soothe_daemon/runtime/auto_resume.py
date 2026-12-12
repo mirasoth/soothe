@@ -356,14 +356,11 @@ async def recover_incomplete_loops(daemon: Any) -> list[AutoResumeClassification
         except Exception:
             logger.debug("auto_resume heartbeat failed loop=%s", item.loop_id, exc_info=True)
 
+        from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
+
         await daemon._loop_input_dispatcher.enqueue(
             item.loop_id,
-            {
-                "type": "input",
-                "text": item.resume_prompt,
-                "client_id": None,
-                "resume_interrupted": True,
-            },
+            LoopInputMessage(text=item.resume_prompt, resume_interrupted=True),
         )
         logger.info(
             "auto_resume enqueued loop=%s prompt_chars=%d",

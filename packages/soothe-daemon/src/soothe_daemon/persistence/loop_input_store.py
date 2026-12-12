@@ -14,13 +14,17 @@ factory pattern as the cron job store.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import sqlite3
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from soothe_nano.paths import resolve_sqlite_db_path
+
+if TYPE_CHECKING:
+    from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
 
 logger = logging.getLogger(__name__)
 
@@ -340,10 +344,16 @@ def create_loop_input_store(config: Any) -> LoopInputStore | PostgresLoopInputSt
     return LoopInputStore()
 
 
-def serialize_durable_payload(message: dict[str, Any]) -> str | None:
-    """Serialize a queue payload for durable storage, or None when not persistable."""
+def serialize_durable_payload(message: LoopInputMessage) -> str | None:
+    """Serialize a queue message for durable storage, or None when not persistable.
+
+    `durable_id` is an in-memory marker for the row backing this message; it is
+    never written into the row's payload.
+    """
+    row = dataclasses.asdict(message)
+    row.pop("durable_id", None)
     try:
-        data = json.dumps(message, ensure_ascii=False)
+        data = json.dumps(row, ensure_ascii=False)
     except (TypeError, ValueError):
         return None
     if len(data.encode("utf-8", "ignore")) > MAX_DURABLE_PAYLOAD_BYTES:

@@ -38,6 +38,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
+
 if TYPE_CHECKING:
     pass
 
@@ -281,7 +283,7 @@ async def test_input_queue_bounded_under_burst_load():
 
     # Create a test loop queue via dispatcher
     test_loop_id = "test-loop-1"
-    await server._loop_input_dispatcher.enqueue(test_loop_id, {"type": "init"})
+    await server._loop_input_dispatcher.enqueue(test_loop_id, LoopInputMessage(type="init"))
     test_queue = server._loop_input_dispatcher._queues[test_loop_id]
 
     # Simulate burst inputs
@@ -293,11 +295,7 @@ async def test_input_queue_bounded_under_burst_load():
         """Send burst inputs from all clients."""
         for client_id, client in mock_clients.items():
             for i in range(inputs_per_client):
-                msg = {
-                    "type": "input",
-                    "thread_id": f"thread-{client_id}",
-                    "content": f"Burst input {i} from {client_id}",
-                }
+                msg = LoopInputMessage(content=f"Burst input {i} from {client_id}")
                 try:
                     # Try to queue input (with backpressure check) on the test loop queue
                     test_queue.put_nowait(msg)
@@ -448,7 +446,7 @@ async def test_task_pool_semaphore_limit():
     active_dispatches = 0
     max_dispatches_seen = 0
 
-    async def mock_dispatch(client_id: str, msg: dict[str, Any]):
+    async def mock_dispatch(client_id: str, msg: LoopInputMessage):
         """Mock dispatch handler that tracks concurrency."""
         nonlocal active_dispatches, max_dispatches_seen
         async with server._dispatch_semaphore:
@@ -461,10 +459,7 @@ async def test_task_pool_semaphore_limit():
 
     # Mock clients sending messages simultaneously - CI-scaled count
     num_messages = CIMode.DISPATCH_MESSAGES
-    messages = [
-        {"type": "input", "thread_id": f"thread-{i}", "content": f"Test {i}"}
-        for i in range(num_messages)
-    ]
+    messages = [LoopInputMessage(content=f"Test {i}") for i in range(num_messages)]
 
     metrics.start_timer()
     tasks = [asyncio.create_task(mock_dispatch(f"ws:{i}", msg)) for i, msg in enumerate(messages)]
@@ -719,13 +714,13 @@ async def test_queue_depth_monitoring_warnings():
 
     # Create a test loop queue via dispatcher
     test_loop_id = "test-loop-monitor"
-    await server._loop_input_dispatcher.enqueue(test_loop_id, {"type": "init"})
+    await server._loop_input_dispatcher.enqueue(test_loop_id, LoopInputMessage(type="init"))
     test_queue = server._loop_input_dispatcher._queues[test_loop_id]
 
     # Fill queue to 90% capacity
     fill_count = int(queue_size * 0.9)
     for i in range(fill_count):
-        test_queue.put_nowait({"type": "test", "index": i})
+        test_queue.put_nowait(LoopInputMessage(type="test"))
 
     queue_depth = test_queue.qsize()
     threshold = int(queue_size * 0.8)
@@ -798,7 +793,7 @@ async def test_phase1_full_integration():
 
     # Create a test loop queue via dispatcher
     test_loop_id = "test-loop-integration"
-    await server._loop_input_dispatcher.enqueue(test_loop_id, {"type": "init"})
+    await server._loop_input_dispatcher.enqueue(test_loop_id, LoopInputMessage(type="init"))
     test_queue = server._loop_input_dispatcher._queues[test_loop_id]
 
     metrics.start_timer()
@@ -814,11 +809,7 @@ async def test_phase1_full_integration():
         for round_idx in range(num_rounds):
             # Inputs (scaled per round)
             for i in range(inputs_per_round):
-                msg = {
-                    "type": "input",
-                    "thread_id": f"thread-{round_idx}",
-                    "content": f"Sustained input {round_idx}-{i}",
-                }
+                msg = LoopInputMessage(content=f"Sustained input {round_idx}-{i}")
                 try:
                     test_queue.put_nowait(msg)
                 except asyncio.QueueFull:

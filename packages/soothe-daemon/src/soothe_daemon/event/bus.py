@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 from itertools import islice
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from soothe.events import EventPriority
 
@@ -17,6 +17,25 @@ if TYPE_CHECKING:
     from soothe_daemon.event.size_stats import EventSizeDistributionCollector
 
 logger = logging.getLogger(__name__)
+
+
+class WireEvent(TypedDict, total=False):
+    """Wire frame published through the event bus.
+
+    Keys are optional: producers emit different envelope shapes (status,
+    event, control, batch) and `data` carries heterogeneous payloads.
+    """
+
+    type: str
+    mode: str
+    state: str
+    loop_id: str
+    id: str | int
+    proto: str
+    request_id: str
+    method: str
+    data: Any
+
 
 # When consumer < producer, NORMAL/HIGH drops can happen at very high rate
 # (streaming + subagents). Per-drop WARNING spam obscures real issues and I/O. Throttle
@@ -92,7 +111,7 @@ def _throttle_log(
     return False
 
 
-def _wire_has_goal_completion_phase(event: dict[str, Any]) -> bool:
+def _wire_has_goal_completion_phase(event: WireEvent) -> bool:
     """Return True when a wire event carries goal_completion synthesis."""
     if event.get("type") != "event" or event.get("mode") != "messages":
         return False
@@ -104,7 +123,7 @@ def _wire_has_goal_completion_phase(event: dict[str, Any]) -> bool:
 
 
 def _resolve_publish_priority(
-    event: dict[str, Any],
+    event: WireEvent,
     event_meta: EventMeta | None,
 ) -> EventPriority:
     """Resolve effective priority for one publish, including wire overrides."""
@@ -121,7 +140,7 @@ def _resolve_publish_priority(
 
 
 def _should_block_on_queue_full(
-    event: dict[str, Any],
+    event: WireEvent,
     event_meta: EventMeta | None,
     priority: EventPriority,
     *,
@@ -142,7 +161,7 @@ def _should_block_on_queue_full(
 
 
 def _is_user_visible_for_backpressure(
-    event: dict[str, Any],
+    event: WireEvent,
     event_meta: EventMeta | None,
 ) -> bool:
     """Return True for wire frames that must not be silently dropped under pressure."""
@@ -207,7 +226,7 @@ class EventBus:
             event_size_stats: Optional collector for streaming wire-size stats.
         """
         # Regular dict (atomic read, no lock needed)
-        self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
+        self._subscribers: dict[str, set[asyncio.Queue[Any]]] = {}
         # Write lock only for subscribe/unsubscribe (writer operations)
         self._write_lock = asyncio.Lock()
         self._event_size_stats = event_size_stats
@@ -217,7 +236,7 @@ class EventBus:
     async def publish(
         self,
         topic: str,
-        event: dict[str, Any],
+        event: WireEvent,
         event_meta: EventMeta | None = None,
     ) -> None:
         """Publish event to all subscribers with a lock-free hot path.
@@ -271,7 +290,7 @@ class EventBus:
         self,
         queue: asyncio.Queue[Any],
         topic: str,
-        event: dict[str, Any],
+        event: WireEvent,
         event_meta: EventMeta | None,
         priority: EventPriority,
     ) -> None:
@@ -373,7 +392,7 @@ class EventBus:
                     )
             # LOW priority: rare here (handled above); drop silently
 
-    async def subscribe(self, topic: str, queue: asyncio.Queue[dict[str, Any]]) -> None:
+    async def subscribe(self, topic: str, queue: asyncio.Queue[Any]) -> None:
         """Subscribe queue to receive events for topic with write lock.
 
         Args:
@@ -388,7 +407,7 @@ class EventBus:
 
         logger.debug("Subscribed queue to topic %s", topic)
 
-    async def unsubscribe(self, topic: str, queue: asyncio.Queue[dict[str, Any]]) -> None:
+    async def unsubscribe(self, topic: str, queue: asyncio.Queue[Any]) -> None:
         """Unsubscribe queue from topic with write lock.
 
         Args:
@@ -405,7 +424,7 @@ class EventBus:
 
         logger.debug("Unsubscribed queue from topic %s", topic)
 
-    async def unsubscribe_all(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
+    async def unsubscribe_all(self, queue: asyncio.Queue[Any]) -> None:
         """Unsubscribe queue from all topics with write lock.
 
         Args:

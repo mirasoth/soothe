@@ -34,7 +34,7 @@ async def test_skills_list_response_shape(tmp_path: Any) -> None:
     sent: list[tuple[Any, dict[str, Any]]] = []
 
     class _FakeSessionManager:
-        async def get_session(self, client_id: Any) -> None:
+        async def get_session(self, client_id: str) -> None:
             return None
 
     class _FakeDaemon:
@@ -44,7 +44,7 @@ async def test_skills_list_response_shape(tmp_path: Any) -> None:
         _session_manager = _FakeSessionManager()
         _skill_index = None
 
-        async def _send_client_message(self, client_id: Any, msg: dict[str, Any]) -> None:
+        async def _send_client_message(self, client_id: str, msg: dict[str, Any]) -> None:
             sent.append((client_id, msg))
 
     router = _make_router(_FakeDaemon())
@@ -88,7 +88,7 @@ async def test_invoke_skill_response_then_queued_input(tmp_path: Any) -> None:
     q: asyncio.Queue = asyncio.Queue()
     loop_id = "loop-inv"
 
-    async def enqueue(_lid: str, msg: dict[str, Any]) -> None:
+    async def enqueue(_lid: str, msg: Any) -> None:
         await q.put(msg)
 
     class _FakeDaemon:
@@ -103,7 +103,7 @@ async def test_invoke_skill_response_then_queued_input(tmp_path: Any) -> None:
         _persistence_manager = SimpleNamespace(get_loop_metadata=AsyncMock(return_value=None))
         _current_thread_id = "t-inv"
 
-        async def _send_client_message(self, client_id: Any, msg: dict[str, Any]) -> None:
+        async def _send_client_message(self, client_id: str, msg: dict[str, Any]) -> None:
             sent.append((client_id, msg))
 
     router = _make_router(_FakeDaemon())
@@ -128,11 +128,11 @@ async def test_invoke_skill_response_then_queued_input(tmp_path: Any) -> None:
     assert echo.get("args") == "go"
 
     queued = await asyncio.wait_for(q.get(), timeout=2.0)
-    assert queued["type"] == "input"
-    assert queued["text"] == "/skill:invoke_rpc go"
+    assert queued.type == "input"
+    assert queued.text == "/skill:invoke_rpc go"
     # No clarification_mode supplied → daemon stores None and the runner
     # falls back to ``config.agent.clarification.default_mode``.
-    assert queued["clarification_mode"] is None
+    assert queued.clarification_mode is None
 
 
 @pytest.mark.asyncio
@@ -167,7 +167,7 @@ async def test_invoke_skill_forwards_clarification_mode(
     q: asyncio.Queue = asyncio.Queue()
     loop_id = "loop-mode"
 
-    async def enqueue(_lid: str, msg: dict[str, Any]) -> None:
+    async def enqueue(_lid: str, msg: Any) -> None:
         await q.put(msg)
 
     class _FakeDaemon:
@@ -182,7 +182,7 @@ async def test_invoke_skill_forwards_clarification_mode(
         _persistence_manager = SimpleNamespace(get_loop_metadata=AsyncMock(return_value=None))
         _current_thread_id = "t-mode"
 
-        async def _send_client_message(self, client_id: Any, msg: dict[str, Any]) -> None:
+        async def _send_client_message(self, client_id: str, msg: dict[str, Any]) -> None:
             return None
 
     router = _make_router(_FakeDaemon())
@@ -201,7 +201,7 @@ async def test_invoke_skill_forwards_clarification_mode(
     )
 
     queued = await asyncio.wait_for(q.get(), timeout=2.0)
-    assert queued["clarification_mode"] == expected
+    assert queued.clarification_mode == expected
 
 
 @pytest.mark.asyncio
@@ -228,7 +228,7 @@ async def test_invoke_skill_uses_loop_metadata_workspace_before_dispatch(
     q: asyncio.Queue = asyncio.Queue()
     loop_id = "loop-fresh"
 
-    async def enqueue(_lid: str, msg: dict[str, Any]) -> None:
+    async def enqueue(_lid: str, msg: Any) -> None:
         await q.put(msg)
 
     class _FakeDaemon:
@@ -248,7 +248,7 @@ async def test_invoke_skill_uses_loop_metadata_workspace_before_dispatch(
         )
         _current_thread_id = "t-fresh"
 
-        async def _send_client_message(self, client_id: Any, msg: dict[str, Any]) -> None:
+        async def _send_client_message(self, client_id: str, msg: dict[str, Any]) -> None:
             sent.append((client_id, msg))
 
     router = _make_router(_FakeDaemon())

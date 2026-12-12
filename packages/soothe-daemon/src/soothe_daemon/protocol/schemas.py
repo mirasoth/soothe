@@ -67,6 +67,10 @@ __all__ = [
     "PARAMS_REGISTRY",
 ]
 
+# Fields whose raw wire values the handler normalizes; keep them string-typed
+# in the models without rejecting non-string client values at validation time.
+_NORMALIZED_FIELDS = frozenset({"intake_scope", "clarification_mode"})
+
 
 # ---------------------------------------------------------------------------
 # Base models
@@ -77,6 +81,28 @@ class ParamsBase(BaseModel):
     """Base for all param models — allows extra fields for forward compat."""
 
     model_config = {"extra": "allow"}
+
+
+class _NormalizingParams(ParamsBase):
+    """Base for params whose wire values are normalized by the handler.
+
+    Validation is deferred to the handler's normalizers so malformed values
+    keep their specific error messages instead of a generic model error.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_normalized_fields(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        coerced: dict[str, Any] | None = None
+        for field in _NORMALIZED_FIELDS & cls.model_fields.keys():
+            value = data.get(field)
+            if value is not None and not isinstance(value, str):
+                if coerced is None:
+                    coerced = dict(data)
+                coerced[field] = str(value)
+        return coerced if coerced is not None else data
 
 
 class EmptyParams(ParamsBase):
@@ -127,13 +153,13 @@ class LoopReattachParams(ParamsBase):
     loop_id: str = Field(..., min_length=1)
 
 
-class LoopInputParams(ParamsBase):
+class LoopInputParams(_NormalizingParams):
     """Params for method=loop_input, type=request or notification."""
 
     loop_id: str = Field(..., min_length=1)
     content: str | dict[str, Any] = Field(..., description="User input text or structured content")
     preferred_subagent: str | None = None
-    intake_scope: Any = None  # minimal|simple|complex; handler validates/normalizes
+    intake_scope: str | None = None  # minimal|simple|complex; handler validates/normalizes
     model: str | None = None  # Provider:model string; handler does the validation
     model_params: dict[str, Any] | None = None
     router_profile: str | None = None
@@ -142,7 +168,7 @@ class LoopInputParams(ParamsBase):
     response_schema: dict[str, Any] | None = None
     response_schema_name: str | None = None
     response_schema_strict: bool | None = None
-    clarification_mode: Any = None  # Handler normalizes to auto/manual or None
+    clarification_mode: str | None = None
     interaction_mode: str | None = None  # Handler normalizes to agent/ask/plan or None
     clarification_answer: bool = False
     clarification_answers: list[str] | None = None
@@ -337,12 +363,12 @@ class ModelsListParams(EmptyParams):
     """Params for method=models_list, type=request (no required fields)."""
 
 
-class InvokeSkillParams(ParamsBase):
+class InvokeSkillParams(_NormalizingParams):
     """Params for method=invoke_skill, type=request."""
 
     skill: str = Field(..., min_length=1)
     args: str = ""
-    clarification_mode: Any = None  # Handler normalizes to auto/manual or None
+    clarification_mode: str | None = None
     interaction_mode: str | None = None  # Handler normalizes to agent/ask/plan or None
 
 

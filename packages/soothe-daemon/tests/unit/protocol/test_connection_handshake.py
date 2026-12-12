@@ -30,7 +30,7 @@ def _make_daemon(*, readiness_state: str = "ready", heartbeat_ms: int = 30000) -
 
     sent: list[dict] = []
 
-    async def _send_client_message(_client_id: object, msg: dict) -> None:
+    async def _send_client_message(_client_id: str, msg: dict) -> None:
         sent.append(msg)
 
     ws_config = SimpleNamespace(heartbeat_interval_ms=heartbeat_ms)

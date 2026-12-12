@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
 from soothe_daemon.server.handlers import DaemonHandlersMixin
 
 _HANDOFF = {
@@ -81,11 +82,12 @@ async def test_confirm_enqueues_agent_continuation_and_consumes() -> None:
     h._loop_input_dispatcher.enqueue.assert_awaited_once()
     loop_id, payload = h._loop_input_dispatcher.enqueue.await_args.args
     assert loop_id == "loop-1"
-    assert payload["type"] == "input"
-    assert payload["text"] == "do the thing"
-    assert payload["interaction_mode"] is None
-    assert payload["_follow_on_id"] == "fol_abc123"
-    assert payload["_auto_enqueued_exec"] is True
+    assert isinstance(payload, LoopInputMessage)
+    assert payload.type == "input"
+    assert payload.text == "do the thing"
+    assert payload.interaction_mode is None
+    assert payload._follow_on_id == "fol_abc123"
+    assert payload._auto_enqueued_exec is True
     assert "loop-1" not in h._pending_follow_ons
 
 
@@ -98,7 +100,7 @@ async def test_confirm_as_plan_sets_plan_interaction_mode() -> None:
         {"follow_on_id": "fol_abc123", "as_mode": "plan"},
     )
     _, payload = h._loop_input_dispatcher.enqueue.await_args.args
-    assert payload["interaction_mode"] == "plan"
+    assert payload.interaction_mode == "plan"
 
 
 async def test_confirm_without_parked_handoff_is_rejected() -> None:
@@ -159,9 +161,7 @@ async def test_organic_input_voids_parked_handoff() -> None:
         "soothe_daemon.runtime.loop_dispatcher.bind_execution_thread_for_loop",
         return_value=AsyncMock(),
     ):
-        await h._process_loop_input_message(
-            "loop-1", {"type": "input", "text": "go", "client_id": "c1"}
-        )
+        await h._process_loop_input_message("loop-1", LoopInputMessage(text="go", client_id="c1"))
     assert h._pending_follow_ons == {}
     h._query_engine.run_query.assert_awaited_once()
 
@@ -176,7 +176,7 @@ async def test_enqueue_originated_input_keeps_parked_handoff() -> None:
     ):
         await h._process_loop_input_message(
             "loop-1",
-            {"type": "input", "text": "continuation", "_follow_on_id": "fol_clar_other"},
+            LoopInputMessage(text="continuation", _follow_on_id="fol_clar_other"),
         )
     assert h._pending_follow_ons["loop-1"] == _HANDOFF
 
@@ -191,12 +191,11 @@ async def test_clarification_answer_input_keeps_parked_handoff() -> None:
     ):
         await h._process_loop_input_message(
             "loop-1",
-            {
-                "type": "input",
-                "text": "Approve",
-                "clarification_answer": True,
-                "clarification_answers": ["Approve"],
-            },
+            LoopInputMessage(
+                text="Approve",
+                clarification_answer=True,
+                clarification_answers=["Approve"],
+            ),
         )
     assert h._pending_follow_ons["loop-1"] == _HANDOFF
     h._convert_orphan_clarification_answer.assert_awaited_once()
@@ -213,7 +212,7 @@ async def test_auto_enqueued_exec_input_keeps_parked_handoff() -> None:
     ):
         await h._process_loop_input_message(
             "loop-1",
-            {"type": "input", "text": "continuation", "_auto_enqueued_exec": True},
+            LoopInputMessage(text="continuation", _auto_enqueued_exec=True),
         )
     assert h._pending_follow_ons["loop-1"] == _HANDOFF
 
@@ -229,6 +228,6 @@ async def test_auto_resume_input_keeps_parked_handoff() -> None:
     ):
         await h._process_loop_input_message(
             "loop-1",
-            {"type": "input", "text": "resume", "resume_interrupted": True},
+            LoopInputMessage(text="resume", resume_interrupted=True),
         )
     assert h._pending_follow_ons["loop-1"] == _HANDOFF

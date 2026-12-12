@@ -2199,9 +2199,11 @@ class ACPChannel(Channel):
         # dispatcher; a `command: cancel` EventBus event reaches nothing.
         dispatcher = getattr(self._manager, "_loop_input_dispatcher", None)
         if dispatcher is not None:
+            from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
+
             await dispatcher.enqueue(
                 loop_id,
-                {"type": "command", "cmd": "/cancel", "client_id": None},
+                LoopInputMessage(type="command", cmd="/cancel"),
             )
 
         logger.info("[ACP] session/cancel: session=%s, loop=%s", session_id, loop_id)

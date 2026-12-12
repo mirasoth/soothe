@@ -50,6 +50,7 @@ from soothe_daemon.protocol import (
     build_error_response,
     validate_message,
 )
+from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
 
 logger = logging.getLogger(__name__)
 
@@ -251,13 +252,13 @@ class _MockDaemon:
         """Build a mock loop input dispatcher."""
         from types import SimpleNamespace
 
-        self._enqueued: list[tuple[str, dict[str, Any]]] = []
+        self._enqueued: list[tuple[str, LoopInputMessage]] = []
 
         async def _enqueue(loop_id, payload):
             self._enqueued.append((loop_id, payload))
             msg = {
                 "type": "ai",
-                "content": payload.get("content", ""),
+                "content": payload.content or "",
                 "loop_id": loop_id,
             }
             self._loop_messages.setdefault(loop_id, []).append(msg)
@@ -1527,9 +1528,9 @@ async def test_loop_follow_on_notification_reaches_dispatcher(
         assert len(mock_server.daemon._enqueued) == 1
         loop_id, payload = mock_server.daemon._enqueued[0]
         assert loop_id == "loop-1"
-        assert payload["type"] == "follow_on_confirm"
-        assert payload["follow_on_id"] == "fol-1"
-        assert payload["as_mode"] == "plan"
+        assert payload.type == "follow_on_confirm"
+        assert payload.follow_on_id == "fol-1"
+        assert payload.as_mode == "plan"
 
         await asyncio.sleep(0.2)
         assert not any(m.get("type") in ("response", "error") for _, m in mock_server.daemon._sent)

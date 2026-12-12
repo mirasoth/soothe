@@ -23,7 +23,7 @@ class _FakeDaemon:
         self.sent: list[tuple[Any, dict[str, Any]]] = []
         self._query_engine = query_engine
 
-    async def _send_client_message(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _send_client_message(self, client_id: str, msg: dict[str, Any]) -> None:
         self.sent.append((client_id, msg))
 
 

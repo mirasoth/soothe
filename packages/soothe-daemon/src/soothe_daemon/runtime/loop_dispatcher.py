@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import logging
 import uuid
@@ -15,6 +16,90 @@ from soothe.workspace import resolve_daemon_workspace, resolve_loop_workspace
 from soothe_daemon.bootstrap.logging import set_loop_id
 
 logger = logging.getLogger(__name__)
+
+_DURABLE_ID_KEY = "__durable_id"
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class LoopInputMessage:
+    """One message on the per-loop input queue.
+
+    Field names are the queue payload's JSON keys, so the durable row and the
+    command/follow-on handlers see the same vocabulary as before. `None` fields
+    are omitted by `to_wire_dict`; `durable_id` maps to the explicit
+    `__durable_id` marker used by the write-ahead store and is never persisted.
+
+    Attributes:
+        type: Queue message kind (`input`, `command`, follow-on signals, ...).
+        text: User turn text for `input` messages.
+        content: Raw content for wire-shaped `loop_input` messages.
+        client_id: Originating client, or `None` for daemon-owned turns.
+        attachments: Normalized image attachments.
+        durable_id: Id of the durable row backing this in-memory message.
+    """
+
+    type: str = "input"
+    text: str | None = None
+    content: Any = None
+    client_id: str | None = None
+    attachments: list[dict[str, Any]] | None = None
+    cmd: str | None = None
+    request_id: Any = None
+    id: Any = None
+    proto: str | None = None
+    command: str | None = None
+    params: dict[str, Any] | None = None
+    loop_id: str | None = None
+    follow_on_id: str | None = None
+    as_mode: str | None = None
+    follow_on: dict[str, Any] | None = None
+    preferred_subagent: str | None = None
+    intake_scope: str | None = None
+    model: str | None = None
+    model_params: dict[str, Any] | None = None
+    router_profile: str | None = None
+    intent_hint: str | None = None
+    response_schema: dict[str, Any] | None = None
+    response_schema_name: str | None = None
+    response_schema_strict: bool | None = None
+    clarification_mode: str | None = None
+    interaction_mode: str | None = None
+    clarification_answer: bool | None = None
+    clarification_answers: list[str] | None = None
+    resume_interrupted: bool | None = None
+    auto_enqueued_exec: bool | None = None
+    approved_plan_path: str | None = None
+    autopilot_rail_id: str | None = None
+    cron_job_id: str | None = None
+    _approved_plan_path: str | None = None
+    _auto_enqueued_exec: bool | None = None
+    _follow_on_id: str | None = None
+    durable_id: str | None = None
+
+    def to_wire_dict(self) -> dict[str, Any]:
+        """Project to the queue payload dict at dict-shaped internal boundaries."""
+        data = {
+            key: value
+            for key, value in dataclasses.asdict(self).items()
+            if value is not None and key != "durable_id"
+        }
+        if self.durable_id is not None:
+            data[_DURABLE_ID_KEY] = self.durable_id
+        return data
+
+    @classmethod
+    def from_wire_dict(cls, data: dict[str, Any]) -> LoopInputMessage:
+        """Rebuild a message from a durable JSON row or a flat payload dict.
+
+        Unknown keys are dropped: the durable row is the only dict-shaped
+        boundary and its keys are owned by this struct.
+        """
+        known = {field.name for field in dataclasses.fields(cls)}
+        kwargs = {key: value for key, value in data.items() if key in known}
+        durable_id = data.get(_DURABLE_ID_KEY)
+        if durable_id is not None:
+            kwargs["durable_id"] = str(durable_id)
+        return cls(**kwargs)
 
 
 async def bind_execution_thread_for_loop(daemon: Any, loop_id: str) -> str:
@@ -101,7 +186,7 @@ class LoopInputDispatcher:
     def __init__(self, daemon: Any, *, max_queue_size: int) -> None:
         self._daemon = daemon
         self._max_queue_size = max_queue_size if max_queue_size > 0 else 0
-        self._queues: dict[str, asyncio.Queue[dict[str, Any]]] = {}
+        self._queues: dict[str, asyncio.Queue[LoopInputMessage]] = {}
         self._workers: dict[str, asyncio.Task[None]] = {}
         self._lock = asyncio.Lock()
         self._shutting_down: bool = False
@@ -136,7 +221,7 @@ class LoopInputDispatcher:
         """
         return sum(q.qsize() for q in self._queues.values()) + self._durable_pending
 
-    async def enqueue(self, loop_id: str, message: dict[str, Any]) -> None:
+    async def enqueue(self, loop_id: str, message: LoopInputMessage) -> None:
         """Enqueue a message for the given loop; starts a worker on first use.
 
         The payload is persisted to the durable store first so a
@@ -186,9 +271,11 @@ class LoopInputDispatcher:
                 else:
                     self._durable_pending += 1
 
-        queued = dict(message)
-        if durable_id is not None:
-            queued["__durable_id"] = durable_id
+        queued = (
+            dataclasses.replace(message, durable_id=durable_id)
+            if durable_id is not None
+            else message
+        )
         queue = await self._enqueue_memory(loop_id, queued)
         if queue is None:
             return
@@ -268,9 +355,8 @@ class LoopInputDispatcher:
                 continue
             if not isinstance(payload, dict):
                 continue
-            payload = dict(payload)
-            payload["__durable_id"] = message_id
-            await self._enqueue_memory(loop_id, payload)
+            payload[_DURABLE_ID_KEY] = message_id
+            await self._enqueue_memory(loop_id, LoopInputMessage.from_wire_dict(payload))
             recovered += 1
         if recovered:
             logger.info(
@@ -280,8 +366,8 @@ class LoopInputDispatcher:
         return recovered
 
     async def _enqueue_memory(
-        self, loop_id: str, message: dict[str, Any]
-    ) -> asyncio.Queue[dict[str, Any]] | None:
+        self, loop_id: str, message: LoopInputMessage
+    ) -> asyncio.Queue[LoopInputMessage] | None:
         """Put a message into the in-memory queue, spawning the worker if needed.
 
         Returns the target queue, or None when shutdown has already started.
@@ -294,7 +380,7 @@ class LoopInputDispatcher:
                 )
                 return None
             if loop_id not in self._queues:
-                q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(
+                q: asyncio.Queue[LoopInputMessage] = asyncio.Queue(
                     maxsize=self._max_queue_size if self._max_queue_size > 0 else 0
                 )
                 self._queues[loop_id] = q
@@ -343,7 +429,7 @@ class LoopInputDispatcher:
                 logger.debug("Durable input cleanup failed for loop %s", loop_id, exc_info=True)
         logger.debug("Cleaned up input dispatcher state for loop %s", loop_id)
 
-    async def _worker(self, loop_id: str, queue: asyncio.Queue[dict[str, Any]]) -> None:
+    async def _worker(self, loop_id: str, queue: asyncio.Queue[LoopInputMessage]) -> None:
         d = self._daemon
         while d._running and not self._shutting_down:
             try:
@@ -355,12 +441,12 @@ class LoopInputDispatcher:
             # loses that single in-flight message; the loop itself is resumed
             # by auto-resume. Re-processing a half-ingested turn would risk a
             # duplicate user message in loop history.
-            durable_id = msg.pop("__durable_id", None)
+            durable_id = msg.durable_id
             if durable_id:
                 store = self._durable_store()
                 if store is not None:
                     with contextlib.suppress(Exception):
-                        await store.delete(str(durable_id))
+                        await store.delete(durable_id)
                     self._durable_pending = max(0, self._durable_pending - 1)
             try:
                 await d._process_loop_input_message(loop_id, msg)
@@ -374,5 +460,6 @@ class LoopInputDispatcher:
 
 __all__ = [
     "LoopInputDispatcher",
+    "LoopInputMessage",
     "bind_execution_thread_for_loop",
 ]

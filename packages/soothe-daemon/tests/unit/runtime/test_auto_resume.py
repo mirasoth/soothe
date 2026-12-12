@@ -13,6 +13,7 @@ from soothe_daemon.runtime.auto_resume import (
     classify_incomplete_loop,
     peek_clarification_pending,
 )
+from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
 
 
 def _cp(*, status: str = "running", idx: int = 0, goals: int = 1) -> SimpleNamespace:
@@ -207,10 +208,10 @@ async def test_recover_enqueues_when_auto_resume_enabled(monkeypatch: pytest.Mon
 
     now = datetime.now(UTC)
     loop_id = "019f-resume-me"
-    enqueued: list[tuple[str, dict]] = []
+    enqueued: list[tuple[str, object]] = []
 
     class _Dispatcher:
-        async def enqueue(self, lid: str, payload: dict) -> None:
+        async def enqueue(self, lid: str, payload: object) -> None:
             enqueued.append((lid, payload))
 
     class _Persistence:
@@ -275,12 +276,7 @@ async def test_recover_enqueues_when_auto_resume_enabled(monkeypatch: pytest.Mon
     assert enqueued == [
         (
             loop_id,
-            {
-                "type": "input",
-                "text": "Ship the feature",
-                "client_id": None,
-                "resume_interrupted": True,
-            },
+            LoopInputMessage(text="Ship the feature", resume_interrupted=True),
         )
     ]
     assert loop_id in daemon._auto_resume_protected_loop_ids

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import inspect
 import logging
 import re
@@ -17,6 +18,7 @@ from fastapi import FastAPI
 from soothe_daemon.channels.message import ChannelMessage
 from soothe_daemon.config import SootheDaemonConfig
 from soothe_daemon.event import EventBus, loop_event_topic
+from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
 
 logger = logging.getLogger(__name__)
 
@@ -286,20 +288,19 @@ class ChannelManager:
 
         await self.ensure_loop_registered(loop_id)
 
-        payload: dict[str, Any] = {
-            "type": "input",
-            "text": text,
-            "client_id": None,
-        }
+        message = LoopInputMessage(text=text)
         if interaction_mode:
-            payload["interaction_mode"] = interaction_mode
+            message = dataclasses.replace(message, interaction_mode=interaction_mode)
         if clarification_answers:
-            payload["clarification_answer"] = True
-            payload["clarification_answers"] = [str(answer) for answer in clarification_answers]
+            message = dataclasses.replace(
+                message,
+                clarification_answer=True,
+                clarification_answers=[str(answer) for answer in clarification_answers],
+            )
         if approved_plan_path:
-            payload["approved_plan_path"] = approved_plan_path
+            message = dataclasses.replace(message, approved_plan_path=approved_plan_path)
 
-        await self._loop_input_dispatcher.enqueue(loop_id, payload)
+        await self._loop_input_dispatcher.enqueue(loop_id, message)
         logger.debug(
             "Submitted turn from %s:%s to loop %s",
             channel,

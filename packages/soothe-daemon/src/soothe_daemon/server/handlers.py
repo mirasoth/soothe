@@ -16,6 +16,7 @@ from soothe_daemon.protocol.router import (
     _coerce_loop_input_text,
     _queue_options_from_daemon_message,
 )
+from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
 
 # Import RPC command handlers (RFC-454)
 from soothe_daemon.server.commands import (
@@ -172,15 +173,14 @@ class DaemonHandlersMixin:
         handoff_id = str(pending.get("follow_on_id") or "").strip() or None
         await self._loop_input_dispatcher.enqueue(
             loop_id,
-            {
-                "type": "input",
-                "text": goal_prompt,
-                "client_id": msg.get("client_id"),
-                "interaction_mode": "plan" if as_mode == "plan" else None,
-                "_approved_plan_path": pending.get("plan_path"),
-                "_auto_enqueued_exec": True,
-                "_follow_on_id": handoff_id,
-            },
+            LoopInputMessage(
+                text=goal_prompt,
+                client_id=msg.get("client_id"),
+                interaction_mode="plan" if as_mode == "plan" else None,
+                _approved_plan_path=pending.get("plan_path"),
+                _auto_enqueued_exec=True,
+                _follow_on_id=handoff_id,
+            ),
         )
         logger.info(
             "[follow_on] confirmed continuation goal loop=%s follow_on=%s as_mode=%s",
@@ -311,11 +311,11 @@ class DaemonHandlersMixin:
         )
         return {"text": prompt, "follow_on_id": handoff_id}
 
-    async def _process_loop_input_message(self, loop_id: str, msg: dict[str, Any]) -> None:
+    async def _process_loop_input_message(self, loop_id: str, msg: LoopInputMessage) -> None:
         """Process one loop-scoped message from `LoopInputDispatcher`.
 
-        Supported `msg["type"]` values for user turns: `input` (normalized queue
-        payload from `loop_input` RPC) or `loop_input` (wire-shaped dict with
+        Supported `type` values for user turns: `input` (normalized queue
+        message from `loop_input` RPC) or `loop_input` (wire-shaped dict with
         `content`). Other types are ignored with a warning except `command`,
         `command_request`, and the follow-on handoff signals (`follow_on_park`,
         `follow_on_confirm`, `follow_on_dismiss`), which never start a turn.
@@ -324,15 +324,15 @@ class DaemonHandlersMixin:
 
         # Set logging context for full loop_id and client_id in daemon.log
         set_loop_id(loop_id)
-        client_id = msg.get("client_id")
+        client_id = msg.client_id
         if client_id:
             set_client_id(str(client_id))
 
-        msg_type = msg.get("type", "")
+        msg_type = msg.type
         # Follow-on handoff signals are control-plane: no checkpoint binding,
         # no running broadcast, no turn. Handle before any of those run.
         if msg_type in ("follow_on_park", "follow_on_confirm", "follow_on_dismiss"):
-            await self._handle_follow_on_signal(loop_id, msg_type, msg)
+            await self._handle_follow_on_signal(loop_id, msg_type, msg.to_wire_dict())
             return
         try:
             checkpoint_thread_id = await bind_execution_thread_for_loop(self, loop_id)
@@ -342,7 +342,6 @@ class DaemonHandlersMixin:
                 loop_id,
                 exc,
             )
-            client_id = msg.get("client_id")
             if client_id:
                 await self._send_client_message(
                     client_id,
@@ -372,7 +371,7 @@ class DaemonHandlersMixin:
 
         try:
             if msg_type == "command":
-                cmd = msg.get("cmd", "")
+                cmd = msg.cmd or ""
                 if cmd in ("/exit", "/quit"):
                     logger.warning(
                         "Received %s in loop worker — should be handled in MessageRouter",
@@ -386,7 +385,7 @@ class DaemonHandlersMixin:
                 logger.warning("Received legacy 'command' message in loop worker — ignoring")
                 return
             if msg_type == "command_request":
-                req = dict(msg)
+                req = msg.to_wire_dict()
                 req.setdefault("loop_id", loop_id)
                 await self._handle_command_request(req)
                 return
@@ -399,7 +398,7 @@ class DaemonHandlersMixin:
                 return
 
             if msg_type == "loop_input":
-                prompt_text = _coerce_loop_input_text(msg.get("content"))
+                prompt_text = _coerce_loop_input_text(msg.content)
                 if prompt_text is None:
                     logger.warning(
                         "Loop worker loop_input missing usable content loop_id=%s",
@@ -407,7 +406,7 @@ class DaemonHandlersMixin:
                     )
                     return
             else:
-                raw_text = msg.get("text")
+                raw_text = msg.text
                 if not isinstance(raw_text, str):
                     logger.warning(
                         "Loop worker input missing str text loop_id=%s",
@@ -417,11 +416,11 @@ class DaemonHandlersMixin:
                 prompt_text = raw_text
 
             if self._query_engine is not None:
-                qo = _queue_options_from_daemon_message(msg)
+                qo = _queue_options_from_daemon_message(msg.to_wire_dict())
                 model_params = qo["model_params"]
                 model_kw = qo["model"]
                 intent_hint = qo["intent_hint"]
-                raw_att = msg.get("attachments")
+                raw_att = msg.attachments
                 attachments = raw_att if isinstance(raw_att, list) and raw_att else None
                 prompt_for_query = prompt_text
                 clarification_answer = bool(qo.get("clarification_answer", False))
@@ -453,7 +452,7 @@ class DaemonHandlersMixin:
                 # answers, and synthetic auto-resume turns (resume_interrupted)
                 # — none of those are an operator starting a new goal.
                 auto_enqueued = bool(qo.get("auto_enqueued_exec", False)) or bool(
-                    msg.get("_auto_enqueued_exec", False)
+                    msg._auto_enqueued_exec
                 )
                 resume_interrupted = bool(qo.get("resume_interrupted", False))
                 if (
@@ -468,7 +467,7 @@ class DaemonHandlersMixin:
                     loop_id=loop_id,
                     preferred_subagent=qo["preferred_subagent"],
                     intake_scope=qo.get("intake_scope"),
-                    client_id=msg.get("client_id"),
+                    client_id=client_id,
                     model=model_kw,
                     model_params=model_params,
                     router_profile=qo.get("router_profile"),

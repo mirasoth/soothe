@@ -17,7 +17,7 @@ class _FakeDaemon:
         self._started_at = "2026-11-27T00:00:00+00:00"
         self._readiness_state = "ready"
 
-    async def _send_client_message(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _send_client_message(self, client_id: str, msg: dict[str, Any]) -> None:
         self.sent.append((client_id, msg))
 
     def daemon_info(self) -> dict[str, Any]:

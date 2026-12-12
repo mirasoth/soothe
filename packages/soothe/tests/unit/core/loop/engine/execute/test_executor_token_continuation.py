@@ -16,7 +16,7 @@ import pytest
 from langchain_core.messages import AIMessage, BaseMessage
 
 from soothe.sloop.engine.execute.executor import Executor
-from soothe.sloop.engine.execute.step_wave_types import _StreamCollectChunk
+from soothe.sloop.engine.execute.step_wave_types import ToolOutcome, _StreamCollectChunk
 from soothe.sloop.plans.wired_subagent_plan import _WIRED_SUBAGENT_EXPECTED_OUTPUT
 from soothe.sloop.state.schemas import StepAction
 
@@ -265,7 +265,7 @@ class TestContinuationLoop:
                     ),
                 ],
                 delegate_final="",
-                outcomes=[{"type": "code_exec", "tool_name": "run_command"}],
+                outcomes=[ToolOutcome.from_dict({"type": "code_exec", "tool_name": "run_command"})],
                 has_error=False,
                 subgraph_tool_count=0,
             )

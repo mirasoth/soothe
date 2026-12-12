@@ -21,7 +21,7 @@ from soothe.context.engine import ContextEngine
 from soothe.context.store_sqlite import SqliteContextPersistence
 from soothe.sloop.engine.execute.executor import Executor
 from soothe.sloop.engine.execute.graph_interrupt import DispatchTimeoutError
-from soothe.sloop.engine.execute.step_wave_types import _StreamCollectChunk
+from soothe.sloop.engine.execute.step_wave_types import ToolOutcome, _StreamCollectChunk
 from soothe.sloop.state.schemas import LoopState, StepAction, StepExecutionRecord
 
 
@@ -83,7 +83,7 @@ class TestLLMStreamSemaphore:
                 main_tool_count=1,
                 messages=[AIMessage(content="done")],
                 delegate_final="",
-                outcomes=[{"type": "generic"}],
+                outcomes=[ToolOutcome.from_dict({"type": "generic"})],
                 has_error=False,
                 subgraph_tool_count=0,
             )
@@ -157,7 +157,7 @@ class TestLLMStreamSemaphore:
                 main_tool_count=1,
                 messages=[AIMessage(content="done")],
                 delegate_final="",
-                outcomes=[{"type": "generic"}],
+                outcomes=[ToolOutcome.from_dict({"type": "generic"})],
                 has_error=False,
                 subgraph_tool_count=0,
             )
@@ -206,7 +206,7 @@ class TestDispatchTimeoutRetry:
                 main_tool_count=1,
                 messages=[AIMessage(content="done")],
                 delegate_final="",
-                outcomes=[{"type": "generic"}],
+                outcomes=[ToolOutcome.from_dict({"type": "generic"})],
                 has_error=False,
                 subgraph_tool_count=0,
             )

@@ -33,10 +33,10 @@ from soothe_daemon.protocol.validation import validate_message
 class _FakeSessionManager:
     """Minimal session manager stub for dispatch tests."""
 
-    async def get_session(self, client_id: Any) -> Any:
+    async def get_session(self, client_id: str) -> Any:
         return SimpleNamespace(subscriptions=set(), detach_requested=False)
 
-    async def get_owned_loop(self, client_id: Any) -> str | None:
+    async def get_owned_loop(self, client_id: str) -> str | None:
         return None
 
 
@@ -49,7 +49,7 @@ class _FakeDaemon:
         self.sent: list[tuple[Any, dict[str, Any]]] = []
         self._started_at: str | None = None
 
-    async def _send_client_message(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _send_client_message(self, client_id: str, msg: dict[str, Any]) -> None:
         self.sent.append((client_id, msg))
 
     def daemon_ready_message(self) -> dict[str, Any]:
@@ -805,7 +805,7 @@ async def test_protocol_error_raised_in_handler_is_serialized() -> None:
     """When a handler raises RpcProtocolError, dispatch serializes it."""
     router, daemon = _make_router()
 
-    async def _raising_handler(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _raising_handler(self, client_id: str, msg: dict[str, Any]) -> None:
         raise RpcProtocolError(
             ErrorCode.LOOP_NOT_FOUND,
             "Loop xyz not found",

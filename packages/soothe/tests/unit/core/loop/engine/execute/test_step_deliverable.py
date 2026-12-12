@@ -8,6 +8,7 @@ from soothe.sloop.engine.execute.step_deliverable import (
     resolve_step_deliverable_spec,
     step_has_deliverable_gate,
 )
+from soothe.sloop.engine.execute.step_wave_types import ToolOutcome
 from soothe.sloop.plans.wired_subagent_plan import _WIRED_SUBAGENT_EXPECTED_OUTPUT
 from soothe.sloop.state.schemas import StepAction
 
@@ -36,7 +37,11 @@ def test_structural_complete_when_tools_ran_and_answer_present() -> None:
         spec=StepDeliverableSpec(requires_tool_use=True),
         final_ai_text="The current weather in Shanghai is sunny, 22°C.",
         main_tool_call_count=1,
-        stream_outcomes=[{"type": "code_exec", "tool_name": "run_command", "has_error": False}],
+        stream_outcomes=[
+            ToolOutcome.from_dict(
+                {"type": "code_exec", "tool_name": "run_command", "has_error": False}
+            )
+        ],
         all_tools_failed=False,
         hit_tool_budget=False,
         min_answer_chars=20,

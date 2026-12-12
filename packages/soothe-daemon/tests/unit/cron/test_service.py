@@ -245,9 +245,9 @@ async def test_tick_dispatches_due_job_to_loop(temp_store: CronJobStore) -> None
     loop_input_dispatcher.enqueue.assert_awaited_once()
     call_args = loop_input_dispatcher.enqueue.call_args
     payload = call_args.kwargs.get("message") or call_args.args[1]
-    assert payload["text"] == "run nightly backup"
-    assert payload["autopilot_rail_id"] == "feature-dev"
-    assert payload["cron_job_id"] == "due001"
+    assert payload.text == "run nightly backup"
+    assert payload.autopilot_rail_id == "feature-dev"
+    assert payload.cron_job_id == "due001"
     updated = await temp_store.get("due001")
     assert updated is not None
     assert updated.status == JobStatus.COMPLETED

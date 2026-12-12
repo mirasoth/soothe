@@ -10,6 +10,7 @@ from soothe_daemon.persistence.loop_input_store import (
     LoopInputStore,
     serialize_durable_payload,
 )
+from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
 
 
 @pytest.fixture
@@ -81,9 +82,9 @@ async def test_meta_roundtrip_and_upsert(store: LoopInputStore) -> None:
 def test_serialize_durable_payload_rejects_oversized_and_unserializable() -> None:
     import unittest.mock
 
-    assert serialize_durable_payload({"text": "ok"}) is not None
-    assert serialize_durable_payload({"bad": object()}) is None  # non-serializable object
+    assert serialize_durable_payload(LoopInputMessage(text="ok")) is not None
+    assert serialize_durable_payload(LoopInputMessage(content=object())) is None
     with unittest.mock.patch(
         "soothe_daemon.persistence.loop_input_store.MAX_DURABLE_PAYLOAD_BYTES", 4
     ):
-        assert serialize_durable_payload({"text": "too big"}) is None
+        assert serialize_durable_payload(LoopInputMessage(text="too big")) is None

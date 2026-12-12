@@ -3,7 +3,53 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypedDict
+
+
+class ChannelMetadata(TypedDict, total=False):
+    """Optional routing hints carried by `ChannelMessage.metadata`.
+
+    Internal `_`-prefixed flags control streaming/progress rendering; other
+    keys are channel-specific identifiers merged into the outbound wire frame.
+    Keys are optional and the mapping stays a plain dict at runtime.
+    """
+
+    _stream_delta: bool
+    _stream_end: bool
+    _stream_id: str
+    _streamed: bool
+    _progress: bool
+    _tool_hint: bool
+    _reasoning: bool
+    _reasoning_delta: bool
+    _reasoning_end: bool
+    message_id: str
+    message_thread_id: str | int
+    thread_id: str
+    thread_ts: str
+    channel_type: str
+    callback_query_id: str
+    button_label: str
+    subject: str
+    force_send: bool
+    resume: bool
+    fork_from: str
+    cwd: str
+    slack: dict[str, Any]
+    group_id: str
+    is_group: bool
+    sender_name: str
+    sender_email: str
+    sender_number: str
+    sender_username: str
+    timestamp: str | int | float
+    target_kind: str
+    parent_id: str
+    root_id: str
+    thread_reply_to_event_id: str
+    event_id: str
+    attachments: list[Any]
+    metadata: dict[str, Any]
 
 
 @dataclass
@@ -15,7 +61,7 @@ class ChannelMessage:
     content: str
     media: list[str] = field(default_factory=list)
     buttons: list[list[str]] = field(default_factory=list)
-    metadata: dict[str, Any] = field(default_factory=dict)
+    metadata: ChannelMetadata = field(default_factory=dict)
     reply_to: str | None = None
 
     def is_stream_delta(self) -> bool:

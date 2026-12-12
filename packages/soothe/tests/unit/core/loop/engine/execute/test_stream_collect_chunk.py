@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from langchain_core.messages import ToolMessage
 
-from soothe.sloop.engine.execute.step_wave_types import _StreamCollectChunk
+from soothe.sloop.engine.execute.step_wave_types import ToolOutcome, _StreamCollectChunk
 
 
 def test_wire_event_sets_event_only() -> None:
@@ -23,7 +23,7 @@ def test_finalized_sets_summary_fields() -> None:
         main_tool_count=2,
         messages=[msg],
         delegate_final="delegate text",
-        outcomes=[{"type": "grep"}],
+        outcomes=[ToolOutcome.from_dict({"type": "grep"})],
         has_error=False,
         subgraph_tool_count=5,
         tool_payload_lines=frozenset({"ok"}),
@@ -34,7 +34,8 @@ def test_finalized_sets_summary_fields() -> None:
     assert chunk.subgraph_tool_count == 5
     assert chunk.messages == (msg,)
     assert chunk.delegate_final == "delegate text"
-    assert chunk.outcomes == ({"type": "grep"},)
+    assert chunk.outcomes == (ToolOutcome.from_dict({"type": "grep"}),)
+    assert chunk.outcomes[0].to_dict() == {"type": "grep"}
     assert chunk.tool_payload_lines == frozenset({"ok"})
 
 

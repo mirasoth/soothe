@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from langchain_core.language_models import BaseChatModel
 
     from soothe.config import SootheConfig
+    from soothe.sloop.engine.execute.step_wave_types import ToolOutcome
     from soothe.sloop.state.schemas import StepAction
 
 logger = logging.getLogger(__name__)
@@ -108,26 +109,24 @@ def step_has_deliverable_gate(step: StepAction) -> bool:
     return step.requires_tool_use is not None
 
 
-def _has_successful_tool_evidence(stream_outcomes: list[dict[str, Any]]) -> bool:
+def _has_successful_tool_evidence(stream_outcomes: list[ToolOutcome]) -> bool:
     """Return True when at least one tool outcome succeeded without error."""
     for outcome in stream_outcomes:
-        if outcome.get("has_error"):
+        if outcome.has_error:
             continue
-        if outcome.get("type") == "subagent":
+        if outcome.metadata.get("type") == "subagent":
             continue
         return True
     return False
 
 
-def _summarize_outcomes_for_assess(
-    stream_outcomes: list[dict[str, Any]], *, cap: int = 1200
-) -> str:
+def _summarize_outcomes_for_assess(stream_outcomes: list[ToolOutcome], *, cap: int = 1200) -> str:
     parts: list[str] = []
     for outcome in stream_outcomes[:12]:
-        tool_name = outcome.get("tool_name", "tool")
-        outcome_type = outcome.get("type", "unknown")
-        err = " error" if outcome.get("has_error") else ""
-        preview = str(outcome.get("error_preview") or outcome.get("entities") or "")[:120]
+        tool_name = outcome.tool_name or "tool"
+        outcome_type = outcome.metadata.get("type", "unknown")
+        err = " error" if outcome.has_error else ""
+        preview = str(outcome.error_preview or outcome.metadata.get("entities") or "")[:120]
         parts.append(f"- {tool_name} ({outcome_type}){err}: {preview}".strip())
     text = "\n".join(parts)
     if len(text) > cap:
@@ -140,7 +139,7 @@ def evaluate_step_deliverable_structural(
     spec: StepDeliverableSpec,
     final_ai_text: str,
     main_tool_call_count: int,
-    stream_outcomes: list[dict[str, Any]],
+    stream_outcomes: list[ToolOutcome],
     all_tools_failed: bool,
     hit_tool_budget: bool,
     min_answer_chars: int,
@@ -212,7 +211,7 @@ async def assess_step_deliverable_llm(
     fast_model: BaseChatModel,
     step_description: str,
     final_ai_text: str,
-    stream_outcomes: list[dict[str, Any]],
+    stream_outcomes: list[ToolOutcome],
     soothe_config: SootheConfig | None = None,
     goal_trace: Any | None = None,
 ) -> StepDeliverableAssessment:
@@ -265,7 +264,7 @@ async def evaluate_step_deliverable(
     step_description: str,
     final_ai_text: str,
     main_tool_call_count: int,
-    stream_outcomes: list[dict[str, Any]],
+    stream_outcomes: list[ToolOutcome],
     all_tools_failed: bool,
     hit_tool_budget: bool,
     min_answer_chars: int,

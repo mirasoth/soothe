@@ -93,6 +93,7 @@ from soothe.sloop.engine.execute.step_wave_types import (
     StepWaveQueued,
     StepWaveStart,
     StreamEvent,
+    ToolOutcome,
     _ExecuteStepResult,
     _fan_out_event,
     _first_tool_error,
@@ -941,7 +942,7 @@ class Executor:
     @staticmethod
     def _build_outcome(
         *,
-        outcomes: list[dict[str, Any]],
+        outcomes: list[ToolOutcome],
         output: str,
         hit_tool_budget: bool,
         hit_identical_repeat: bool = False,
@@ -950,7 +951,7 @@ class Executor:
     ) -> dict[str, Any]:
         """Merge streamed tool outcomes and text into one StepExecutionRecord outcome dict."""
         if outcomes:
-            primary: dict[str, Any] = dict(outcomes[-1])
+            primary: dict[str, Any] = outcomes[-1].to_dict()
             if len(outcomes) > 1:
                 primary["tools_completed"] = len(outcomes)
         else:
@@ -3174,7 +3175,7 @@ class Executor:
 
             subgraph_tool_call_count = 0
             delegate_final = ""
-            stream_outcomes: list[dict[str, Any]] = []
+            stream_outcomes: list[ToolOutcome] = []
             has_tool_error = False
             execution_metrics: dict[str, int] = {}
 
@@ -3212,7 +3213,7 @@ class Executor:
                     pass_subgraph_tool_call_count = 0
                     pass_messages: list[BaseMessage] = []
                     pass_delegate_final = ""
-                    pass_stream_outcomes: list[dict[str, Any]] = []
+                    pass_stream_outcomes: list[ToolOutcome] = []
                     pass_has_tool_error = False
                     pass_execution_metrics: dict[str, int] = {}
                     pass_latest_todos: list[dict[str, Any]] | None = None
@@ -3226,7 +3227,7 @@ class Executor:
                     last_delta_tokens = 0
                     cont_accumulated_output = ""
                     cont_accumulated_messages: list[BaseMessage] = []
-                    cont_accumulated_outcomes: list[dict[str, Any]] = []
+                    cont_accumulated_outcomes: list[ToolOutcome] = []
                     cont_accumulated_delegate = ""
                     cont_max = self._token_continuation_max()
                     cont_min_delta = self._token_continuation_min_delta()
@@ -4138,7 +4139,7 @@ class Executor:
         subgraph_task_binder = _SubgraphNamespaceTaskBinder()
 
         # Collect per-tool outcome metadata (structured, no filesystem cache)
-        outcomes: list[dict] = []
+        outcomes: list[ToolOutcome] = []
 
         no_progress_watchdog_triggered = 0
         # use idle_timeout (tool-aware) for no-progress watchdog, with
@@ -4276,21 +4277,23 @@ class Executor:
                 else:
                     _append_tool_payload(text_out)
 
-            outcome = generate_outcome_metadata(
-                tool_name,
-                content,
-                tool_call_id,
-                tool_status=msg_status,
+            outcome = ToolOutcome.from_dict(
+                generate_outcome_metadata(
+                    tool_name,
+                    content,
+                    tool_call_id,
+                    tool_status=msg_status,
+                )
             )
 
             outcomes.append(outcome)
 
-            if outcome.get("has_error"):
+            if outcome.has_error:
                 logger.warning(
                     "[Tool#%d] %s returned error: %s",
                     tool_call_count,
                     tool_name,
-                    log_preview(str(outcome.get("error_preview", content))[:100], 80),
+                    log_preview(str(outcome.error_preview or content)[:100], 80),
                 )
 
             if tool_name == "task" and not from_subgraph and text_out.strip():
@@ -4321,8 +4324,8 @@ class Executor:
                 tool_name,
                 tool_call_id,
                 format_args_for_log(logged_args),
-                outcome.get("type", "unknown"),
-                outcome.get("size_bytes", 0),
+                outcome.metadata.get("type", "unknown"),
+                outcome.metadata.get("size_bytes", 0),
             )
             if tool_name == "write_todos":
                 todos_payload = logged_args.get("todos")
@@ -4639,7 +4642,7 @@ class Executor:
             if len(delegate_final_text) > DELEGATE_FINAL_WAVE_CAP:
                 delegate_final_text = delegate_final_text[:DELEGATE_FINAL_WAVE_CAP]
 
-        has_tool_error = any(o.get("has_error") for o in outcomes)
+        has_tool_error = any(o.has_error for o in outcomes)
         reuse_metrics = get_tool_reuse_metrics_snapshot()
         execution_metrics = {
             "search_calls_total": int(search_calls_total),

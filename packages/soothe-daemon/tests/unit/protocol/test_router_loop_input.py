@@ -14,6 +14,7 @@ from soothe_daemon.protocol.router import (
     _coerce_loop_input_text,
     _queue_options_from_daemon_message,
 )
+from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
 
 
 @pytest.mark.parametrize(
@@ -213,7 +214,7 @@ async def test_loop_input_image_to_text_without_attachments_returns_error(
             get_session=AsyncMock(return_value=SimpleNamespace(subscriptions={loop_id}))
         )
 
-        async def _send_client_message(self, client_id: Any, msg: dict[str, Any]) -> None:
+        async def _send_client_message(self, client_id: str, msg: dict[str, Any]) -> None:
             sent.append((client_id, msg))
 
     router = MessageRouter(_FakeDaemon())
@@ -265,7 +266,7 @@ def _router_with_enqueue_stub(
         )
         _persistence_manager = SimpleNamespace(increment_loop_message_count=AsyncMock())
 
-        async def _send_client_message(self, client_id: Any, msg: dict[str, Any]) -> None:
+        async def _send_client_message(self, client_id: str, msg: dict[str, Any]) -> None:
             sent.append((client_id, msg))
 
     router = MessageRouter(_FakeDaemon())
@@ -297,8 +298,9 @@ async def test_loop_input_image_to_text_attachments_only_enqueues(
 
     enqueue.assert_awaited_once()
     payload = enqueue.await_args.args[1]
-    assert payload["intent_hint"] == "image_to_text"
-    assert payload["attachments"]
+    assert isinstance(payload, LoopInputMessage)
+    assert payload.intent_hint == "image_to_text"
+    assert payload.attachments
     assert sent[-1][1]["type"] == "response"
 
 
@@ -352,7 +354,7 @@ async def test_loop_input_image_to_text_keeps_hint(
 
     enqueue.assert_awaited_once()
     payload = enqueue.await_args.args[1]
-    assert payload["intent_hint"] == "image_to_text"
+    assert payload.intent_hint == "image_to_text"
 
 
 @pytest.mark.asyncio
@@ -425,7 +427,7 @@ async def test_loop_input_intake_scope_enqueues(
     )
     enqueue.assert_awaited_once()
     body = enqueue.await_args.args[1]
-    assert body["intake_scope"] == "complex"
+    assert body.intake_scope == "complex"
     assert not sent or sent[-1][1].get("type") != "error"
 
 
@@ -436,7 +438,7 @@ def test_loop_follow_on_handler_requires_shape() -> None:
     captured: dict[str, Any] = {}
 
     class _StubDaemon:
-        async def _send_client_message(self, client_id: Any, msg: dict[str, Any]) -> None:
+        async def _send_client_message(self, client_id: str, msg: dict[str, Any]) -> None:
             captured["error"] = msg
 
     class _StubRouter:
@@ -476,6 +478,7 @@ def test_loop_follow_on_handler_requires_shape() -> None:
     dispatch.enqueue.assert_awaited_once()
     loop_id, payload = dispatch.enqueue.await_args.args
     assert loop_id == "loop-1"
-    assert payload["type"] == "follow_on_confirm"
-    assert payload["follow_on_id"] == "fol_abc123"
-    assert payload["as_mode"] == "plan"
+    assert isinstance(payload, LoopInputMessage)
+    assert payload.type == "follow_on_confirm"
+    assert payload.follow_on_id == "fol_abc123"
+    assert payload.as_mode == "plan"

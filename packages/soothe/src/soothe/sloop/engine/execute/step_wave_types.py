@@ -67,6 +67,45 @@ class _ExecuteStepResult:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolOutcome:
+    """Per-tool outcome metadata collected from one Act stream.
+
+    `metadata` holds the open-ended payload produced by
+    `generate_outcome_metadata`; typed properties expose the keys the executor
+    and its deliverable gate read. `to_dict()` projects the bundle back to the
+    payload shape at the ledger/wire boundary.
+    """
+
+    metadata: dict[str, Any]
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ToolOutcome:
+        """Wrap one generated outcome metadata dict."""
+        return cls(metadata=data)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return the ledger/wire projection of this outcome."""
+        return dict(self.metadata)
+
+    @property
+    def has_error(self) -> bool:
+        """Whether the tool result was flagged as an error."""
+        return bool(self.metadata.get("has_error"))
+
+    @property
+    def error_preview(self) -> str | None:
+        """First 100 chars of the tool error, when present."""
+        preview = self.metadata.get("error_preview")
+        return str(preview) if preview is not None else None
+
+    @property
+    def tool_name(self) -> str | None:
+        """Name of the tool that produced this outcome."""
+        name = self.metadata.get("tool_name")
+        return str(name) if name is not None else None
+
+
+@dataclass(frozen=True, slots=True)
 class _StreamCollectChunk:
     """One yield from `Executor._collect_stream` (extension).
 
@@ -80,7 +119,7 @@ class _StreamCollectChunk:
     main_tool_count: int = 0
     messages: tuple[BaseMessage, ...] = ()
     delegate_final: str = ""
-    outcomes: tuple[dict[str, Any], ...] = ()
+    outcomes: tuple[ToolOutcome, ...] = ()
     has_error: bool = False
     subgraph_tool_count: int = 0
     execution_metrics: dict[str, int] = field(default_factory=dict)
@@ -104,7 +143,7 @@ class _StreamCollectChunk:
         main_tool_count: int,
         messages: list[BaseMessage],
         delegate_final: str,
-        outcomes: list[dict[str, Any]],
+        outcomes: list[ToolOutcome],
         has_error: bool,
         subgraph_tool_count: int,
         execution_metrics: dict[str, int] | None = None,
@@ -242,7 +281,7 @@ class _ParallelStepDone:
     payload: _ExecuteStepResult | BaseException
 
 
-def no_tool_succeeded(outcomes: list[dict[str, Any]]) -> bool:
+def no_tool_succeeded(outcomes: list[ToolOutcome]) -> bool:
     """Return True when no tool outcome succeeded.
 
     An empty outcome list means the step produced zero tool calls — the model
@@ -254,18 +293,17 @@ def no_tool_succeeded(outcomes: list[dict[str, Any]]) -> bool:
     """
     if not outcomes:
         return True
-    return all(bool(o.get("has_error")) for o in outcomes)
+    return all(o.has_error for o in outcomes)
 
 
-def _first_tool_error(outcomes: list[dict[str, Any]]) -> str:
+def _first_tool_error(outcomes: list[ToolOutcome]) -> str:
     """Return the first tool error preview from outcome metadata."""
     for outcome in outcomes:
-        if outcome.get("has_error"):
-            preview = outcome.get("error_preview")
+        if outcome.has_error:
+            preview = outcome.error_preview
             if preview:
-                return str(preview)[:200]
-            tool_name = outcome.get("tool_name") or "tool"
-            return f"{tool_name} failed"
+                return preview[:200]
+            return f"{outcome.tool_name or 'tool'} failed"
     return "Tool execution error"
 
 
@@ -307,6 +345,7 @@ __all__ = [
     "_LAST_AGENT_MESSAGE_DISPLAY_CAP",
     "_ExecuteStepResult",
     "_StreamCollectChunk",
+    "ToolOutcome",
     "_first_tool_error",
     "TOOL_BUDGET_EXHAUSTED",
     "no_tool_succeeded",

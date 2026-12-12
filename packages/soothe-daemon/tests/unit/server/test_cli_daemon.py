@@ -283,9 +283,9 @@ async def test_loop_input_enqueues_options(monkeypatch: pytest.MonkeyPatch) -> N
 
     enqueue.assert_awaited()
     body = enqueue.call_args[0][1]
-    assert body["type"] == "input"
-    assert body["text"] == "crawl"
-    assert body["preferred_subagent"] == "browser_use"
+    assert body.type == "input"
+    assert body.text == "crawl"
+    assert body.preferred_subagent == "browser_use"
 
 
 @pytest.mark.asyncio
@@ -414,8 +414,8 @@ async def test_non_cancel_command_still_enqueues() -> None:
     assert enqueue.call_args[0][0] == loop_id
     # The slash_command handler builds a fresh queue payload with type "command"
     # (not the flattened envelope method name).
-    assert enqueue.call_args[0][1]["type"] == "command"
-    assert enqueue.call_args[0][1]["cmd"] == "/help"
+    assert enqueue.call_args[0][1].type == "command"
+    assert enqueue.call_args[0][1].cmd == "/help"
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import os
 from typing import Any
@@ -24,6 +25,7 @@ from soothe_daemon.protocol.intake_scope import validate_and_normalize_intake_sc
 from soothe_daemon.protocol.intent_hints import validate_and_normalize_intent_hint
 from soothe_daemon.protocol.schemas import PARAMS_REGISTRY
 from soothe_daemon.protocol.validation import validate_message
+from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
 from soothe_daemon.services.image_understanding import validate_and_normalize_image_attachments
 
 logger = logging.getLogger(__name__)
@@ -339,11 +341,11 @@ class MessageRouter:
         self._daemon = daemon
         # Per-client handshake state (RFC-450 §8.2). Maps client_id →
         # (proto_version, capabilities).
-        self._handshake_state: dict[Any, tuple[str, list[str]]] = {}
+        self._handshake_state: dict[str, tuple[str, list[str]]] = {}
 
     async def _send_response(
         self,
-        client_id: Any,
+        client_id: str,
         request_id: str | None,
         result: dict[str, Any],
         *,
@@ -374,7 +376,7 @@ class MessageRouter:
 
     async def _send_next(
         self,
-        client_id: Any,
+        client_id: str,
         subscription_id: str | None,
         payload: dict[str, Any],
         *,
@@ -403,7 +405,7 @@ class MessageRouter:
             envelope["id"] = subscription_id
         await d._send_client_message(client_id, envelope)
 
-    async def _client_subscribed_loop_id(self, client_id: Any) -> str | None:
+    async def _client_subscribed_loop_id(self, client_id: str) -> str | None:
         """Return the `loop_id` this client receives loop-scoped events for.
 
         The session manager enforces **at most one** loop subscription per client
@@ -494,7 +496,7 @@ class MessageRouter:
         )
         return flat
 
-    async def _dispatch_batch(self, client_id: Any, batch: list[Any]) -> None:
+    async def _dispatch_batch(self, client_id: str, batch: list[Any]) -> None:
         """Process a batch request array.
 
         Each item is dispatched independently. Every failed item produces
@@ -622,7 +624,7 @@ class MessageRouter:
                     ),
                 )
 
-    async def dispatch(self, client_id: Any, msg: dict[str, Any] | list[Any]) -> None:
+    async def dispatch(self, client_id: str, msg: dict[str, Any] | list[Any]) -> None:
         """Handle a single client message or batch via the `HANDLER_REGISTRY` dispatch table.
 
         Performs a dict lookup by `msg.get("type")` instead of a linear
@@ -638,9 +640,10 @@ class MessageRouter:
             client_id: Client connection identifier.
             msg: Decoded message dict or batch array.
         """
-        # Set client_id in logging context for full ID in daemon.log
-        if isinstance(client_id, str):
-            set_client_id(client_id)
+        # Transports hand a string identifier; coerce once so handlers and
+        # session lookups see the same value as the logging context.
+        client_id = str(client_id)
+        set_client_id(client_id)
         d = self._daemon
 
         # -- Batch dispatch (RFC-450 §5.6) --------------------------------------
@@ -759,52 +762,37 @@ class MessageRouter:
 
     # -- Handshake & heartbeat handlers (RFC-450 §8) -------------------------
 
-    @staticmethod
-    def _handshake_key(client_id: Any) -> Any:
-        """Return a hashable key for `client_id`.
-
-        Args:
-            client_id: Client identifier (string or other hashable value).
-
-        Returns:
-            A hashable key: `id(client_id)` for unhashable objects, otherwise
-            the original `client_id`.
-        """
-        try:
-            hash(client_id)
-            return client_id
-        except TypeError:
-            return id(client_id)
-
-    def _is_handshake_complete(self, client_id: Any) -> bool:
+    def _is_handshake_complete(self, client_id: str) -> bool:
         """Check whether the protocol-1 handshake has completed for this client."""
-        return self._handshake_key(client_id) in self._handshake_state
+        return client_id in self._handshake_state
 
-    def forget_client(self, client_id: Any) -> None:
+    def forget_client(self, client_id: str) -> None:
         """Drop per-client router state when the client disconnects.
 
         Args:
-            client_id: Client identifier or connection object.
+            client_id: Client identifier.
         """
-        self._handshake_state.pop(self._handshake_key(client_id), None)
+        self._handshake_state.pop(client_id, None)
 
     def _mark_handshake_complete(
-        self, client_id: Any, proto_version: str, capabilities: list[str]
+        self, client_id: str, proto_version: str, capabilities: list[str]
     ) -> None:
         """Mark the handshake as complete and store negotiated parameters.
 
         Args:
-            client_id: Client identifier or connection object.
+            client_id: Client identifier.
             proto_version: Negotiated protocol version.
             capabilities: Negotiated capabilities (intersection).
         """
-        key = self._handshake_key(client_id)
         # FIFO cap so disconnected clients that never hit the cleanup path
         # cannot grow this dict without bound.
-        if len(self._handshake_state) >= _HANDSHAKE_STATE_MAX and key not in self._handshake_state:
+        if (
+            len(self._handshake_state) >= _HANDSHAKE_STATE_MAX
+            and client_id not in self._handshake_state
+        ):
             oldest = next(iter(self._handshake_state))
             self._handshake_state.pop(oldest, None)
-        self._handshake_state[key] = (proto_version, capabilities)
+        self._handshake_state[client_id] = (proto_version, capabilities)
         # Also track in the WebSocket channel's client info (if any) so the
         # transport layer can enforce handshake ordering on subsequent messages.
         d = self._daemon
@@ -821,7 +809,7 @@ class MessageRouter:
                         info["negotiated_capabilities"] = capabilities
                         break
 
-    def _get_proto_version(self, client_id: Any) -> str | None:
+    def _get_proto_version(self, client_id: str) -> str | None:
         """Return the negotiated protocol version for a client, if any.
 
         Args:
@@ -830,8 +818,7 @@ class MessageRouter:
         Returns:
             Protocol version string (e.g. `"1"`) or `None`.
         """
-        key = self._handshake_key(client_id)
-        entry = self._handshake_state.get(key)
+        entry = self._handshake_state.get(client_id)
         if entry is not None:
             return entry[0]
         d = self._daemon
@@ -846,7 +833,7 @@ class MessageRouter:
                         return info.get("proto_version")
         return None
 
-    def _get_negotiated_capabilities(self, client_id: Any) -> list[str]:
+    def _get_negotiated_capabilities(self, client_id: str) -> list[str]:
         """Return the negotiated capabilities for a client, if any.
 
         Args:
@@ -855,8 +842,7 @@ class MessageRouter:
         Returns:
             List of capability strings (may be empty).
         """
-        key = self._handshake_key(client_id)
-        entry = self._handshake_state.get(key)
+        entry = self._handshake_state.get(client_id)
         if entry is not None:
             return entry[1]
         d = self._daemon
@@ -871,7 +857,7 @@ class MessageRouter:
                         return info.get("negotiated_capabilities") or []
         return []
 
-    def _mark_pong_received(self, client_id: Any) -> None:
+    def _mark_pong_received(self, client_id: str) -> None:
         """Record that a pong was received (heartbeat liveness tracking).
 
         Args:
@@ -884,7 +870,7 @@ class MessageRouter:
             if ws_chan is not None and hasattr(ws_chan, "_mark_pong_received"):
                 ws_chan._mark_pong_received(client_id)
 
-    async def _handle_connection_init(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_connection_init(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle `connection_init` handshake message.
 
         Parses client-declared protocol versions and capabilities, negotiates
@@ -932,7 +918,7 @@ class MessageRouter:
             result.get("readiness_state", "unknown"),
         )
 
-    async def _handle_ping(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_ping(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle `ping` heartbeat message.
 
         Responds with a `pong` message.
@@ -945,7 +931,7 @@ class MessageRouter:
         pong = {"proto": "1", "type": "pong"}
         await d._send_client_message(client_id, pong)
 
-    async def _handle_pong(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_pong(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle `pong` heartbeat acknowledgment.
 
         Pong is an acknowledgment of our ping; no response is sent. This method
@@ -957,7 +943,7 @@ class MessageRouter:
         """
         self._mark_pong_received(client_id)
 
-    async def _handle_delivery_ack(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_delivery_ack(self, client_id: str, msg: dict[str, Any]) -> None:
         """Record client delivery acknowledgment for stream drain gating."""
         params = msg.get("params")
         if not isinstance(params, dict):
@@ -970,9 +956,9 @@ class MessageRouter:
         if not loop_id or seq <= 0:
             return
         d = self._daemon
-        d._session_manager.record_delivery_ack(str(client_id), loop_id, seq)
+        d._session_manager.record_delivery_ack(client_id, loop_id, seq)
 
-    async def _handle_command(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_command(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle `slash_command` notifications.
 
         Routes `/exit` and `/quit` to detach, `/cancel` to loop
@@ -1008,10 +994,10 @@ class MessageRouter:
             return
         await d._loop_input_dispatcher.enqueue(
             active_loop,
-            {"type": "command", "cmd": cmd, "client_id": client_id},
+            LoopInputMessage(type="command", cmd=cmd, client_id=client_id),
         )
 
-    async def _handle_detach(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_detach(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle `detach` message — mark session as detached.
 
         Args:
@@ -1025,7 +1011,7 @@ class MessageRouter:
         await d._send_client_message(client_id, {"type": "status", "state": "detached"})
         logger.info("Client %s requested detach - query will continue after disconnect", client_id)
 
-    async def _handle_command_request(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_command_request(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle `command_request` RPC — enqueue structured command to loop.
 
         Args:
@@ -1044,9 +1030,9 @@ class MessageRouter:
             return
         req = dict(msg)
         req["client_id"] = client_id
-        await d._loop_input_dispatcher.enqueue(active_loop, req)
+        await d._loop_input_dispatcher.enqueue(active_loop, LoopInputMessage.from_wire_dict(req))
 
-    async def _mark_session_authenticated(self, client_id: Any, *, user_id: str | None) -> None:
+    async def _mark_session_authenticated(self, client_id: str, *, user_id: str | None) -> None:
         """Flag the client's session as authenticated after a successful auth RPC.
 
         Args:
@@ -1058,7 +1044,7 @@ class MessageRouter:
         if session_manager is None:
             return
         try:
-            session = await session_manager.get_session(client_id)  # type: ignore[arg-type]
+            session = await session_manager.get_session(client_id)
         except Exception:  # noqa: BLE001 — auth bookkeeping must never break dispatch
             logger.debug(
                 "[MsgRouter] Failed to resolve session for auth marking (client=%s)",
@@ -1071,7 +1057,7 @@ class MessageRouter:
             if user_id:
                 session.auth_user_id = str(user_id)
 
-    async def _require_admin_auth(self, client_id: Any) -> bool:
+    async def _require_admin_auth(self, client_id: str) -> bool:
         """Return True when the client may call admin/destructive RPCs.
 
         Identity-disabled deployments are trusted-local (behavior unchanged).
@@ -1092,7 +1078,7 @@ class MessageRouter:
         session = None
         if session_manager is not None:
             try:
-                session = await session_manager.get_session(client_id)  # type: ignore[arg-type]
+                session = await session_manager.get_session(client_id)
             except Exception:  # noqa: BLE001 — fail closed below
                 logger.debug(
                     "[MsgRouter] Session lookup failed during authz gate (client=%s)",
@@ -1114,7 +1100,7 @@ class MessageRouter:
         )
         return False
 
-    async def _handle_auth(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_auth(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle `auth` WebSocket message.
 
         Args:
@@ -1149,7 +1135,7 @@ class MessageRouter:
             await self._mark_session_authenticated(client_id, user_id=result.get("user_id"))
         await self._send_response(client_id, request_id, result)
 
-    async def _handle_auth_refresh(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_auth_refresh(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle `auth_refresh` WebSocket message.
 
         Args:
@@ -1406,17 +1392,15 @@ class MessageRouter:
         interaction_mode = q_opts["interaction_mode"]
         await d._loop_input_dispatcher.enqueue(
             active_loop,
-            {
-                "type": "input",
-                "text": plain_user_line,
-                "preferred_subagent": None,
-                "clarification_mode": clarification_mode,
-                "interaction_mode": interaction_mode,
-                "client_id": client_id,
-            },
+            LoopInputMessage(
+                text=plain_user_line,
+                clarification_mode=clarification_mode,
+                interaction_mode=interaction_mode,
+                client_id=client_id,
+            ),
         )
 
-    async def _handle_daemon_status(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_daemon_status(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle daemon_status RPC request (Phase 0).
 
         Args:
@@ -1456,7 +1440,7 @@ class MessageRouter:
             },
         )
 
-    async def _handle_daemon_shutdown(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_daemon_shutdown(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle daemon_shutdown RPC request (Phase 0).
 
         Args:
@@ -1485,7 +1469,7 @@ class MessageRouter:
         logger.info("Daemon shutdown requested via WebSocket RPC from client=%s", client_id)
         await d.stop()
 
-    async def _handle_config_get(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_config_get(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle config_get RPC request (Phase 0).
 
         Args:
@@ -1512,7 +1496,7 @@ class MessageRouter:
         result: dict[str, Any] = {section: section_data}
         await self._send_response(client_id, request_id, result)
 
-    async def _handle_config_reload(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_config_reload(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle config_reload RPC request.
 
         Triggers immediate reload of watched config files.
@@ -1576,7 +1560,7 @@ class MessageRouter:
     # Loop RPC Handlers (RFC-504 Loop Management CLI Commands)
     # ---------------------------------------------------------------------------
 
-    async def _handle_loop_list(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_loop_list(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle loop_list RPC request.
 
         Args:
@@ -1654,7 +1638,7 @@ class MessageRouter:
             {"loops": loops, "total": len(loops)},
         )
 
-    async def _handle_loop_get(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_loop_get(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle loop_get RPC request.
 
         Args:
@@ -1713,7 +1697,7 @@ class MessageRouter:
             {"loop": loop_data},
         )
 
-    async def _handle_loop_delete(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_loop_delete(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle loop_delete RPC request.
 
         Args:
@@ -1773,7 +1757,7 @@ class MessageRouter:
                 },
             )
 
-    async def _handle_loop_reattach(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_loop_reattach(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle loop_reattach RPC request.
 
         Reconstruct event history and replay to client for loop reattachment.
@@ -1822,7 +1806,7 @@ class MessageRouter:
         # Execute reattachment handler (schedules the background replay task)
         await handle_loop_reattach(loop_id, d, client_id)
 
-    async def _handle_loop_subscribe(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_loop_subscribe(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle loop_subscribe RPC request.
 
         Subscribe client to loop topic for real-time event streaming.
@@ -1891,7 +1875,7 @@ class MessageRouter:
 
         schedule_loop_reattach(str(loop_id), d, client_id)
 
-    async def _handle_loop_detach(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_loop_detach(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle loop_detach RPC request.
 
         Unsubscribe client from loop events while loop continues running.
@@ -1949,7 +1933,7 @@ class MessageRouter:
             {"loop_id": loop_id, "success": True},
         )
 
-    async def _handle_loop_new(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_loop_new(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle loop_new RPC request.
 
         Create fresh loop with new loop_id for new query/conversation. If the client
@@ -2159,12 +2143,12 @@ class MessageRouter:
             }
         await self._send_response(client_id, request_id, result)
 
-    async def _handle_daemon_info(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_daemon_info(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle `daemon_info` RPC: daemon identity for client-side restart detection."""
         d = self._daemon
         await self._send_response(client_id, msg.get("request_id"), d.daemon_info())
 
-    async def _handle_task_snapshot(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_task_snapshot(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle `task_snapshot` RPC: read-model projection of background work.
 
         Aggregates cron jobs and loop rows (never a source of truth); see
@@ -2180,7 +2164,7 @@ class MessageRouter:
         snapshot = await build_task_snapshot(d, limit=limit)
         await self._send_response(client_id, msg.get("request_id"), snapshot)
 
-    async def _handle_stream_resume(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_stream_resume(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle `stream_resume` RPC: replay buffered frames after `last_seq`."""
         d = self._daemon
         request_id = msg.get("request_id")
@@ -2220,7 +2204,7 @@ class MessageRouter:
         result = engine.stream_resume(raw_loop_id, raw_last_seq)
         await self._send_response(client_id, request_id, result)
 
-    async def _handle_loop_input(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_loop_input(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle loop_input RPC: authorize, then enqueue to the loop's isolated input queue."""
         d = self._daemon
         request_id = msg.get("request_id")
@@ -2342,16 +2326,13 @@ class MessageRouter:
             preview_first(text_for_queue, 50),
         )
 
-        queue_payload: dict[str, Any] = {
-            "type": "input",
-            "text": text_for_queue,
-            "client_id": client_id,
-            **q_opts,
-        }
+        queue_message = LoopInputMessage.from_wire_dict(
+            {"text": text_for_queue, "client_id": client_id, **q_opts}
+        )
         if attachments_for_queue:
-            queue_payload["attachments"] = attachments_for_queue
+            queue_message = dataclasses.replace(queue_message, attachments=attachments_for_queue)
 
-        await d._loop_input_dispatcher.enqueue(loop_id, queue_payload)
+        await d._loop_input_dispatcher.enqueue(loop_id, queue_message)
 
         try:
             await d._persistence_manager.increment_loop_message_count(loop_id, human=1)
@@ -2366,7 +2347,7 @@ class MessageRouter:
             {"loop_id": loop_id, "success": True},
         )
 
-    async def _handle_loop_messages(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_loop_messages(self, client_id: str, msg: dict[str, Any]) -> None:
         """Return persisted conversation / activity rows for a loop.
 
         Resolves the loop's bound LangGraph checkpoint id from metadata, then reads
@@ -2448,7 +2429,7 @@ class MessageRouter:
             {"messages": serialized},
         )
 
-    async def _handle_loop_state_get(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_loop_state_get(self, client_id: str, msg: dict[str, Any]) -> None:
         """Return LangGraph channel values for the loop's bound checkpoint thread."""
         d = self._daemon
         request_id = msg.get("request_id")
@@ -2498,7 +2479,7 @@ class MessageRouter:
             {"values": _serialize_for_json(values)},
         )
 
-    async def _handle_loop_state_update(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_loop_state_update(self, client_id: str, msg: dict[str, Any]) -> None:
         """Apply partial checkpoint values for the loop's bound checkpoint thread."""
         d = self._daemon
         request_id = msg.get("request_id")
@@ -2559,7 +2540,7 @@ class MessageRouter:
 
     async def _handle_loop_set_clarification_mode(
         self,
-        client_id: Any,
+        client_id: str,
         msg: dict[str, Any],
     ) -> None:
         """Hot-swap the agent mode on a running goal.
@@ -2638,7 +2619,7 @@ class MessageRouter:
 
         await self._send_response(client_id, request_id, {"applied": applied})
 
-    async def _handle_loop_follow_on(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_loop_follow_on(self, client_id: str, msg: dict[str, Any]) -> None:
         """Follow-on handoff control signal (confirm / dismiss) — never a turn.
 
         Validates the wire shape and enqueues a durable dispatcher entry; the
@@ -2666,15 +2647,15 @@ class MessageRouter:
             as_mode = "agent"
         await d._loop_input_dispatcher.enqueue(
             loop_id,
-            {
-                "type": f"follow_on_{action}",
-                "follow_on_id": follow_on_id,
-                "as_mode": as_mode,
-                "client_id": client_id,
-            },
+            LoopInputMessage(
+                type=f"follow_on_{action}",
+                follow_on_id=follow_on_id,
+                as_mode=as_mode,
+                client_id=client_id,
+            ),
         )
 
-    async def _handle_loop_history_fetch(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_loop_history_fetch(self, client_id: str, msg: dict[str, Any]) -> None:
         """Return goal display snapshots plus live card tail."""
         d = self._daemon
         request_id = msg.get("request_id")
@@ -2752,7 +2733,7 @@ class MessageRouter:
             )
         return 0
 
-    async def _handle_loop_execution_state_fetch(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_loop_execution_state_fetch(self, client_id: str, msg: dict[str, Any]) -> None:
         """Return focused execution-progress snapshot: plan, step_index, iteration, status.
 
         Lighter than `loop_state_get` (which returns the full channel-value
@@ -2886,7 +2867,7 @@ class MessageRouter:
     # ---------------------------------------------------------------------------
     # RFC-228: Job IPC Handlers (loop-native path only)
     # ---------------------------------------------------------------------------
-    async def _handle_job_create(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_job_create(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle job_create RPC request.
 
         Forwards the goal through the loop-native submission path
@@ -2940,7 +2921,7 @@ class MessageRouter:
 
     async def _forward_rail_goal_to_loop(
         self,
-        client_id: Any,
+        client_id: str,
         *,
         goal_text: str,
         rail_id: str,
@@ -3022,13 +3003,14 @@ class MessageRouter:
         # Enqueue the goal as a loop_input with autopilot_rail_id. The
         # LoopInputDispatcher worker calls _process_loop_input_message →
         # run_query(autopilot_rail_id=…) → LoopRunRequest → run_with_progress.
-        queue_payload: dict[str, Any] = {
-            "type": "input",
-            "text": goal_text,
-            "client_id": client_id,
-            "autopilot_rail_id": rail_id,
-        }
-        await d._loop_input_dispatcher.enqueue(loop_id, queue_payload)
+        await d._loop_input_dispatcher.enqueue(
+            loop_id,
+            LoopInputMessage(
+                text=goal_text,
+                client_id=client_id,
+                autopilot_rail_id=rail_id,
+            ),
+        )
 
         try:
             await d._persistence_manager.increment_loop_message_count(loop_id, human=1)
@@ -3051,7 +3033,7 @@ class MessageRouter:
             goal_text[:50],
         )
 
-    async def _handle_job_status(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_job_status(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle job_status RPC request.
 
         The AutopilotService-backed DAG status path was removed with the
@@ -3090,7 +3072,7 @@ class MessageRouter:
             ),
         )
 
-    async def _handle_job_pause(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_job_pause(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle job_pause RPC request.
 
         The AutopilotService-backed pause path was removed with the autopilot
@@ -3124,7 +3106,7 @@ class MessageRouter:
             ),
         )
 
-    async def _handle_job_resume(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_job_resume(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle job_resume RPC request.
 
         The AutopilotService-backed resume path was removed with the autopilot
@@ -3158,7 +3140,7 @@ class MessageRouter:
             ),
         )
 
-    async def _handle_job_cancel(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_job_cancel(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle job_cancel RPC request.
 
         The AutopilotService-backed cancel path was removed with the autopilot
@@ -3192,7 +3174,7 @@ class MessageRouter:
             ),
         )
 
-    async def _handle_job_dag(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_job_dag(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle job_dag RPC request.
 
         The AutopilotService-backed DAG snapshot path was removed with the
@@ -3227,7 +3209,7 @@ class MessageRouter:
             ),
         )
 
-    async def _handle_job_guidance(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_job_guidance(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle job_guidance RPC request.
 
         The AutopilotService-backed guidance absorption path was removed with
@@ -3276,7 +3258,7 @@ class MessageRouter:
 
     # -- Cron RPC handlers (RFC-229) ---------------------------------------------
 
-    async def _require_cron_service(self, client_id: Any, request_id: str | None) -> Any | None:
+    async def _require_cron_service(self, client_id: str, request_id: str | None) -> Any | None:
         """Return CronService if available, else send error response and return None.
 
         Args:
@@ -3300,7 +3282,7 @@ class MessageRouter:
             return None
         return service
 
-    async def _handle_cron_add(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_cron_add(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle cron_add RPC request.
 
         Create a scheduled job from natural language input.
@@ -3394,7 +3376,7 @@ class MessageRouter:
         )
         logger.info("[CronAdd] Created cron job %s: %s", job.id, job.description[:50])
 
-    async def _handle_cron_list(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_cron_list(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle cron_list RPC request.
 
         List scheduled jobs for the user.
@@ -3431,7 +3413,7 @@ class MessageRouter:
 
         await self._send_response(client_id, request_id, {"jobs": jobs_data})
 
-    async def _handle_cron_show(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_cron_show(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle cron_show RPC request.
 
         Get details for a specific scheduled job.
@@ -3492,7 +3474,7 @@ class MessageRouter:
             },
         )
 
-    async def _handle_cron_cancel(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _handle_cron_cancel(self, client_id: str, msg: dict[str, Any]) -> None:
         """Handle cron_cancel RPC request.
 
         Cancel a scheduled job.

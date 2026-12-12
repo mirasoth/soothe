@@ -748,7 +748,7 @@ class TestCapturedClarificationScoringCase:
         from langchain_core.messages import AIMessage
 
         from soothe.sloop.clarification.protocol import ClarificationRequest
-        from soothe.sloop.engine.execute.step_wave_types import _StreamCollectChunk
+        from soothe.sloop.engine.execute.step_wave_types import ToolOutcome, _StreamCollectChunk
         from soothe.sloop.state.schemas import StepAction
 
         capture = RelayInbox()
@@ -775,12 +775,14 @@ class TestCapturedClarificationScoringCase:
                 messages=[AIMessage(content="I attempted to ask the user a follow-up question.")],
                 delegate_final="",
                 outcomes=[
-                    {
-                        "type": "tool",
-                        "tool_name": "ask_user",
-                        "has_error": True,
-                        "error_preview": "ask_user emitted a placeholder question",
-                    }
+                    ToolOutcome.from_dict(
+                        {
+                            "type": "tool",
+                            "tool_name": "ask_user",
+                            "has_error": True,
+                            "error_preview": "ask_user emitted a placeholder question",
+                        }
+                    )
                 ],
                 has_error=True,
                 subgraph_tool_count=0,
@@ -803,7 +805,7 @@ class TestCapturedClarificationScoringCase:
 
         from langchain_core.messages import AIMessage
 
-        from soothe.sloop.engine.execute.step_wave_types import _StreamCollectChunk
+        from soothe.sloop.engine.execute.step_wave_types import ToolOutcome, _StreamCollectChunk
         from soothe.sloop.state.schemas import StepAction
 
         executor = _make_executor(_StubCoreAgent())
@@ -819,12 +821,14 @@ class TestCapturedClarificationScoringCase:
                 messages=[AIMessage(content="tool blew up")],
                 delegate_final="",
                 outcomes=[
-                    {
-                        "type": "tool",
-                        "tool_name": "run_command",
-                        "has_error": True,
-                        "error_preview": "boom",
-                    }
+                    ToolOutcome.from_dict(
+                        {
+                            "type": "tool",
+                            "tool_name": "run_command",
+                            "has_error": True,
+                            "error_preview": "boom",
+                        }
+                    )
                 ],
                 has_error=True,
                 subgraph_tool_count=0,

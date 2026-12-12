@@ -30,7 +30,7 @@ class _FakeSessionManager:
     def __init__(self, sessions: dict[str, Any]) -> None:
         self._sessions = sessions
 
-    async def get_session(self, client_id: Any) -> Any:
+    async def get_session(self, client_id: str) -> Any:
         return self._sessions.get(str(client_id))
 
 
@@ -49,7 +49,7 @@ class _FakeDaemon:
         self._config = config
         self.sent: list[tuple[Any, dict[str, Any]]] = []
 
-    async def _send_client_message(self, client_id: Any, msg: dict[str, Any]) -> None:
+    async def _send_client_message(self, client_id: str, msg: dict[str, Any]) -> None:
         self.sent.append((client_id, msg))
 
 
@@ -364,7 +364,7 @@ async def test_batch_handler_error_sends_single_dict_envelope() -> None:
     daemon = _FakeDaemon()
     router = _make_batch_router(daemon)
 
-    async def _raise(_client_id: Any, _msg: dict[str, Any]) -> None:
+    async def _raise(_client_id: str, _msg: dict[str, Any]) -> None:
         raise RpcProtocolError(ErrorCode.INVALID_PARAMS, "boom")
 
     router._handle_ping = _raise  # type: ignore[method-assign]

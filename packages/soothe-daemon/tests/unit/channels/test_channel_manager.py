@@ -9,6 +9,7 @@ import pytest
 
 from soothe_daemon.channel_manager import _SEND_RETRY_DELAYS, ChannelManager
 from soothe_daemon.channels.message import ChannelMessage
+from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
 
 
 class MockChannel:
@@ -584,7 +585,7 @@ class TestLoopNativeSubmission:
 
         dispatcher.enqueue.assert_awaited_once_with(
             "acp:1",
-            {"type": "input", "text": "Hello", "client_id": None},
+            LoopInputMessage(text="Hello"),
         )
         persistence.increment_loop_message_count.assert_awaited_once_with("acp:1", human=1)
 
@@ -602,12 +603,7 @@ class TestLoopNativeSubmission:
 
         dispatcher.enqueue.assert_awaited_once_with(
             "acp:1",
-            {
-                "type": "input",
-                "text": "Hello",
-                "client_id": None,
-                "interaction_mode": "plan",
-            },
+            LoopInputMessage(text="Hello", interaction_mode="plan"),
         )
 
     @pytest.mark.asyncio
@@ -623,7 +619,7 @@ class TestLoopNativeSubmission:
         )
 
         payload = dispatcher.enqueue.await_args.args[1]
-        assert "interaction_mode" not in payload
+        assert payload.interaction_mode is None
 
     @pytest.mark.asyncio
     async def test_submit_marks_a_clarification_answer_as_such(self):
@@ -648,14 +644,12 @@ class TestLoopNativeSubmission:
 
         dispatcher.enqueue.assert_awaited_once_with(
             "acp:1",
-            {
-                "type": "input",
-                "text": "Plan review: Approve",
-                "client_id": None,
-                "clarification_answer": True,
-                "clarification_answers": ["Approve", ""],
-                "approved_plan_path": "/tmp/plan.md",
-            },
+            LoopInputMessage(
+                text="Plan review: Approve",
+                clarification_answer=True,
+                clarification_answers=["Approve", ""],
+                approved_plan_path="/tmp/plan.md",
+            ),
         )
 
     @pytest.mark.asyncio
@@ -668,9 +662,9 @@ class TestLoopNativeSubmission:
         await manager.submit_loop_input("acp:1", "Hello", channel="acp", chat_id="sess-1")
 
         payload = dispatcher.enqueue.await_args.args[1]
-        assert "clarification_answer" not in payload
-        assert "clarification_answers" not in payload
-        assert "approved_plan_path" not in payload
+        assert payload.clarification_answer is None
+        assert payload.clarification_answers is None
+        assert payload.approved_plan_path is None
 
     @pytest.mark.asyncio
     async def test_submit_registers_a_missing_loop_first(self):

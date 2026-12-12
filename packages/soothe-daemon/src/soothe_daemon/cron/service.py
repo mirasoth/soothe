@@ -29,6 +29,7 @@ from soothe_daemon.cron.models import (
 )
 from soothe_daemon.cron.schedule import ScheduleSpec, schedule_timezone_label
 from soothe_daemon.cron.store_factory import create_cron_job_store
+from soothe_daemon.runtime.loop_dispatcher import LoopInputMessage
 
 if TYPE_CHECKING:
     from soothe.config.settings import SootheConfig
@@ -616,14 +617,14 @@ class CronService:
         # Enqueue the goal as a loop_input with autopilot_rail_id. The
         # LoopInputDispatcher worker calls _process_loop_input_message →
         # run_query(autopilot_rail_id=…) → LoopRunRequest → run_with_progress.
-        queue_payload: dict[str, Any] = {
-            "type": "input",
-            "text": job.description,
-            "client_id": None,
-            "autopilot_rail_id": rail_id,
-            "cron_job_id": job.id,
-        }
-        await self._loop_input_dispatcher.enqueue(loop_id, queue_payload)
+        await self._loop_input_dispatcher.enqueue(
+            loop_id,
+            LoopInputMessage(
+                text=job.description,
+                autopilot_rail_id=rail_id,
+                cron_job_id=job.id,
+            ),
+        )
 
         set_last_loop_id = getattr(self._store, "set_last_loop_id", None)
         if callable(set_last_loop_id):
