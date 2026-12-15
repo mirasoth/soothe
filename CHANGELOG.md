@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Trigger coverage audits from structured close-report, step and monitor evidence instead of intake complexity labels, skipping audits when a high-confidence completion verdict and clean close reports agree.
+
 ## [1.4.14] - 2026-12-12
 
 ### Added
