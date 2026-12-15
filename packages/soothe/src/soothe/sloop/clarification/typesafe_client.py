@@ -8,12 +8,12 @@ and gating.
 
 Current consumers of `build_classifier` (all use `Choice` for OOD detection):
 
-- Intent classification (`typesafe_intent.py`) — intake routing
+- PCE boundary pass (`typesafe_pce.py`) — coverage signal kinds
 - Eval coverage decision (`typesafe_eval_decision.py`) — coverage audit gate
+- Report validation (`report_validation_typesafe.py`) — synthesis report check
 - Scenario classification (`scenario_typesafe.py`) — synthesis style selection
 - Decompose finish/split (`decompose_typesafe.py`) — tool-surface narrowing
 - Rail auto-pick (`rail_typesafe.py`) — LoopRail selection
-- Root eval re-audit (`root_eval_typesafe.py`) — re-audit vs finalize
 
 The veritas decision fast path (`subagents/veritas/decision_model.py`) builds
 its own `TypeSafeClassifier` directly with a Jev-first-then-LLM circuit
@@ -37,8 +37,8 @@ TypeSafe hosted endpoint returns a permanent failure (401, 403, 404, 410,
 remainder of the process — every consumer falls back to its fail-safe default
 without hitting the endpoint. This mirrors the per-instance circuit breaker
 in `veritas/decision_model.py` (loop a47a: 75 redundant 451 round-trips) and
-extends it to all seven non-veritas consumers (loop fc4b: root_eval re-audit
-hit 451 twice in one goal).
+extends it to all six non-veritas consumers (loop fc4b: repeated 451
+round-trips across decision points in one goal).
 """
 
 from __future__ import annotations

@@ -1,9 +1,9 @@
-"""IG-810: soft coverage-eval gate for the medium single-leaf branch.
+"""ROOT_EVAL evidence gate: signals are evidence, not hard triggers.
 
-Audit PCE signals no longer hard-force an Eval on the medium/unknown
-single-leaf path — they become evidence for the decision model
-(`decide_eval_required`). L1 guarantees (stalled confidence bar, recency
-override) skip the model entirely; COMPLEX keeps the hard force.
+The complexity-keyed decision tree is replaced by one chain in
+`coverage_gate.decide_coverage_eval`. Semantic gap signals run the Eval with
+their evidence attached; silence heuristics and uncertain goals go to the
+TypeSafe/LLM decision model.
 """
 
 from __future__ import annotations
@@ -92,10 +92,10 @@ async def _goal_with_completed_leaf(ce: ContextEngine, **signal: object):
 
 
 @pytest.mark.asyncio
-async def test_soft_gate_skip_finalizes_and_consumes_signals() -> None:
-    """Decision model says skip → finalize; audit signals consumed, no eval node."""
+async def test_decision_skip_finalizes_and_consumes_signals() -> None:
+    """Low-confidence completion → decision model says skip → finalize."""
     ce = ContextEngine()
-    goal = await _goal_with_completed_leaf(ce, kind="stalled", confidence=0.9)
+    goal = await _goal_with_completed_leaf(ce, kind="goal_likely_complete", confidence=0.7)
     ctx = _ctx_with_ce(ce, goal.id)
     decision = EvalDecision(should_run_eval=False, reasoning="Steps already cover the goal.")
 
@@ -111,8 +111,8 @@ async def test_soft_gate_skip_finalizes_and_consumes_signals() -> None:
 
 
 @pytest.mark.asyncio
-async def test_soft_gate_run_inserts_eval() -> None:
-    """Decision model says run → fall through to Eval insertion (dispatch)."""
+async def test_decision_run_inserts_eval_with_signal_evidence() -> None:
+    """Stalled noise → decision model says run → Eval envelope keeps the signal."""
     ce = ContextEngine()
     goal = await _goal_with_completed_leaf(ce, kind="stalled", confidence=0.9)
     ctx = _ctx_with_ce(ce, goal.id)
@@ -127,52 +127,45 @@ async def test_soft_gate_run_inserts_eval() -> None:
     assert refreshed is not None
     eval_nodes = [n for n in refreshed.steps.nodes.values() if n.kind == "eval"]
     assert len(eval_nodes) == 1
-    assert eval_nodes[0].status == "pending"
+    assert "kind=stalled" in (eval_nodes[0].full_description or "")
 
 
 @pytest.mark.asyncio
-async def test_complex_bypasses_the_decision_model() -> None:
-    """COMPLEX single-leaf goals keep the hard force — the model is not called."""
+async def test_complex_label_is_evidence_not_a_hard_force() -> None:
+    """COMPLEX no longer bypasses the decision model."""
     ce = ContextEngine()
-    goal = await _goal_with_completed_leaf(ce, kind="stalled", confidence=0.9)
+    goal = await _goal_with_completed_leaf(ce)
     ctx = _ctx_with_ce(ce, goal.id, task_complexity="complex")
 
-    with patch(_DECIDER, AsyncMock()) as model:
-        result = await RootEvalNode()(ctx, {})
-
-    assert result["root_eval_route"] == "dispatch"
-    model.assert_not_awaited()
-    refreshed = await ce.get_goal(goal.id)
-    assert refreshed is not None
-    assert [n for n in refreshed.steps.nodes.values() if n.kind == "eval"]
-
-
-@pytest.mark.asyncio
-async def test_stalled_below_bar_skips_without_model_call() -> None:
-    """L1 guarantee: stalled below the confidence bar skips with no LLM."""
-    ce = ContextEngine()
-    goal = await _goal_with_completed_leaf(ce, kind="stalled", confidence=0.68)
-    ctx = _ctx_with_ce(ce, goal.id)
-
-    with patch(_DECIDER, AsyncMock()) as model:
+    with patch(
+        _DECIDER,
+        AsyncMock(return_value=EvalDecision(should_run_eval=False, reasoning="covered")),
+    ) as model:
         result = await RootEvalNode()(ctx, {})
 
     assert result["root_eval_route"] == "finalize"
-    model.assert_not_awaited()
+    model.assert_awaited_once()
+    assert model.await_args.kwargs["evidence"]["task_complexity"] == "complex"
 
 
 @pytest.mark.asyncio
-async def test_recency_override_skips_without_model_call() -> None:
-    """L1 guarantee: newer high-confidence completion supersedes older stalled."""
+async def test_high_confidence_completion_skips_without_model_call() -> None:
+    """Clean close reports + high-confidence completion signal: zero-cost skip."""
+    from soothe.context.models import StepCloseReport
+
     ce = ContextEngine()
     goal = await ce.create_goal("analyze the image", loop_id="L1")
     await ce.add_step(
         goal.id,
-        StepNode(id="S1", description="analyze image", status="completed"),
+        StepNode(
+            id="S1",
+            description="analyze image",
+            status="completed",
+            close_report=StepCloseReport(goal_portion_complete=True, early_exit=False),
+        ),
     )
     fresh = await ce.get_goal(goal.id)
     assert fresh is not None
-    fresh.coverage_signals.append(CoverageSignal(goal_id=fresh.id, kind="stalled", confidence=0.9))
     fresh.coverage_signals.append(
         CoverageSignal(goal_id=fresh.id, kind="goal_likely_complete", confidence=0.9)
     )
@@ -186,8 +179,8 @@ async def test_recency_override_skips_without_model_call() -> None:
 
 
 @pytest.mark.asyncio
-async def test_soft_gate_receives_pce_evidence() -> None:
-    """Audit signals are passed as evidence lines, not silently dropped."""
+async def test_decision_receives_pce_evidence() -> None:
+    """Unconsumed signals are passed as evidence lines, not silently dropped."""
     ce = ContextEngine()
     goal = await _goal_with_completed_leaf(ce, kind="stalled", confidence=0.9)
     ctx = _ctx_with_ce(ce, goal.id)

@@ -19,6 +19,7 @@ runs the existing LLM decision unchanged (whose own fail-safe is
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -42,25 +43,24 @@ _PCE_EVIDENCE_MAX_CHARS = 800
 
 _INSTRUCTIONS = (
     "Decide whether a coverage audit of the goal is warranted, given the "
-    "steps already executed, their reported outcomes, and the structured "
-    "completion signals (close_report_requires_eval, step_kind, "
-    "ask_user_interrupt, artifact_produced, and when present pce_signals "
-    "from the loop monitor)."
+    "steps already executed, their reported outcomes, the structured "
+    "coverage_evidence bundle (close-report aggregates, decomposition and "
+    "tool activity, PCE signal kinds), and when present pce_signals from "
+    "the loop monitor."
 )
 
 _CRITERIA: dict[str, str] = {
     _NO_EVAL: (
-        "The executed steps fully cover the goal: the close reports show "
-        "requires_eval=False, the step produced an artifact (artifact_produced=True), "
-        "and (for brainstorm/discuss steps) the step ended with an ask_user gate "
-        "(ask_user_interrupt=True) — all indicating the goal is fully achieved. "
-        "Nothing material is left unaddressed."
+        "The executed steps fully cover the goal: goal_portion_complete_all=True, "
+        "no early exits or deferred items, audit_signal_count=0, and the latest "
+        "PCE signal is a high-confidence goal_likely_complete. Nothing material "
+        "is left unaddressed."
     ),
     _EVAL: (
-        "Coverage is uncertain or incomplete: close_report_requires_eval=True, "
-        "no artifact produced, or the step ended without a completion signal. "
-        "Something in the goal is unverified, partially done, failed, or the "
-        "evidence is missing."
+        "Coverage is uncertain or incomplete: close reports are missing or show "
+        "goal_portion_complete=False, early exits, deferred items, "
+        "structural_eval_required=True, or audit_signal_count>0. Something in "
+        "the goal is unverified, partially done, failed, or the evidence is missing."
     ),
 }
 
@@ -70,7 +70,7 @@ async def decide_eval_coverage_typesafe(
     user_goal: str,
     step_history_table: str,
     task_complexity: str | None = None,
-    structured_signals: dict[str, Any] | None = None,
+    evidence: dict[str, Any] | None = None,
     pce_evidence: list[str] | None = None,
     soothe_config: Any | None = None,
 ) -> bool | None:
@@ -81,11 +81,9 @@ async def decide_eval_coverage_typesafe(
         step_history_table: Rendered step history (descriptions, expected
             outputs, close reports, outcomes).
         task_complexity: Intake label value, when known.
-        structured_signals: Dict with keys ``close_report_requires_eval``,
-            ``step_kind``, ``ask_user_interrupt``, ``artifact_produced``
-            extracted from the step history. Passed to the classifier state
-            so it can make a fast categorical decision without an LLM round
-            trip.
+        evidence: Structured coverage evidence bundle extracted from the
+            goal DAG. Passed to the classifier state so it can make a fast
+            categorical decision without an LLM round trip.
         pce_evidence: Unconsumed PCE monitor signal lines rendered as
             untrusted evidence; added to the classifier state
             as ``pce_signals``.
@@ -115,8 +113,8 @@ async def decide_eval_coverage_typesafe(
     }
     if task_complexity:
         state["task_complexity"] = task_complexity
-    if structured_signals:
-        state.update(structured_signals)
+    if evidence:
+        state["coverage_evidence"] = json.dumps(evidence, sort_keys=True, default=str)
     if pce_evidence:
         state["pce_signals"] = truncate_text("\n".join(pce_evidence), limit=_PCE_EVIDENCE_MAX_CHARS)
 

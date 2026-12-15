@@ -5,9 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from soothe_nano.protocols.routing import TaskComplexity
-
-from soothe.context.models import GOAL_LIKELY_COMPLETE_AUDIT_BAR
+from soothe.sloop.eval.coverage_gate import signal_lines
 from soothe.sloop.orchestrator.node_base import (
     LoopNode,
     NodeResult,
@@ -24,19 +22,6 @@ logger = logging.getLogger(__name__)
 
 # Read-only interaction modes skip the coverage Eval.
 _READONLY_MODES = frozenset({"plan", "ask"})
-
-
-def _is_toolless_single_leaf(goal: Any) -> bool:
-    """True when the goal ran as one root leaf with zero tool calls.
-
-    Conversational turns (greetings, identity/meta questions) finish this way;
-    there is nothing for a coverage audit to check.
-    """
-    nodes = list(goal.steps.nodes.values())
-    if len(nodes) != 1 or nodes[0].parent_step_id is not None:
-        return False
-    execution = nodes[0].execution
-    return execution is not None and not execution.tool_call_count
 
 
 def _try_auto_to_manual_fallback(
@@ -179,44 +164,6 @@ async def _settle_pce_monitor(ctx: LoopRuntimeContext) -> None:
             await monitor.settle(timeout)
 
 
-def _pce_audit_signals(goal: Any) -> list[Any]:
-    """Unconsumed PCE signals that force a coverage Eval.
-
-    A newer unconsumed ``goal_likely_complete`` at or above the audit bar
-    suppresses older ``stalled`` signals: stalled is a silence
-    heuristic and the monitor's later verdict supersedes its earlier noise.
-    Suppressed signals stay unconsumed so they remain envelope evidence.
-    """
-    pending = [s for s in goal.coverage_signals if s.consumed_by is None]
-    newest_complete_at = max(
-        (
-            i
-            for i, s in enumerate(pending)
-            if s.kind == "goal_likely_complete" and s.confidence >= GOAL_LIKELY_COMPLETE_AUDIT_BAR
-        ),
-        default=-1,
-    )
-    return [
-        s
-        for i, s in enumerate(pending)
-        if s.requires_audit() and not (s.kind == "stalled" and i < newest_complete_at)
-    ]
-
-
-def _consume_pce_signals(goal: Any, consumer: str, signals: list[Any]) -> None:
-    for signal in signals:
-        signal.consumed_by = consumer
-
-
-def _pce_signal_lines(goal: Any, limit: int = 5) -> list[str]:
-    """Latest unconsumed signals rendered as untrusted evidence lines."""
-    signals = [s for s in goal.coverage_signals if s.consumed_by is None]
-    return [
-        f"- kind={s.kind} conf={s.confidence:.2f} source={s.source} (untrusted monitor signal)"
-        for s in signals[-limit:]
-    ]
-
-
 _RETRY_SENTINEL = "(retry)"
 
 
@@ -307,7 +254,7 @@ def _eval_envelope_with_signals(
 ) -> str:
     """Eval envelope plus unconsumed PCE signals as untrusted evidence."""
     envelope = _eval_envelope(goal_text, nodes, prior_clarifications)
-    lines = _pce_signal_lines(goal)
+    lines = signal_lines(goal)
     if not lines:
         return envelope
     return (
@@ -545,108 +492,33 @@ class RootEvalNode(LoopNode):
                         if _eval_verdict_complete(latest):
                             logger.info("[root_eval] latest Eval verdict=complete; finalize")
                             return NodeResult(payload={"root_eval_route": "finalize"})
-                        # The Eval finished without a binding complete verdict
-                        # (prose leakage, or incomplete with no continuation
-                        # subtasks). Try TypeSafe (JEV) to decide whether to
-                        # re-audit or finalize; fall back to unconditional
-                        # re-audit when unavailable or untrusted.
-                        from soothe.sloop.stations.decompose.root_eval_typesafe import (
-                            decide_reaudit_vs_finalize_typesafe,
-                        )
+                        logger.warning("[root_eval] latest Eval completed without complete verdict")
 
-                        reaudit_decision = await decide_reaudit_vs_finalize_typesafe(
-                            user_goal=(resolve_user_request(ctx.loop_state) or goal.description),
-                            step_history_table=_eval_envelope_with_signals(
-                                resolve_user_request(ctx.loop_state) or goal.description,
-                                list(goal.steps.nodes.values()),
-                                goal,
-                                prior_clarifications=getattr(
-                                    ctx.loop_state, "clarification_history", None
-                                ),
-                            ),
-                            soothe_config=ctx.strange_loop.config,
-                        )
-                        if reaudit_decision is False:
-                            logger.info("[root_eval] typesafe: finalize despite missing verdict")
-                            return NodeResult(payload={"root_eval_route": "finalize"})
-                        logger.warning(
-                            "[root_eval] latest Eval completed without complete verdict; re-audit"
-                        )
+                # One evidence-driven gate decides whether to insert the next
+                # Eval. Deterministic short-circuits cost nothing; everything
+                # else goes through the TypeSafe → LLM decision chain with the
+                # full evidence bundle. See coverage_gate.py.
+                from soothe.sloop.eval.coverage_gate import decide_coverage_eval
 
-                # Intake-gated Eval insertion decides only whether to run the
-                # FIRST coverage Eval (no prior latest). Once an Eval has run,
-                # a missing complete verdict or a decomposed latest routes
-                # straight to the bounded re-audit below.
-                if latest is None:
-                    routing = getattr(ctx.loop_state, "routing_classification", None)
-                    forced_complexity = getattr(routing, "task_complexity", None)
-                    if forced_complexity == TaskComplexity.MINIMAL:
-                        logger.info("[root_eval] minimal task; skip Eval; finalize")
-                        return NodeResult(payload={"root_eval_route": "finalize"})
-
-                    if forced_complexity == TaskComplexity.SIMPLE:
-                        from soothe.sloop.eval.eval_decision import decide_eval_required
-
-                        decision = await decide_eval_required(
-                            fast_model=ctx.strange_loop._fast_llm,
-                            user_goal=(resolve_user_request(ctx.loop_state) or goal.description),
-                            step_history=list(goal.steps.nodes.values()),
-                            task_complexity=forced_complexity,
-                            soothe_config=ctx.strange_loop.config,
-                            goal_trace=ctx.goal_trace,
-                        )
-                        logger.info(
-                            "[root_eval] SIMPLE eval decision: should_run=%s reasoning=%s",
-                            decision.should_run_eval,
-                            decision.reasoning,
-                        )
-                        if not decision.should_run_eval:
-                            return NodeResult(payload={"root_eval_route": "finalize"})
-                        # should_run_eval=True → fall through to Eval insertion.
-
-                    elif not goal.steps.eval_required():
-                        if forced_complexity == TaskComplexity.COMPLEX:
-                            logger.info(
-                                "[root_eval] complex goal ran as single leaf; force Eval (no decomposition)"
-                            )
-                            # Fall through to Eval insertion below.
-                        else:
-                            pending_signals = _pce_audit_signals(goal)
-                            if not pending_signals:
-                                logger.info("[root_eval] eval skip predicate matched; finalize")
-                                return NodeResult(payload={"root_eval_route": "finalize"})
-                            # IG-810 soft gate: audit signals are evidence
-                            # for the decision model, not a hard trigger. The
-                            # fail-safe inside decide_eval_required runs the
-                            # Eval when the model is unavailable or says run.
-                            from soothe.sloop.eval.eval_decision import decide_eval_required
-
-                            decision = await decide_eval_required(
-                                fast_model=ctx.strange_loop._fast_llm,
-                                user_goal=(
-                                    resolve_user_request(ctx.loop_state) or goal.description
-                                ),
-                                step_history=list(goal.steps.nodes.values()),
-                                task_complexity=forced_complexity,
-                                soothe_config=ctx.strange_loop.config,
-                                goal_trace=ctx.goal_trace,
-                                pce_evidence=_pce_signal_lines(goal),
-                            )
-                            _consume_pce_signals(goal, "root_eval", pending_signals)
-                            logger.info(
-                                "[root_eval] soft eval decision: should_run=%s reasoning=%s "
-                                "(%d audit signal(s) as evidence)",
-                                decision.should_run_eval,
-                                decision.reasoning,
-                                len(pending_signals),
-                            )
-                            if not decision.should_run_eval:
-                                return NodeResult(payload={"root_eval_route": "finalize"})
-                            # Fall through to Eval insertion below.
-
-                    elif _is_toolless_single_leaf(goal):
-                        logger.info("[root_eval] toolless single leaf; skip Eval; finalize")
-                        return NodeResult(payload={"root_eval_route": "finalize"})
+                user_goal = resolve_user_request(ctx.loop_state) or goal.description
+                envelope = _eval_envelope_with_signals(
+                    user_goal,
+                    list(goal.steps.nodes.values()),
+                    goal,
+                    prior_clarifications=getattr(ctx.loop_state, "clarification_history", None),
+                )
+                evaluation = await decide_coverage_eval(
+                    ctx=ctx,
+                    goal=goal,
+                    user_goal=user_goal,
+                    latest=latest,
+                    envelope=envelope,
+                )
+                if evaluation is False:
+                    return NodeResult(payload={"root_eval_route": "finalize"})
+                if evaluation == "stagnated":
+                    logger.warning("[root_eval] no new evidence since last Eval; finalize")
+                    return NodeResult(payload={"root_eval_route": "finalize"})
 
                 eval_cfg = getattr(ctx.strange_loop.config.agent.loop, "eval", None)
                 max_rounds = positive_config_int(
@@ -667,12 +539,7 @@ class RootEvalNode(LoopNode):
                 eval_node = StepNode(
                     id=f"{allocate_plan_id()}-EVAL",
                     description="Evaluate user-goal coverage",
-                    full_description=_eval_envelope_with_signals(
-                        resolve_user_request(ctx.loop_state) or goal.description,
-                        list(goal.steps.nodes.values()),
-                        goal,
-                        prior_clarifications=getattr(ctx.loop_state, "clarification_history", None),
-                    ),
+                    full_description=envelope,
                     expected_output="Structured coverage_verdict (complete or continuation subtasks)",
                     status="pending",
                     parent_step_id=root.id if root is not None else None,

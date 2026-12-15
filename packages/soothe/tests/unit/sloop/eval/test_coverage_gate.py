@@ -1,0 +1,336 @@
+"""Unit tests for the single evidence-driven coverage gate."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from soothe.config.models import DecomposeLoopConfig, EvalLoopConfig
+from soothe.context.engine import ContextEngine
+from soothe.context.models import (
+    CoverageSignal,
+    GoalNode,
+    StepCloseReport,
+    StepExecution,
+    StepNode,
+)
+from soothe.sloop.eval.coverage_gate import (
+    _is_toolless_single_leaf,
+    _unconsumed_signals,
+    audit_signals,
+    build_evidence,
+    decide_coverage_eval,
+    evidence_fingerprint,
+)
+from soothe.sloop.eval.eval_decision import EvalDecision
+from soothe.sloop.orchestrator.runtime_context import (
+    LoopPhaseScratch,
+    LoopRuntimeContext,
+)
+from soothe.sloop.stations.decompose.root_eval import RootEvalNode
+
+_DECIDER = "soothe.sloop.eval.eval_decision.decide_eval_required"
+
+
+def _goal_sync(ce: ContextEngine, goal: Any):
+    if isinstance(goal, str):
+        return ce.get_goal_sync(goal)
+    ce._dag.add_goal(goal)
+    return ce.get_goal_sync(goal.id)
+
+
+def _add_leaf(goal: Any, *, close: bool = True) -> None:
+    goal.steps.nodes["S1"] = StepNode(
+        id="S1",
+        description="do the work",
+        status="completed",
+        close_report=(
+            StepCloseReport(goal_portion_complete=True, early_exit=False) if close else None
+        ),
+        execution=StepExecution(tool_call_count=3),
+    )
+
+
+def _ctx_with_ce(
+    ce: ContextEngine,
+    goal_id: str,
+    *,
+    task_complexity: str | None = None,
+) -> LoopRuntimeContext:
+    routing = (
+        SimpleNamespace(task_complexity=task_complexity) if task_complexity is not None else None
+    )
+    loop_state = SimpleNamespace(
+        goal="do the work",
+        goal_user_submission="do the work",
+        iteration=0,
+        max_iterations=99,
+        current_decision=None,
+        plan_id=None,
+        step_results=[],
+        routing_classification=routing,
+    )
+    strange_loop = SimpleNamespace(
+        config=SimpleNamespace(
+            agent=SimpleNamespace(
+                loop=SimpleNamespace(
+                    decompose=DecomposeLoopConfig(max_waves=10),
+                    eval=EvalLoopConfig(),
+                    max_step_retries=2,
+                )
+            )
+        ),
+        _fast_llm=None,
+    )
+    checkpoint = SimpleNamespace(
+        thread_health_metrics=SimpleNamespace(consecutive_rate_limit_errors=0),
+    )
+    ctx = LoopRuntimeContext(
+        strange_loop=strange_loop,  # type: ignore[arg-type]
+        state_manager=MagicMock(),
+        plan_manager=MagicMock(),
+        checkpoint=checkpoint,  # type: ignore[arg-type]
+        goal_record=None,
+        continue_loop_mode=False,
+        recovery_valid_resume=False,
+        loop_state=loop_state,  # type: ignore[arg-type]
+        emit=AsyncMock(),
+        ce=ce,
+        ce_goal_id=goal_id,
+        scratch=LoopPhaseScratch(),
+    )
+    ctx.interaction_mode = None  # type: ignore[method-assign]
+    return ctx
+
+
+class TestEvidenceBundle:
+    def test_clean_leaf_evidence(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        evidence = build_evidence(goal)
+        assert evidence["action_count"] == 1
+        assert evidence["goal_portion_complete_all"] is True
+        assert evidence["early_exit_count"] == 0
+        assert evidence["deferred_item_count"] == 0
+        assert evidence["structural_eval_required"] is False
+        assert evidence["audit_signal_count"] == 0
+        assert evidence["latest_signal_kind"] is None
+
+    def test_gap_signal_is_counted(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        goal.coverage_signals.append(
+            CoverageSignal(goal_id=goal.id, kind="coverage_gap", confidence=0.9)
+        )
+        evidence = build_evidence(goal)
+        assert evidence["audit_signal_count"] == 1
+        assert evidence["latest_signal_kind"] == "coverage_gap"
+
+
+class TestAuditSignals:
+    def test_recency_override_suppresses_older_stalled(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        goal.coverage_signals.append(
+            CoverageSignal(goal_id=goal.id, kind="stalled", confidence=0.9)
+        )
+        goal.coverage_signals.append(
+            CoverageSignal(goal_id=goal.id, kind="goal_likely_complete", confidence=0.9)
+        )
+        assert audit_signals(goal) == []
+
+    def test_semantic_gap_always_audits(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        signal = CoverageSignal(goal_id=goal.id, kind="scope_drift", confidence=0.4)
+        goal.coverage_signals.append(signal)
+        assert audit_signals(goal) == [signal]
+
+    def test_toolless_single_leaf(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        goal.steps.nodes["S1"].execution.tool_call_count = 0
+        assert _is_toolless_single_leaf(goal) is True
+
+
+class TestZeroCostSkips:
+    @pytest.mark.asyncio
+    async def test_minimal_short_circuits_without_model(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        ctx = _ctx_with_ce(ce, goal.id, task_complexity="minimal")
+        with patch(_DECIDER, AsyncMock()) as model:
+            assert await decide_coverage_eval(ctx, goal, "do the work", None, "env") is False
+        model.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_toolless_leaf_short_circuits_without_model(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        goal.steps.nodes["S1"].execution.tool_call_count = 0
+        ctx = _ctx_with_ce(ce, goal.id)
+        with patch(_DECIDER, AsyncMock()) as model:
+            assert await decide_coverage_eval(ctx, goal, "do the work", None, "env") is False
+        model.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_high_confidence_completion_short_circuits_without_model(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        goal.coverage_signals.append(
+            CoverageSignal(goal_id=goal.id, kind="goal_likely_complete", confidence=0.92)
+        )
+        ctx = _ctx_with_ce(ce, goal.id)
+        with patch(_DECIDER, AsyncMock()) as model:
+            assert await decide_coverage_eval(ctx, goal, "do the work", None, "env") is False
+        model.assert_not_awaited()
+        refreshed = _goal_sync(ce, goal.id)
+        assert refreshed.coverage_signals[-1].consumed_by == "root_eval"
+
+    @pytest.mark.asyncio
+    async def test_completion_below_bar_does_not_short_circuit(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        goal.coverage_signals.append(
+            CoverageSignal(goal_id=goal.id, kind="goal_likely_complete", confidence=0.7)
+        )
+        ctx = _ctx_with_ce(ce, goal.id)
+        with patch(
+            _DECIDER,
+            AsyncMock(return_value=EvalDecision(should_run_eval=False, reasoning="covered")),
+        ) as model:
+            assert await decide_coverage_eval(ctx, goal, "do the work", None, "env") is False
+        model.assert_awaited_once()
+
+
+class TestDecisionChain:
+    @pytest.mark.asyncio
+    async def test_evidence_and_signals_reach_model(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        goal.coverage_signals.append(
+            CoverageSignal(goal_id=goal.id, kind="stalled", confidence=0.9)
+        )
+        ctx = _ctx_with_ce(ce, goal.id)
+        decision = EvalDecision(should_run_eval=True, reasoning="uncertain")
+        with patch(_DECIDER, AsyncMock(return_value=decision)) as model:
+            assert await decide_coverage_eval(ctx, goal, "do the work", None, "env") is True
+        kwargs = model.await_args.kwargs
+        assert kwargs["evidence"]["action_count"] == 1
+        assert kwargs["evidence"]["latest_signal_kind"] == "stalled"
+        assert any("kind=stalled" in line for line in kwargs["pce_evidence"])
+
+    @pytest.mark.asyncio
+    async def test_skip_consumes_signals(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        goal.coverage_signals.append(
+            CoverageSignal(goal_id=goal.id, kind="stalled", confidence=0.9)
+        )
+        ctx = _ctx_with_ce(ce, goal.id)
+        decision = EvalDecision(should_run_eval=False, reasoning="noise")
+        with patch(_DECIDER, AsyncMock(return_value=decision)):
+            assert await decide_coverage_eval(ctx, goal, "do the work", None, "env") is False
+        refreshed = _goal_sync(ce, goal.id)
+        assert all(s.consumed_by == "root_eval" for s in refreshed.coverage_signals)
+
+    @pytest.mark.asyncio
+    async def test_run_keeps_signals_for_envelope(self) -> None:
+        """The evidence that triggered the audit must reach the Eval envelope."""
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        goal.coverage_signals.append(
+            CoverageSignal(goal_id=goal.id, kind="coverage_gap", confidence=0.9)
+        )
+        ctx = _ctx_with_ce(ce, goal.id)
+        decision = EvalDecision(should_run_eval=True, reasoning="gap")
+        with patch(_DECIDER, AsyncMock(return_value=decision)):
+            assert await decide_coverage_eval(ctx, goal, "do the work", None, "env") is True
+        refreshed = _goal_sync(ce, goal.id)
+        assert _unconsumed_signals(refreshed)
+
+    @pytest.mark.asyncio
+    async def test_stagnation_finalizes_instead_of_reaudit(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        prior = StepNode(
+            id="E1",
+            description="Evaluate user-goal coverage",
+            status="completed",
+            kind="eval",
+            plan_iteration=1,
+            execution=StepExecution(outcome={"evidence_fingerprint": evidence_fingerprint("env")}),
+        )
+        goal.steps.nodes[prior.id] = prior
+        ctx = _ctx_with_ce(ce, goal.id)
+        with patch(_DECIDER, AsyncMock()) as model:
+            assert await decide_coverage_eval(ctx, goal, "do the work", prior, "env") == "stagnated"
+        model.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_changed_envelope_is_not_stagnant(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        prior = StepNode(
+            id="E1",
+            description="Evaluate user-goal coverage",
+            status="completed",
+            kind="eval",
+            plan_iteration=1,
+            execution=StepExecution(outcome={"evidence_fingerprint": evidence_fingerprint("old")}),
+        )
+        goal.steps.nodes[prior.id] = prior
+        ctx = _ctx_with_ce(ce, goal.id)
+        decision = EvalDecision(should_run_eval=False, reasoning="covered")
+        with patch(_DECIDER, AsyncMock(return_value=decision)) as model:
+            assert await decide_coverage_eval(ctx, goal, "do the work", prior, "env") is False
+        model.assert_awaited_once()
+
+
+class TestRootEvalIntegration:
+    @pytest.mark.asyncio
+    async def test_gap_signal_inserts_eval_with_signal_evidence(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        goal.coverage_signals.append(
+            CoverageSignal(goal_id=goal.id, kind="coverage_gap", confidence=0.9)
+        )
+        ctx = _ctx_with_ce(ce, goal.id)
+        with patch(_DECIDER, AsyncMock()):
+            result = await RootEvalNode()(ctx, {})
+        assert result["root_eval_route"] == "dispatch"
+        refreshed = _goal_sync(ce, goal.id)
+        eval_nodes = [n for n in refreshed.steps.nodes.values() if n.kind == "eval"]
+        assert len(eval_nodes) == 1
+        assert "kind=coverage_gap" in eval_nodes[0].full_description
+
+    @pytest.mark.asyncio
+    async def test_complex_label_no_longer_hard_forces(self) -> None:
+        """Complexity is evidence, not a gate: the decision model is consulted."""
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        ctx = _ctx_with_ce(ce, goal.id, task_complexity="complex")
+        decision = EvalDecision(should_run_eval=False, reasoning="covered")
+        with patch(_DECIDER, AsyncMock(return_value=decision)) as model:
+            result = await RootEvalNode()(ctx, {})
+        assert result["root_eval_route"] == "finalize"
+        assert model.await_args.kwargs["evidence"]["task_complexity"] == "complex"

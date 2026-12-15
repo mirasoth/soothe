@@ -3745,6 +3745,10 @@ class Executor:
             # verdict (prose leakage) forces a re-audit round at ROOT_EVAL.
             if step.kind == "eval" and step_verdicts:
                 primary_outcome["coverage_verdict"] = step_verdicts[-1]
+            if step.kind == "eval":
+                from soothe.sloop.eval.coverage_gate import evidence_fingerprint
+
+                primary_outcome["evidence_fingerprint"] = evidence_fingerprint(envelope)
 
             # Consecutive-empty-completion watchdog: track steps that "complete"
             # with zero tools and minimal output. After N consecutive empties,

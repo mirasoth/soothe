@@ -95,6 +95,7 @@ async def test_dag_idle_emitted_when_action_tree_green() -> None:
     )
     rail = _RecordingRailInterpreter()
     ctx = _ctx_with_ce(ce, goal.id, rail_interpreter=rail, interaction_mode=None)
+    ctx.loop_state.routing_classification = SimpleNamespace(task_complexity="minimal")
 
     result = await RootEvalNode()(ctx, {})
 
@@ -119,6 +120,7 @@ async def test_dag_idle_not_emitted_when_tree_not_green() -> None:
     )
     rail = _RecordingRailInterpreter()
     ctx = _ctx_with_ce(ce, goal.id, rail_interpreter=rail, interaction_mode=None)
+    ctx.loop_state.routing_classification = SimpleNamespace(task_complexity="minimal")
 
     result = await RootEvalNode()(ctx, {})
 
@@ -138,6 +140,7 @@ async def test_dag_idle_not_emitted_when_failed_steps_present() -> None:
     )
     rail = _RecordingRailInterpreter()
     ctx = _ctx_with_ce(ce, goal.id, rail_interpreter=rail, interaction_mode=None)
+    ctx.loop_state.routing_classification = SimpleNamespace(task_complexity="minimal")
 
     result = await RootEvalNode()(ctx, {})
 
@@ -156,6 +159,7 @@ async def test_dag_idle_not_emitted_when_failed_steps_exhaust_retries() -> None:
     )
     rail = _RecordingRailInterpreter()
     ctx = _ctx_with_ce(ce, goal.id, rail_interpreter=rail, interaction_mode=None)
+    ctx.loop_state.routing_classification = SimpleNamespace(task_complexity="minimal")
 
     result = await RootEvalNode()(ctx, {})
 
@@ -191,6 +195,7 @@ async def test_no_rail_interpreter_is_noop() -> None:
         StepNode(id="ROOT", description="root", status="completed"),
     )
     ctx = _ctx_with_ce(ce, goal.id, rail_interpreter=None, interaction_mode=None)
+    ctx.loop_state.routing_classification = SimpleNamespace(task_complexity="minimal")
 
     result = await RootEvalNode()(ctx, {})
 
@@ -246,6 +251,7 @@ async def test_unlabeled_single_leaf_still_finalizes() -> None:
         StepNode(id="ROOT", description="root", status="completed"),
     )
     ctx = _ctx_with_ce(ce, goal.id, rail_interpreter=None, interaction_mode=None)
+    ctx.loop_state.routing_classification = SimpleNamespace(task_complexity="minimal")
 
     result = await RootEvalNode()(ctx, {})
 

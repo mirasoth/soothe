@@ -1,23 +1,17 @@
-"""ROOT_EVAL PCE signal consumption tests.
+"""Coverage-gate PCE signal semantics and envelope rendering.
 
-Audit-requiring signals (`coverage_gap` / `runaway_step` / `scope_drift`
-unconditionally; `stalled` above its confidence bar) enter
-`_pce_audit_signals`, and a newer high-confidence `goal_likely_complete`
-supersedes older `stalled` noise (IG-810). On the medium single-leaf
-branch they are evidence for the soft decision model, not a hard trigger
-(see `test_root_eval_soft_gate.py`).
+Semantic gap signals (`coverage_gap` / `runaway_step` / `scope_drift`) are the
+only hard audit triggers; a newer high-confidence `goal_likely_complete`
+supersedes older stalled noise. Silence heuristics and uncertain signals go to
+the evidence-driven decision model instead (see `test_root_eval_soft_gate.py`).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from soothe.context.models import (
-    GOAL_LIKELY_COMPLETE_AUDIT_BAR,
-    CoverageSignal,
-    GoalNode,
-    StepNode,
-)
+from soothe.context.models import CoverageSignal, GoalNode, StepNode
+from soothe.sloop.eval.coverage_gate import audit_signals
 from soothe.sloop.stations.decompose import root_eval as re_mod
 
 
@@ -32,43 +26,34 @@ def _goal_with_signal(kind: str, confidence: float, **signal_kwargs: Any) -> Goa
 
 
 def test_audit_requiring_kinds_force_audit():
-    for kind in ("coverage_gap", "runaway_step", "stalled", "scope_drift"):
+    for kind in ("coverage_gap", "runaway_step", "scope_drift"):
         goal = _goal_with_signal(kind, 0.9)
-        signals = re_mod._pce_audit_signals(goal)
-        assert len(signals) == 1, kind
+        assert len(audit_signals(goal)) == 1, kind
 
 
-def test_goal_likely_complete_below_bar_forces_audit():
-    goal = _goal_with_signal("goal_likely_complete", GOAL_LIKELY_COMPLETE_AUDIT_BAR - 0.05)
-    assert len(re_mod._pce_audit_signals(goal)) == 1
+def test_goal_likely_complete_below_bar_does_not_force():
+    goal = _goal_with_signal("goal_likely_complete", 0.7)
+    assert audit_signals(goal) == []
 
 
 def test_goal_likely_complete_at_or_above_bar_does_not_force():
     goal = _goal_with_signal("goal_likely_complete", 0.9)
-    assert re_mod._pce_audit_signals(goal) == []
+    assert audit_signals(goal) == []
 
 
 def test_on_track_never_forces_audit():
     goal = _goal_with_signal("on_track", 0.3)
-    assert re_mod._pce_audit_signals(goal) == []
+    assert audit_signals(goal) == []
 
 
 def test_consumed_signals_are_ignored():
     goal = _goal_with_signal("runaway_step", 0.9, consumed_by="root_eval")
-    assert re_mod._pce_audit_signals(goal) == []
+    assert audit_signals(goal) == []
 
 
-# ── IG-810: stalled softening ─────────────────────────────
-
-
-def test_stalled_below_bar_does_not_force_audit():
-    goal = _goal_with_signal("stalled", 0.68)
-    assert re_mod._pce_audit_signals(goal) == []
-
-
-def test_stalled_at_or_above_bar_forces_audit():
+def test_stalled_noise_does_not_force_audit():
     goal = _goal_with_signal("stalled", 0.9)
-    assert len(re_mod._pce_audit_signals(goal)) == 1
+    assert audit_signals(goal) == []
 
 
 def test_newer_goal_likely_complete_suppresses_older_stalled():
@@ -81,26 +66,21 @@ def test_newer_goal_likely_complete_suppresses_older_stalled():
     goal.coverage_signals.append(
         CoverageSignal(goal_id=goal.id, kind="goal_likely_complete", confidence=0.9)
     )
-    assert re_mod._pce_audit_signals(goal) == []
+    assert audit_signals(goal) == []
 
 
 def test_older_stalled_not_suppressed_by_unrelated_later_signal():
     """A later signal that is not a high-confidence completion does not clear
-    the stalled audit right."""
+    the stalled signal from the envelope evidence."""
     goal = GoalNode(description="finish the work", status="active")
     step = StepNode(id="S1", description="single big leaf", status="completed")
     goal.steps.nodes[step.id] = step
     goal.coverage_signals.append(CoverageSignal(goal_id=goal.id, kind="stalled", confidence=0.9))
     goal.coverage_signals.append(CoverageSignal(goal_id=goal.id, kind="on_track", confidence=0.9))
-    assert len(re_mod._pce_audit_signals(goal)) == 1
-
-
-def test_consume_marks_signals():
-    goal = _goal_with_signal("runaway_step", 0.9)
-    signals = re_mod._pce_audit_signals(goal)
-    re_mod._consume_pce_signals(goal, "root_eval", signals)
-    assert goal.coverage_signals[0].consumed_by == "root_eval"
-    assert re_mod._pce_audit_signals(goal) == []
+    assert re_mod.signal_lines(goal) == [
+        f"- kind={s.kind} conf={s.confidence:.2f} source={s.source} (untrusted monitor signal)"
+        for s in goal.coverage_signals
+    ]
 
 
 def test_envelope_appends_unconsumed_signals():

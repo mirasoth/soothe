@@ -204,6 +204,7 @@ async def test_root_eval_finalize_when_tree_green() -> None:
         StepNode(id="ROOT", description="root", status="completed"),
     )
     ctx = _ctx_with_ce(ce, goal.id)
+    ctx.loop_state.routing_classification = SimpleNamespace(task_complexity="minimal")
     node = RootEvalNode()
     result = await node(ctx, {})
     assert result["root_eval_route"] == "finalize"

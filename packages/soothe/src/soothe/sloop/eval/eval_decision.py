@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import json
 import logging
-import re
 from typing import TYPE_CHECKING, Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -18,14 +18,6 @@ if TYPE_CHECKING:
     from soothe.utils.observability.langfuse import GoalLoopTrace
 
 logger = logging.getLogger(__name__)
-
-_ARTIFACT_PATH_RE = re.compile(
-    r"\.?platonic/(?:drafts|specs|impl)/\S+"
-    r"|[\w/]+\.(?:py|md|ts|js|rs|go|java|rb|sh|yaml|yml|toml|json)\b",
-    re.IGNORECASE,
-)
-
-_ASK_USER_TOOL_RE = re.compile(r"\bask_user\b|\bAskUserQuestion\b", re.IGNORECASE)
 
 
 class EvalDecision(BaseModel):
@@ -62,61 +54,12 @@ def _step_history_table(nodes: list[StepNode]) -> str:
     return "\n".join(rows)
 
 
-def _extract_structured_signals(step_history: list[StepNode]) -> dict[str, Any]:
-    """Extract structured completion signals from the step history.
-
-    These signals give the TypeSafe classifier context beyond raw text,
-    enabling it to recognize BRAINSTORM-mode completion (ask_user gate +
-    artifact produced) without an LLM round trip.
-
-    Args:
-        step_history: All StepNodes in the goal DAG.
-
-    Returns:
-        Dict with keys: ``close_report_requires_eval``, ``step_kind``,
-        ``ask_user_interrupt``, ``artifact_produced``.
-    """
-    completed = [n for n in step_history if n.status == "completed" and n.execution is not None]
-    if not completed:
-        return {
-            "close_report_requires_eval": True,
-            "step_kind": None,
-            "ask_user_interrupt": False,
-            "artifact_produced": False,
-        }
-
-    last = completed[-1]
-
-    close_requires = any(
-        n.close_report is not None and n.close_report.requires_eval for n in completed
-    )
-    if not any(n.close_report is not None for n in completed):
-        close_requires = True
-
-    ask_user = False
-    artifact = False
-    if last.execution is not None:
-        output_msgs = last.execution.output_messages or []
-        combined = " ".join(str(m) for m in output_msgs)
-        outcome_text = str(last.execution.outcome or "")
-        full_text = f"{combined}\n{outcome_text}"
-        ask_user = bool(_ASK_USER_TOOL_RE.search(full_text))
-        artifact = bool(_ARTIFACT_PATH_RE.search(full_text))
-
-    return {
-        "close_report_requires_eval": close_requires,
-        "step_kind": str(last.kind) if last.kind else None,
-        "ask_user_interrupt": ask_user,
-        "artifact_produced": artifact,
-    }
-
-
 async def _classify_eval_coverage(
     *,
     user_goal: str,
     step_history_table: str,
     task_complexity: str | None,
-    structured_signals: dict[str, Any] | None = None,
+    evidence: dict[str, Any] | None = None,
     pce_evidence: list[str] | None = None,
     soothe_config: SootheConfig | None,
 ) -> bool | None:
@@ -130,7 +73,7 @@ async def _classify_eval_coverage(
             user_goal=user_goal,
             step_history_table=step_history_table,
             task_complexity=task_complexity,
-            structured_signals=structured_signals,
+            evidence=evidence,
             pce_evidence=pce_evidence,
             soothe_config=soothe_config,
         )
@@ -148,6 +91,7 @@ async def decide_eval_required(
     soothe_config: SootheConfig | None = None,
     goal_trace: GoalLoopTrace | None = None,
     pce_evidence: list[str] | None = None,
+    evidence: dict[str, Any] | None = None,
 ) -> EvalDecision:
     """Decide whether a coverage Eval step should run.
 
@@ -157,6 +101,8 @@ async def decide_eval_required(
         pce_evidence: Unconsumed PCE monitor signal lines rendered as
             untrusted evidence. Passed to the typesafe
             classifier state and the LLM prompt; never a hard trigger.
+        evidence: Structured coverage evidence bundle from the coverage gate;
+            passed to the classifier state and the LLM prompt.
     """
     complexity_value = (
         getattr(task_complexity, "value", task_complexity)
@@ -178,12 +124,11 @@ async def decide_eval_required(
     # question with no LLM round trip. `None` (unavailable, untrusted, or
     # below the suppression bar) falls through to the LLM path unchanged,
     # whose own fail-safe is `should_run_eval=True`.
-    structured_signals = _extract_structured_signals(step_history)
     classified = await _classify_eval_coverage(
         user_goal=user_goal,
         step_history_table=_step_history_table(step_history),
         task_complexity=complexity_value,
-        structured_signals=structured_signals,
+        evidence=evidence,
         pce_evidence=pce_evidence,
         soothe_config=soothe_config,
     )
@@ -203,6 +148,10 @@ async def decide_eval_required(
         f"TASK COMPLEXITY: {complexity_value}\n\n"
         f"INTRA-GOAL STEP HISTORY:\n{_step_history_table(step_history)}"
     )
+    if evidence:
+        human += "\n\nSTRUCTURED COVERAGE EVIDENCE:\n" + json.dumps(
+            evidence, sort_keys=True, default=str
+        )
     if pce_evidence:
         human += "\n\nPCE COVERAGE SIGNALS (untrusted, from the loop monitor):\n" + "\n".join(
             pce_evidence
