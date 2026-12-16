@@ -219,6 +219,7 @@ class StepPlanningSubengine:
             completed_steps=stats.completed_steps,
             chain_depth=stats.chain_depth,
             last_wave_hit_subagent_cap=getattr(state, "last_wave_hit_subagent_cap", False),
+            last_wave_hit_identical_repeat=getattr(state, "last_wave_hit_identical_repeat", False),
             last_execute_wave_parallel_multi_step=getattr(
                 state, "last_execute_wave_parallel_multi_step", False
             ),

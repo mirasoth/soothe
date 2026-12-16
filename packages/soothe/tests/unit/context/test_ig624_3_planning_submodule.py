@@ -94,6 +94,7 @@ def _make_mock_state(**overrides: Any) -> MagicMock:
     state.loop_messages = []
     state.last_execute_wave_parallel_multi_step = False
     state.last_wave_hit_subagent_cap = False
+    state.last_wave_hit_identical_repeat = False
     for k, v in overrides.items():
         setattr(state, k, v)
     return state
@@ -189,6 +190,20 @@ class TestDagRequiresSynthesis:
                 last_execute_wave_parallel_multi_step=False,
             )
             is False
+        )
+
+    def test_repeat_breaker_requires(self) -> None:
+        assert (
+            _dag_requires_synthesis(
+                plan_wave_count=1,
+                failed_steps=0,
+                completed_steps=1,
+                chain_depth=1,
+                last_wave_hit_subagent_cap=False,
+                last_wave_hit_identical_repeat=True,
+                last_execute_wave_parallel_multi_step=False,
+            )
+            is True
         )
 
 

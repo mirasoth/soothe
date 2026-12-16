@@ -1185,6 +1185,7 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
     state.last_wave_subagent_task_count = sum(r.subagent_task_completions for r in step_results)
     state.last_wave_hit_subagent_cap = any(r.hit_subagent_cap for r in step_results)
     state.last_wave_hit_tool_budget = any(r.hit_tool_budget for r in step_results)
+    state.last_wave_hit_identical_repeat = any(r.hit_identical_repeat for r in step_results)
 
     state.previous_plan = plan_result
 

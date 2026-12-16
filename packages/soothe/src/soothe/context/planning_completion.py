@@ -195,6 +195,7 @@ def _dag_requires_synthesis(
     completed_steps: int,
     chain_depth: int,
     last_wave_hit_subagent_cap: bool,
+    last_wave_hit_identical_repeat: bool = False,
     last_execute_wave_parallel_multi_step: bool,
     current_decision_steps: list[Any] | None = None,
     completion_rules: CompletionRulesConfig | None = None,
@@ -222,6 +223,10 @@ def _dag_requires_synthesis(
 
     if last_wave_hit_subagent_cap:
         logger.info("Synthesis: subagent cap hit → synthesize")
+        return True
+
+    if last_wave_hit_identical_repeat:
+        logger.info("Synthesis: tool-call repeat breaker tripped → synthesize")
         return True
 
     if last_execute_wave_parallel_multi_step:
@@ -260,6 +265,7 @@ def determine_completion_strategy(
     completed_steps: int,
     chain_depth: int,
     last_wave_hit_subagent_cap: bool,
+    last_wave_hit_identical_repeat: bool = False,
     last_execute_wave_parallel_multi_step: bool,
     last_wave_tool_call_count: int = 0,
     current_decision_steps: list[Any] | None = None,
@@ -285,6 +291,7 @@ def determine_completion_strategy(
         completed_steps=completed_steps,
         chain_depth=chain_depth,
         last_wave_hit_subagent_cap=last_wave_hit_subagent_cap,
+        last_wave_hit_identical_repeat=last_wave_hit_identical_repeat,
         last_execute_wave_parallel_multi_step=last_execute_wave_parallel_multi_step,
         current_decision_steps=current_decision_steps,
         completion_rules=completion_rules,
