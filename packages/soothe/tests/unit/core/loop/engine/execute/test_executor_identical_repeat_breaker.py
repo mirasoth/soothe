@@ -7,7 +7,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from soothe_nano.middleware.tool_call_args_registry import (
     _registry,
     init_tool_call_args_registry,
@@ -375,6 +375,65 @@ async def test_alternation_with_drift_does_not_trip() -> None:
     )
     budget = _ActStreamBudget(max_tool_calls_per_step=99)
     chunks: list = [_tool_msg("run_command", str(i), "out") for i in range(1, 7)]
+
+    async def fake_stream():
+        for c in chunks:
+            yield c
+
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    rows = [
+        r
+        async for r in ex._collect_stream(fake_stream(), budget=budget, step_id="s0")
+        if r.output is not None
+    ]
+
+    assert budget.hit_identical_repeat is False
+    assert rows[0].main_tool_count == 6
+
+
+@pytest.mark.asyncio
+async def test_declared_zero_arg_calls_trip_breaker() -> None:
+    """A no-argument tool the model declared is tracked like any other call."""
+    _setup_args({})
+    budget = _ActStreamBudget(max_tool_calls_per_step=99)
+    chunks: list = []
+    for i in range(1, 7):
+        chunks.append(
+            (
+                (),
+                "messages",
+                (
+                    AIMessage(
+                        content="",
+                        tool_calls=[{"name": "list_todos", "args": {}, "id": f"c{i}"}],
+                    ),
+                    {},
+                ),
+            )
+        )
+        chunks.append(_tool_msg("list_todos", f"c{i}"))
+
+    async def fake_stream():
+        for c in chunks:
+            yield c
+
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    rows = [
+        r
+        async for r in ex._collect_stream(fake_stream(), budget=budget, step_id="s0")
+        if r.output is not None
+    ]
+
+    assert budget.hit_identical_repeat is True
+    assert rows[0].main_tool_count == DEFAULT_IDENTICAL_TOOL_CALL_THRESHOLD
+
+
+@pytest.mark.asyncio
+async def test_undeclared_tool_results_do_not_trip_breaker() -> None:
+    """Results whose args never reached the collector must not look identical."""
+    _setup_args({})
+    budget = _ActStreamBudget(max_tool_calls_per_step=99)
+    chunks: list = [_tool_msg("list_todos", f"u{i}") for i in range(1, 7)]
 
     async def fake_stream():
         for c in chunks:

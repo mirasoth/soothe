@@ -156,8 +156,8 @@ async def test_repeat_trip_outcome_names_unanswered_calls() -> None:
 
 
 @pytest.mark.asyncio
-async def test_watchdog_snapshot_names_pending_calls() -> None:
-    """The no-progress watchdog snapshots pending ids before raising."""
+async def test_watchdog_spares_a_pending_tool_call() -> None:
+    """A dispatched tool that has not answered yet is not a stall."""
     chunks: list = [_ai_chunk(["call-7"])]
 
     async def stream() -> AsyncIterator[Any]:
@@ -171,12 +171,57 @@ async def test_watchdog_snapshot_names_pending_calls() -> None:
     ex = Executor(MagicMock(), max_parallel_steps=1, config=config, context_engine=_make_ce())
     budget = _ActStreamBudget(max_tool_calls_per_step=99)
 
+    rows = [
+        r
+        async for r in ex._collect_stream(stream(), budget=budget, step_id="s0")
+        if r.output is not None
+    ]
+
+    assert rows[0].main_tool_count == 1
+
+
+@pytest.mark.asyncio
+async def test_watchdog_trips_when_nothing_is_pending() -> None:
+    """A stall with no in-flight tool call still trips on the next heartbeat."""
+
+    async def stream() -> AsyncIterator[Any]:
+        yield _ai_chunk([])
+        await asyncio.sleep(0.05)
+        yield ((), "custom", {"type": "step_heartbeat", "step_id": "s0"})
+
+    config = MagicMock()
+    config.agent.loop.dispatch_idle_seconds = 0.01
+    ex = Executor(MagicMock(), max_parallel_steps=1, config=config, context_engine=_make_ce())
+    budget = _ActStreamBudget(max_tool_calls_per_step=99)
+
     with pytest.raises(DispatchTimeoutError):
         async for _ in ex._collect_stream(stream(), budget=budget, step_id="s0"):
             pass
 
-    assert budget.cut_pending_tool_calls
-    assert "call-7" in budget.cut_pending_tool_calls[0]
+
+@pytest.mark.asyncio
+async def test_watchdog_rearms_after_tool_call_is_answered() -> None:
+    """An answered tool call must leave the pending set, re-arming the watchdog.
+
+    Guards the id contract between declared AI tool calls and answering
+    ToolMessages: if they ever stop matching, the pending set never drains
+    and the watchdog is silently disabled for the whole stream.
+    """
+
+    async def stream() -> AsyncIterator[Any]:
+        yield _ai_chunk(["call-8"])
+        yield _tool_chunk("call-8")
+        await asyncio.sleep(0.05)
+        yield ((), "custom", {"type": "step_heartbeat", "step_id": "s0"})
+
+    config = MagicMock()
+    config.agent.loop.dispatch_idle_seconds = 0.01
+    ex = Executor(MagicMock(), max_parallel_steps=1, config=config, context_engine=_make_ce())
+    budget = _ActStreamBudget(max_tool_calls_per_step=99)
+
+    with pytest.raises(DispatchTimeoutError):
+        async for _ in ex._collect_stream(stream(), budget=budget, step_id="s0"):
+            pass
 
 
 @pytest.mark.asyncio

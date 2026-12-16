@@ -1,9 +1,8 @@
 """Per-step Act-stream budget counters and repeat-cycle breaker helpers.
 
-Split out of the executor god-file: the mutable per-stream budget state,
-the structural tool-args key the repeat breaker compares with, the cycle
-detection it trips on, and the budget-charge arithmetic live here as pure
-state + pure functions.
+Split out of the executor god-file: the mutable per-step budget state, the
+structural tool-args key the repeat breaker compares with, and the cycle
+detection it trips on live here as pure state + pure functions.
 """
 
 from __future__ import annotations
@@ -35,7 +34,7 @@ ToolCallEntry = tuple[str, tuple[tuple[str, str], ...], dict[str, Any]]
 
 @dataclass
 class _ActStreamBudget:
-    """Mutable counters for a single CoreAgent stream.
+    """Mutable counters for one step's Act stream, across every hop.
 
     Attributes:
         max_subagent_tasks_per_wave: Cap on root-level `task` completions
@@ -43,11 +42,13 @@ class _ActStreamBudget:
         max_tool_calls_per_step: Cap on tool results charged to the budget
             (0 = unlimited).
         subagent_task_completions: Root-level `task` completions this wave.
-        tool_call_count: Tool results charged against the budget (main, or
-            main + subgraph when subgraph counting is enabled).
+        tool_call_count: Tool results charged against the budget so far. The
+            collector increments this per result, so it keeps accumulating
+            across continuation hops and action retries that re-enter the
+            stream — a step cannot refill its cap by hopping.
         cut_pending_tool_calls: Snapshot of unanswered tool-call ids taken
-            when the stream stops mid-turn (budget trip, repeat trip,
-            watchdog) — attached to the step outcome for diagnostics.
+            when the stream stops mid-turn (task cap, budget trip, repeat
+            trip) — attached to the step outcome for diagnostics.
         hit_subagent_cap / hit_tool_budget / hit_identical_repeat: Trip
             flags read by the step collector.
     """
@@ -60,19 +61,6 @@ class _ActStreamBudget:
     hit_tool_budget: bool = False
     hit_identical_repeat: bool = False
     cut_pending_tool_calls: list[str] = field(default_factory=list)
-
-
-def budgeted_tool_call_count(
-    main_tool_call_count: int, subgraph_tool_call_count: int, count_subgraph: bool
-) -> int:
-    """Total tool results charged against the per-step budget.
-
-    Subgraph (subagent / compiled-subgraph) tool results count only when
-    `count_subgraph` is on; the exemption exists for delegation-heavy plans
-    where the main budget must stay decoupled from subagent implementation
-    depth.
-    """
-    return main_tool_call_count + (subgraph_tool_call_count if count_subgraph else 0)
 
 
 def _stable_tool_args_key(args: dict[str, Any]) -> tuple[tuple[str, str], ...]:

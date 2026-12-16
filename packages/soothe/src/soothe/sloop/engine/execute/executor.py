@@ -112,7 +112,6 @@ from soothe.sloop.engine.execute.stream_budget import (
     ToolCallEntry,
     _ActStreamBudget,
     _stable_tool_args_key,
-    budgeted_tool_call_count,
     detect_repeat_cycle,
 )
 from soothe.sloop.engine.execute.thread_selection import _select_thread_for_step
@@ -3252,8 +3251,10 @@ class Executor:
                                 _fan_out_event(events, chunk.event, live_event_queue)
                             elif chunk.output is not None:
                                 pass_output = chunk.output
-                                pass_main_tool_call_count = chunk.main_tool_count
-                                pass_subgraph_tool_call_count = chunk.subgraph_tool_count
+                                # Continuation hops re-enter the collector, so
+                                # counts accumulate instead of being replaced.
+                                pass_main_tool_call_count += chunk.main_tool_count
+                                pass_subgraph_tool_call_count += chunk.subgraph_tool_count
                                 pass_messages = list(chunk.messages)
                                 pass_delegate_final = chunk.delegate_final
                                 pass_stream_outcomes = list(chunk.outcomes)
@@ -3285,7 +3286,7 @@ class Executor:
 
                         # Check for max_tokens truncation and decide whether
                         # to continue.
-                        if not cont_enabled:
+                        if not cont_enabled or budget.hit_tool_budget:
                             break
                         truncated, hop_tokens = self._detect_max_tokens_truncation(pass_messages)
                         if not truncated:
@@ -3465,7 +3466,7 @@ class Executor:
 
                 if action_retries_done >= max_action_retries:
                     break
-                if deliverable_verdict.complete:
+                if deliverable_verdict.complete or budget.hit_tool_budget:
                     break
 
                 action_retries_done += 1
@@ -3813,12 +3814,8 @@ class Executor:
             if loop_state is not None:
                 # Tool spend is cumulative over the goal run, so a re-dispatch
                 # draws down the step's budget instead of refilling it.
-                loop_state.step_tool_calls_spent[step.id] = loop_state.step_tool_calls_spent.get(
-                    step.id, 0
-                ) + budgeted_tool_call_count(
-                    main_tool_call_count,
-                    subgraph_tool_call_count,
-                    self._tool_budget_counts_subgraph(),
+                loop_state.step_tool_calls_spent[step.id] = (
+                    loop_state.step_tool_calls_spent.get(step.id, 0) + budget.tool_call_count
                 )
                 if step_success and not captured_clarification:
                     loop_state.step_dispatch_counts.pop(step.id, None)
@@ -4150,8 +4147,8 @@ class Executor:
         outcomes: list[ToolOutcome] = []
 
         no_progress_watchdog_triggered = 0
-        # use idle_timeout (tool-aware) for no-progress watchdog, with
-        # progressive backoff so retries fail genuine deadlocks faster.
+        # Idle deadline with progressive backoff so retries fail genuine
+        # deadlocks faster. Only armed while no tool call is in flight.
         watchdog_seconds = self._idle_deadline(dispatch_attempt)
         last_progress_at = time.perf_counter()
 
@@ -4166,6 +4163,10 @@ class Executor:
         # answering ToolMessage. Snapshotted onto the budget when the stream
         # stops mid-turn so the step outcome records which calls were cut.
         pending_tool_call_ids: list[str] = []
+        # Ids the model actually declared. An empty args dict is only a real
+        # zero-arg call when the id was declared; an undeclared id means the
+        # args simply never reached the collector.
+        declared_tool_call_ids: set[str] = set()
 
         def _track_pending_tool_calls(msg: BaseMessage) -> None:
             """Queue AI tool-call ids; remove a ToolMessage's answered id."""
@@ -4182,7 +4183,10 @@ class Executor:
                     if isinstance(call, dict)
                     else str(getattr(call, "id", "") or "")
                 )
-                if call_id and call_id not in pending_tool_call_ids:
+                if not call_id:
+                    continue
+                declared_tool_call_ids.add(call_id)
+                if call_id not in pending_tool_call_ids:
                     pending_tool_call_ids.append(call_id)
 
         def _snapshot_pending_tool_calls() -> None:
@@ -4198,10 +4202,10 @@ class Executor:
                 return False
             budget.subagent_task_completions += 1
             cap = budget.max_subagent_tasks_per_wave
-            if cap > 0 and budget.subagent_task_completions > cap:
+            if cap > 0 and budget.subagent_task_completions >= cap:
                 budget.hit_subagent_cap = True
                 logger.warning(
-                    "Subagent task cap reached (%s > %s); stopping Act stream consumption",
+                    "Subagent task cap reached (%s of %s); stopping Act stream consumption",
                     budget.subagent_task_completions,
                     cap,
                 )
@@ -4344,24 +4348,28 @@ class Executor:
                     format_todos_for_log(logged_args.get("todos")),
                 )
 
-            if budget is not None and budget.max_tool_calls_per_step > 0:
-                charged = budgeted_tool_call_count(
-                    tool_call_count,
-                    subgraph_tool_call_count,
-                    self._tool_budget_counts_subgraph(),
-                )
-                budget.tool_call_count = charged
-                if charged >= budget.max_tool_calls_per_step:
+            # Charge per result so the cap holds across continuation hops and
+            # action retries that re-enter this collector with the same budget.
+            if budget is not None and (not from_subgraph or self._tool_budget_counts_subgraph()):
+                budget.tool_call_count += 1
+                if (
+                    budget.max_tool_calls_per_step > 0
+                    and budget.tool_call_count >= budget.max_tool_calls_per_step
+                ):
                     budget.hit_tool_budget = True
                     logger.warning(
                         "Tool budget reached (count=%d, max=%d), stopping Act stream with partial results",
-                        charged,
+                        budget.tool_call_count,
                         budget.max_tool_calls_per_step,
                     )
                     _snapshot_pending_tool_calls()
                     return True
 
-            if budget is not None and tool_name not in _IDENTICAL_REPEAT_EXEMPT and logged_args:
+            if (
+                budget is not None
+                and tool_name not in _IDENTICAL_REPEAT_EXEMPT
+                and (logged_args or tool_call_id in declared_tool_call_ids)
+            ):
                 repeat_history.append(
                     (tool_name, _stable_tool_args_key(logged_args), dict(logged_args))
                 )
@@ -4385,9 +4393,15 @@ class Executor:
 
         async for chunk in stream:
             now = time.perf_counter()
-            if watchdog_seconds > 0 and (now - last_progress_at) >= watchdog_seconds:
+            # A dispatched tool that has not answered yet is legitimate
+            # in-flight work, not a stall: heartbeat sentinels keep the loop
+            # turning but never advance `last_progress_at`.
+            if (
+                watchdog_seconds > 0
+                and not pending_tool_call_ids
+                and (now - last_progress_at) >= watchdog_seconds
+            ):
                 no_progress_watchdog_triggered += 1
-                _snapshot_pending_tool_calls()
                 await self._maybe_aclose_act_stream(stream, reason="no_progress_watchdog")
                 raise DispatchTimeoutError(
                     timeout_seconds=watchdog_seconds,

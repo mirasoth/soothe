@@ -75,7 +75,7 @@ async def test_stream_stops_after_subagent_cap(monkeypatch: pytest.MonkeyPatch) 
     assert len(results) == 1
     sr = results[0]
     assert sr.success
-    assert sr.subagent_task_completions == 2
+    assert sr.subagent_task_completions == 1
     assert sr.hit_subagent_cap is True
 
 
