@@ -83,6 +83,10 @@ class LoopGraphState(TypedDict, total=False):
     # clarification_resume_tickets, resume_ticket) so the relay is the single
     # reentrancy boundary (Rule 15).
     relay_state: dict[str, Any] | None
+    # Resolved clarification Q&A for this goal run. Written by AWAIT_USER and
+    # read by ROOT_EVAL so a human answer survives the park/resume boundary as
+    # authoritative goal scope (Rule 15: channels, not scratch).
+    clarification_history: list[dict[str, Any]] | None
     # Loop-scoped tool-approval allowlist. A human approval appends the
     # action signature; later matches auto-approve at the ``allowlist`` stage
     # so the approved call runs and retries are not re-prompted. Survives

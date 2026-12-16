@@ -22,6 +22,7 @@ from soothe.sloop.engine.execute.executor import (
     _ActStreamBudget,
     _stable_tool_args_key,
 )
+from soothe.sloop.engine.execute.stream_budget import detect_repeat_cycle
 from soothe.sloop.state.schemas import (
     AgentDecision,
     LoopState,
@@ -324,6 +325,94 @@ async def test_large_args_with_different_content_do_not_trip() -> None:
 
     assert budget.hit_identical_repeat is False
     assert rows[0].main_tool_count == 3
+
+
+@pytest.mark.asyncio
+async def test_alternating_two_calls_trip_breaker() -> None:
+    """An A/B oscillation trips the breaker even though no call repeats consecutively."""
+    _setup_args(
+        {
+            "1": {"command": "grep -rn x a.py"},
+            "2": {"command": "grep -rn x b.py"},
+            "3": {"command": "grep -rn x a.py"},
+            "4": {"command": "grep -rn x b.py"},
+            "5": {"command": "grep -rn x a.py"},
+            "6": {"command": "grep -rn x b.py"},
+            "7": {"command": "grep -rn x a.py"},
+        }
+    )
+    budget = _ActStreamBudget(max_tool_calls_per_step=99)
+    chunks: list = [_tool_msg("run_command", str(i), "out") for i in range(1, 8)]
+
+    async def fake_stream():
+        for c in chunks:
+            yield c
+
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    rows = [
+        r
+        async for r in ex._collect_stream(fake_stream(), budget=budget, step_id="s0")
+        if r.output is not None
+    ]
+
+    assert budget.hit_identical_repeat is True
+    # 3 repetitions of a 2-call cycle → trips on the 6th result.
+    assert rows[0].main_tool_count == 2 * DEFAULT_IDENTICAL_TOOL_CALL_THRESHOLD
+
+
+@pytest.mark.asyncio
+async def test_alternation_with_drift_does_not_trip() -> None:
+    """An alternating pair that changes arguments is not a repeating cycle."""
+    _setup_args(
+        {
+            "1": {"command": "grep -rn x a.py"},
+            "2": {"command": "grep -rn x b.py"},
+            "3": {"command": "grep -rn x c.py"},
+            "4": {"command": "grep -rn x b.py"},
+            "5": {"command": "grep -rn x a.py"},
+            "6": {"command": "grep -rn x d.py"},
+        }
+    )
+    budget = _ActStreamBudget(max_tool_calls_per_step=99)
+    chunks: list = [_tool_msg("run_command", str(i), "out") for i in range(1, 7)]
+
+    async def fake_stream():
+        for c in chunks:
+            yield c
+
+    ex = Executor(MagicMock(), max_parallel_steps=1, context_engine=_make_ce())
+    rows = [
+        r
+        async for r in ex._collect_stream(fake_stream(), budget=budget, step_id="s0")
+        if r.output is not None
+    ]
+
+    assert budget.hit_identical_repeat is False
+    assert rows[0].main_tool_count == 6
+
+
+def test_detect_repeat_cycle_periods() -> None:
+    """Cycle detection reports the period of a repeating tail, else 0."""
+    a = ("run_command", _stable_tool_args_key({"command": "a"}), {"command": "a"})
+    b = ("run_command", _stable_tool_args_key({"command": "b"}), {"command": "b"})
+    c = ("run_command", _stable_tool_args_key({"command": "c"}), {"command": "c"})
+
+    assert detect_repeat_cycle([a, a, a], threshold=3) == 1
+    assert detect_repeat_cycle([a, b, a, b, a, b], threshold=3) == 2
+    assert detect_repeat_cycle([a, b, c, a, b, c, a, b, c], threshold=3) == 3
+    assert detect_repeat_cycle([a, b, a, b], threshold=3) == 0
+    assert detect_repeat_cycle([a, b, a, c, a, b], threshold=3) == 0
+
+
+def test_detect_repeat_cycle_ignores_cycles_past_max_period() -> None:
+    """Cycles longer than `max_period` are not detected."""
+    calls = [
+        ("run_command", _stable_tool_args_key({"command": str(i % 5)}), {"command": str(i % 5)})
+        for i in range(15)
+    ]
+
+    assert detect_repeat_cycle(calls, threshold=3, max_period=4) == 0
+    assert detect_repeat_cycle(calls, threshold=3, max_period=5) == 5
 
 
 def test_stable_tool_args_key_is_order_independent() -> None:

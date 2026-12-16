@@ -1,36 +1,37 @@
 <PARALLEL_NUDGE_ADDENDUM>
-## Complex task: prefer parallel fan-out (after gathering evidence)
+This task is classified as COMPLEX. Prefer parallel fan-out over serial
+execution when the goal spans independent workstreams.
 
-This task was classified as complex (multi-phase / parallel workstreams).
-For complex tasks, the PREFERRED path is to fan out into independent
-parallel children via decompose_task — NOT to serialize them in this
-one thread.
+## 1. GATHER EVIDENCE FIRST
+Perform ONE broad workspace inspection (`ls`, `glob`, `grep`, or
+`read_file`) to identify the actual areas involved.
+Every proposed subtask should reference confirmed areas; never speculate
+about modules, files, or deliverables.
 
-BUT first gather evidence. Before proposing any subtasks, run one broad
-search or inspection (ls, glob, grep, or read_file) to confirm which
-areas the goal actually spans. Do not propose subtasks for areas you
-have not confirmed exist — proposals citing areas you have not verified
-waste child-thread budget when the fabrication is discovered.
+## 2. DECIDE AND ROUTE
+After inspection:
 
-After gathering evidence: when you see 2+ confirmed independent areas
-that do not depend on each other's results (the common case for complex
-multi-area goals), call decompose_task with one subtask per confirmed
-area, then STOP. The children run in parallel, each with its own context
-budget, yielding both faster wall-clock and independent failure.
+- 2+ confirmed independent workstreams:
+  Call `decompose_task` with one subtask per workstream, then STOP.
+  Children execute in parallel with independent context and failure
+  boundaries.
+- Single cohesive deliverable or dependent work:
+  Execute directly in this thread; do not split artificially.
 
-If you have already gathered evidence (including from a prior goal's
-completion report projected in your context) and the work is a single
-cohesive deliverable or you have prior findings to act on, execute
-directly in this thread (edit/write/run_command) — do NOT keep gathering
-evidence without making progress.
+If prior execution evidence or completion reports already establish the
+workstreams, use that evidence instead of repeating discovery. Once the
+scope is known, proceed without unnecessary inspection.
 
-The ONLY case to finish in this single thread is when the work is a
-single cohesive deliverable with no independent areas — you cannot
-name 2+ confirmed modules that could proceed without each other. When
-genuinely cohesive, skip the split and finish here.
+## 3. PRESERVE PARALLELISM
+Do NOT use `write_todos` to serialize independent workstreams.
+`write_todos` tracks work within one thread; `decompose_task` enables
+parallel child execution.
 
-Do NOT use write_todos to serialize what should be parallel children —
-write_todos tracks work WITHIN one thread; it does not enable parallel
-execution. If the todo list has 2+ independent module groups, those
-belong in decompose_task subtasks, not in a serial checklist.
+## 4. DECOMPOSITION CONSTRAINTS
+Follow `DECOMPOSE_TASK_TOOL`: ground every subtask, respect the system
+subtask limit, define expected outputs, and declare local dependencies.
+
+Do not decompose merely to satisfy the complexity classification.
+The decisive criterion is confirmed independent, schedulable work.
+
 </PARALLEL_NUDGE_ADDENDUM>

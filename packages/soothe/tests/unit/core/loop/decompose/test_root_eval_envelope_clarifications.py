@@ -10,9 +10,13 @@ cycled indefinitely.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from soothe.sloop.stations.decompose.root_eval import (
     _eval_envelope,
+    _eval_verdict_complete,
     _format_prior_clarifications,
+    _human_directive_ids,
 )
 
 
@@ -113,3 +117,68 @@ def test_eval_envelope_with_only_retry_history_omits_section() -> None:
     ]
     envelope = _eval_envelope("goal", [], prior_clarifications=history)
     assert "PRIOR CLARIFICATIONS" not in envelope
+
+
+def test_human_answer_is_an_authoritative_directive() -> None:
+    """A human answer becomes a numbered, in-scope goal directive (loop 0ac1)."""
+    history = [
+        _history_entry(
+            ["Review more broadly?"],
+            ["Review more broadly"],
+            source="human",
+            confidence=None,
+        )
+    ]
+    assert _human_directive_ids(history) == ["H1"]
+    section = _format_prior_clarifications(history)
+    assert "[H1]" in section
+    assert "in-scope goal extension" in section
+    assert "do NOT re-ask" in section
+    envelope = _eval_envelope("review and find bug", [], prior_clarifications=history)
+    assert "[H1]" in envelope
+    assert "acknowledged_human_directives" in envelope
+
+
+def test_partially_answered_human_entry_numbers_only_real_answers() -> None:
+    """A multi-question human entry with unanswered pairs keeps ID alignment."""
+    history = [
+        _history_entry(
+            ["Q1", "Q2", "Q3"],
+            ["(no answer)", "(retry)", "real answer"],
+            source="human",
+            confidence=None,
+        )
+    ]
+    assert _human_directive_ids(history) == ["H1"]
+    section = _format_prior_clarifications(history)
+    assert "[H1]" in section
+    assert "[H2]" not in section
+    assert "[H3]" not in section
+    assert "expected: H1)" in section
+
+
+def test_veritas_answer_is_not_a_directive() -> None:
+    """Only human answers extend goal scope; veritas answers are guesses."""
+    history = [_history_entry(["Which approach?"], ["Use shared crate"])]
+    assert _human_directive_ids(history) == []
+    assert "[H1]" not in _format_prior_clarifications(history)
+
+
+def test_complete_verdict_must_acknowledge_human_directives() -> None:
+    """A complete verdict that ignores a human directive forces a re-audit."""
+    latest = SimpleNamespace(
+        execution=SimpleNamespace(outcome={"coverage_verdict": {"complete": True}})
+    )
+    assert _eval_verdict_complete(latest) is True
+    assert _eval_verdict_complete(latest, human_directive_ids=["H1"]) is False
+    acknowledged = SimpleNamespace(
+        execution=SimpleNamespace(
+            outcome={
+                "coverage_verdict": {
+                    "complete": True,
+                    "acknowledged_human_directives": ["H1"],
+                }
+            }
+        )
+    )
+    assert _eval_verdict_complete(acknowledged, human_directive_ids=["H1"]) is True

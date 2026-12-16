@@ -154,6 +154,7 @@ async def decide_coverage_eval(
     user_goal: str,
     latest: Any,
     envelope: str,
+    human_directive_ids: list[str] | None = None,
 ) -> bool | str:
     """Decide whether ROOT_EVAL should insert a coverage Eval.
 
@@ -168,6 +169,8 @@ async def decide_coverage_eval(
         user_goal: Original user goal text.
         latest: Latest Eval StepNode, or None when no Eval has run.
         envelope: The Eval envelope that would be inserted next.
+        human_directive_ids: IDs of human directives in the envelope whose
+            acknowledgement a complete verdict still owes.
 
     Returns:
         `False` to finalize, `True` to insert the Eval, or `"stagnated"`
@@ -185,7 +188,7 @@ async def decide_coverage_eval(
     if _is_toolless_single_leaf(goal):
         logger.info("[coverage_gate] toolless single leaf; skip Eval")
         return False
-    if _clean_evidence(goal, evidence):
+    if _clean_evidence(goal, evidence) and not human_directive_ids:
         logger.info("[coverage_gate] clean close reports + high-confidence completion; skip Eval")
         _consume_signals(goal, "root_eval", signals)
         ctx.ce.defer_save()
@@ -195,13 +198,17 @@ async def decide_coverage_eval(
         bool(audit_signals(goal))
         or evidence["early_exit_count"] > 0
         or evidence["deferred_item_count"] > 0
+        or bool(human_directive_ids)
     )
     if hard_evidence:
-        logger.info("[coverage_gate] structured gap evidence; run Eval")
+        logger.info(
+            "[coverage_gate] structured gap evidence; run Eval (human directives=%s)",
+            human_directive_ids or [],
+        )
         return True
 
     if latest is not None and latest.status == "completed":
-        if _stagnated(envelope, latest):
+        if _stagnated(envelope, latest) and not human_directive_ids:
             return "stagnated"
         # A completed Eval without a binding verdict is itself evidence that
         # coverage is unresolved; the decision chain still owns the choice.

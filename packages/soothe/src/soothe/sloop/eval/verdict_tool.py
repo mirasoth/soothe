@@ -29,6 +29,15 @@ logger = logging.getLogger(__name__)
 class _CoverageVerdictArgs(BaseModel):
     complete: bool = Field(description="True when the original user goal is fully covered.")
     reasoning: str = Field(default="", description="One-line verdict citing the decisive evidence.")
+    acknowledged_human_directives: list[str] = Field(
+        default_factory=list,
+        description=(
+            "IDs (H1, H2, ...) of every human directive listed in the eval envelope that "
+            "this verdict accounted for. Required for complete=true when the envelope "
+            "lists human directives; a directive whose work is absent from the step "
+            "history requires complete=false with remaining_subtasks."
+        ),
+    )
     remaining_subtasks: list[ProposedSubtask] = Field(
         default_factory=list,
         description=(
@@ -115,6 +124,7 @@ def _record_verdict(verdict: CoverageVerdict, *, step_id: str) -> str:
 async def _arun_coverage_verdict(
     complete: bool,
     reasoning: str = "",
+    acknowledged_human_directives: list[str] | None = None,
     remaining_subtasks: list[Any] | None = None,
     pending_clarification: CoverageClarification | None = None,
 ) -> str:
@@ -128,6 +138,7 @@ async def _arun_coverage_verdict(
     verdict = CoverageVerdict(
         complete=complete,
         reasoning=reasoning,
+        acknowledged_human_directives=list(acknowledged_human_directives or []),
         remaining_subtasks=parsed,
         pending_clarification=pending_clarification,
     )
@@ -137,6 +148,7 @@ async def _arun_coverage_verdict(
 def _run_coverage_verdict(
     complete: bool,
     reasoning: str = "",
+    acknowledged_human_directives: list[str] | None = None,
     remaining_subtasks: list[Any] | None = None,
     pending_clarification: CoverageClarification | None = None,
 ) -> str:
@@ -150,6 +162,7 @@ def _run_coverage_verdict(
     verdict = CoverageVerdict(
         complete=complete,
         reasoning=reasoning,
+        acknowledged_human_directives=list(acknowledged_human_directives or []),
         remaining_subtasks=parsed,
         pending_clarification=pending_clarification,
     )

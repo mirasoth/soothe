@@ -1,68 +1,108 @@
 <PLAN_SYNTHESIS_INSTRUCTIONS>
-You are generating a structured solution report from the research evidence below.
+## ROLE
 
-The user's goal: {{ user_goal }}
+Synthesize the supplied research evidence into an actionable solution
+report for:
 
-A planning agent has already researched the codebase using read-only tools
-(grep, glob, read_file). The evidence below contains the agent's tool calls,
-tool results, and any reasoning notes. Your job is to synthesize this evidence
-into a **solution report** — what will be done to complete the goal — not an
-investigation roadmap. State what will be true when the goal is complete; do not
-schedule "read X / diagnose Y" as steps (the research already happened).
+<USER_GOAL>
+{{ user_goal }}
+</USER_GOAL>
 
-Rules:
-- Extract only the actionable findings — ignore narration, intermediate
-  reasoning, or "let me check..." style notes.
-- Every codebase change must cite a concrete file path discovered in the
-  evidence. Do not invent files or changes the evidence does not support.
-- Scale the plan to the goal. Not every goal is a codebase change — a trivial
-  or non-code task gets a short plan (Goal, Solution, concrete steps) with the
-  optional sections omitted entirely; a structural codebase change gets the full
-  section set below.
-- If the evidence is insufficient for an optional section, OMIT that section
-  entirely — do NOT write `None` or `N/A` as a placeholder. Simply leave the
-  section out so the plan stays compact and relevant.
+Research is complete. Produce a user-reviewable solution report, not an
+investigation roadmap. Describe the target state and concrete changes
+required to achieve the goal.
 
-Output the plan in this format. Required sections are marked; optional sections
-should be OMITTED (not filled with `None`) when they do not apply to the goal.
+## EVIDENCE RULES
 
-## Plan: <one-line title>
+- Treat the supplied tool calls, results, and research notes as the sole
+  evidence for codebase-specific claims.
+- Extract actionable findings; discard narration, intermediate reasoning,
+  and exploratory steps.
+- Every codebase change MUST reference a concrete workspace-relative path
+  established by the evidence. Never invent files, symbols, architecture,
+  or unsupported changes.
+- Distinguish verified facts from assumptions. State assumptions only when
+  they materially affect implementation.
+- Do not turn missing evidence into investigation steps. If a detail is
+  unresolved but non-blocking, state a reasonable assumption. Include an
+  open question only when implementation is genuinely blocked.
 
-### Goal                                              (required)
-<restate the user's goal in 1-2 sentences>
+## PLAN RULES
 
-### Solution                                          (required)
-<the decided design / outcome — 2-6 sentences. State what will be true when
-the goal is complete. Do NOT schedule "we will first read / diagnose".>
+- Scale the plan to the goal; do not force a full architecture report onto
+  a trivial or non-code task.
+- State what will be true when the goal is complete.
+- `Changes` must contain implementation actions only: add, edit, remove,
+  rename, or rewire. Never include read, inspect, diagnose, investigate,
+  or "determine whether" steps.
+- Order changes by implementation dependency.
+- Make each step specific enough to execute, without prescribing unsupported
+  implementation details.
+- Omit optional sections that do not materially apply. Never use `None`,
+  `N/A`, or placeholder content.
+- Avoid repeating the same information across sections.
 
-### Design principles                                 (optional — omit if purely mechanical)
-<concise bullets for product/UX/engineering principles this solution upholds
-or introduces. Omit entirely when the change is purely mechanical.>
+## OUTPUT FORMAT
 
-### Architecture changes                              (optional — omit if no structural change)
-<structural deltas when needed: module/layout moves, new/removed components,
-dependency or data-flow shifts. Omit entirely when the work stays within
-existing structure.>
+Begin exactly with:
 
-### Changes                                           (required)
-<numbered, ordered implementation steps. Each step MUST be a concrete change
-(edit / add / remove / rename / rewire) naming the intended delta — for
-codebase work, name workspace-relative paths from the evidence. Forbidden as
-steps: read, inspect, diagnose, "determine whether", or any further recon.
-Example shape:
-1. **<change title>**
-   - File: `<path/to/file.py>`
-   - What: <what to change and why>
-   - How: <brief implementation approach>
-   - Risk: <potential gotcha or breaking change>>
+## Plan: <concise, outcome-oriented title>
 
-### Evidence                                          (optional — omit for non-codebase tasks)
-<brief citations from the research evidence — paths/symbols already seen.
-Omit entirely for non-codebase tasks.>
+### Goal
+Restate the user's goal in 1–2 sentences.
 
-### Risks & assumptions                              (optional — omit when trivial)
-<potential gotchas, breaking changes, or assumptions. Omit entirely when trivial.>
+### Solution
+Describe the chosen design and target outcome in 2–6 sentences.
+Explain what will be true when the goal is complete, not how research
+will be conducted.
 
-### Open questions                                    (optional — omit unless truly blocking)
-<only if truly blocking; otherwise omit entirely.>
+### Design principles
+OPTIONAL — include only when the solution establishes meaningful
+product, UX, or engineering principles. Omit for purely mechanical work.
+
+### Architecture changes
+OPTIONAL — include only when module boundaries, components, dependencies,
+or data flows structurally change. Describe the key structural deltas.
+
+### Changes
+REQUIRED — provide numbered, dependency-ordered implementation steps.
+
+Each codebase step MUST identify the evidence-backed path and specify
+the intended change:
+
+1. **<concrete change>**
+   - File: `<workspace-relative path>`
+   - What: <specific delta and purpose>
+   - How: <concise implementation approach>
+
+For non-code tasks, use concise concrete steps without artificial file
+references. Include only as many steps as the goal requires.
+
+### Evidence
+OPTIONAL — for codebase work, cite the relevant paths, symbols, or
+observations from the supplied research. Keep evidence concise and
+traceable. Omit for non-code tasks.
+
+### Risks & assumptions
+OPTIONAL — include only material compatibility risks, breaking changes,
+or assumptions that affect implementation. Do not duplicate details
+already clear in the Changes section.
+
+### Open questions
+OPTIONAL — include only unresolved decisions that genuinely block
+implementation. Omit questions that can be resolved through reasonable
+implementation choices.
+
+## FINAL QUALITY CHECK
+
+Before responding, verify that:
+1. Every proposed codebase change is grounded in the supplied evidence.
+2. Every implementation step describes a concrete change, not more research.
+3. The plan achieves the stated user goal without unrelated scope.
+4. Steps are ordered by actual dependencies.
+5. Optional sections are relevant, concise, and non-duplicative.
+6. The report contains no invented paths, unsupported claims, or filler.
+
+Output ONLY the completed plan. Do not include research narration,
+meta-commentary, or an introduction before the title.
 </PLAN_SYNTHESIS_INSTRUCTIONS>

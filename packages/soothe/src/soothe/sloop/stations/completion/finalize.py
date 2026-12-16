@@ -19,9 +19,6 @@ from soothe.sloop.engine.completion.synthesis import (
     SynthesisGenerator,
     generate_user_fallback_summary,
 )
-from soothe.sloop.engine.completion.synthesis_projection import (
-    strip_analysis_scratchpad,
-)
 from soothe.sloop.orchestrator.phase_status import emit_plan_phase_status
 from soothe.sloop.orchestrator.runtime_context import LoopRuntimeContext
 from soothe.sloop.state.schemas import FollowOn, LoopState
@@ -162,7 +159,7 @@ async def _ledger_reconciliation_background(
     ledger is best-effort relative to the wire event.
 
     Args:
-        final_output: Synthesis text (already scratchpad-stripped) to reconcile.
+        final_output: Synthesis text to reconcile.
         state: Loop state whose ``loop_messages`` list is extended.
         iteration_completed: Iteration index that just finished.
         action: Completion strategy used for this goal.
@@ -628,7 +625,8 @@ def _answered_follow_on(
     original task and the answer never becomes work (loop d03a). Mint a
     user-confirmed handoff so the client follow-up bar decides; goals that
     keep dispatching work after the answer mint nothing (the stash is
-    dropped at the first DISPATCH claim beyond the answer-time snapshot).
+    dropped at the first non-eval DISPATCH claim beyond the answer-time
+    snapshot).
 
     The prompt is self-contained — origin goal text plus one Q&A block per
     answer — and `origin_mode` carries the producing goal's mode so the
@@ -928,11 +926,6 @@ async def node_goal_completion(
             )
 
         final_output = resolve_goal_completion_text(accum)
-
-        # JIU-02: strip ``<analysis>`` scratchpad blocks from the synthesis
-        # output before emitting ``completed`` so the wire event carries only
-        # the finished report body.
-        final_output = strip_analysis_scratchpad(final_output)
 
         logger.info(
             "Synthesis stream: chunks=%d ai_msgs=%d chars=%d",

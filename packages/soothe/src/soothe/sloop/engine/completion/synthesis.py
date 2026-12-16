@@ -17,7 +17,6 @@ from soothe.sloop.engine.completion.scenario_classifier import (
 )
 from soothe.sloop.engine.completion.synthesis_projection import (
     build_synthesis_messages,
-    render_synthesis_system_prompt,
 )
 from soothe.sloop.engine.execute.graph_interrupt import (
     _STREAM_HEARTBEAT_SENTINEL,
@@ -52,8 +51,8 @@ _SYNTHESIS_STALL_RETRY_MAX = 1
 class SynthesisGenerator:
     """Generate synthesis reports from execution evidence.
 
-    Heuristic fast-path for obvious scenarios; otherwise single-pass
-    scratchpad-mode LLM streaming with timeout-protected fallback.
+    Heuristic fast-path and TypeSafe classification drive a single-pass LLM
+    stream with idle-watchdog retry and fallback.
     """
 
     def __init__(
@@ -87,14 +86,8 @@ class SynthesisGenerator:
         """Generate synthesis via LLM streaming.
 
         Heuristic fast-path for obvious scenarios (single-step, all-failed,
-        high-step analysis). When the heuristic is inconclusive, renders the
-        system prompt in scratchpad mode so the model self-classifies via
-        `<analysis>` tags before writing the report body — collapsing the
-        former two-phase classify→generate into a single LLM call.
-
-        The scratchpad stream is wrapped in `asyncio.timeout` bounded by
-        `dispatch_idle_seconds` (total-timeout semantics); the standard
-        stream is guarded by an idle watchdog bounded by
+        high-step analysis); otherwise TypeSafe classification selects the
+        report style. The stream is guarded by an idle watchdog bounded by
         `goal_synthesis_idle_seconds` (a pure first-token/inter-chunk
         budget — synthesis runs no tools) with one fresh-stream
         re-dispatch; pinning a non-fast synthesis role without setting
@@ -113,7 +106,7 @@ class SynthesisGenerator:
         Yields:
             LangGraph `messages`-mode stream tuples tagged with `phase=goal_completion`.
         """
-        classification, scratchpad_mode = await self._resolve_classification(goal, state)
+        classification = await self._resolve_classification(goal, state)
 
         max_total = self._synthesis_max_chars()
         ledger_cfg = None
@@ -124,34 +117,22 @@ class SynthesisGenerator:
                 self._soothe_config.agent.agent_instructions_max_chars
             )
 
-        if scratchpad_mode:
-            messages = self._build_scratchpad_messages(
-                goal,
-                state,
-                classification,
-                max_total,
-                ledger_cfg,
-                agent_instructions_max_chars,
-            )
-        else:
-            messages = build_synthesis_messages(
-                state,
-                classification,
-                user_query=goal,
-                max_chars=max_total,
-                ledger_cfg=ledger_cfg,
-                agent_instructions_max_chars=agent_instructions_max_chars,
-            )
-
+        messages = build_synthesis_messages(
+            state,
+            classification,
+            user_query=goal,
+            max_chars=max_total,
+            ledger_cfg=ledger_cfg,
+            agent_instructions_max_chars=agent_instructions_max_chars,
+        )
         approx_chars = sum(
             len(extract_text_from_message_content(getattr(m, "content", ""))) for m in messages
         )
         execute_ledger_count = max(0, len(messages) - 2)
         logger.info(
-            "Synthesis generator: scenario=%s sections=%d scratchpad=%s execute_ledger_msgs=%d prompt_msgs=%d approx_chars=%d",
+            "Synthesis generator: scenario=%s sections=%d execute_ledger_msgs=%d prompt_msgs=%d approx_chars=%d",
             classification.scenario,
             len(classification.sections),
-            scratchpad_mode,
             execute_ledger_count,
             len(messages),
             approx_chars,
@@ -161,66 +142,30 @@ class SynthesisGenerator:
 
         synthesis_start = time.perf_counter()
         logger.info(
-            "Synthesis (generate): starting stream scenario=%s scratchpad=%s approx_chars=%d",
+            "Synthesis (generate): starting stream scenario=%s approx_chars=%d",
             classification.scenario,
-            scratchpad_mode,
             approx_chars,
         )
 
-        if scratchpad_mode:
-            timeout_seconds = self._dispatch_idle_seconds()
-            try:
-                with direct_llm_token_call_scope():
-                    if timeout_seconds > 0:
-                        async with asyncio.timeout(timeout_seconds):
-                            async for chunk in self.llm.astream(messages, config=graph_config):
-                                yield tag_chunk_for_phase(
-                                    ((), "messages", (chunk, {})),
-                                    phase="goal_completion",
-                                    thread_id=state.thread_id,
-                                    iteration=state.iteration,
-                                )
-                    else:
-                        async for chunk in self.llm.astream(messages, config=graph_config):
-                            yield tag_chunk_for_phase(
-                                ((), "messages", (chunk, {})),
-                                phase="goal_completion",
-                                thread_id=state.thread_id,
-                                iteration=state.iteration,
-                            )
-            except TimeoutError:
-                logger.warning(
-                    "Synthesis scratchpad stream timed out after %.1fs; using fallback summary",
-                    timeout_seconds,
-                )
-                async for chunk in self._yield_fallback_chunk(state, fallback_text):
-                    yield chunk
-                synthesis_elapsed_ms = int((time.perf_counter() - synthesis_start) * 1000)
-                logger.info(
-                    "Synthesis (generate): fallback after timeout elapsed_ms=%d",
-                    synthesis_elapsed_ms,
-                )
-                return
+        idle_seconds = self._synthesis_idle_seconds()
+        if idle_seconds <= 0:
+            with direct_llm_token_call_scope():
+                async for chunk in self.llm.astream(messages, config=graph_config):
+                    yield tag_chunk_for_phase(
+                        ((), "messages", (chunk, {})),
+                        phase="goal_completion",
+                        thread_id=state.thread_id,
+                        iteration=state.iteration,
+                    )
         else:
-            idle_seconds = self._synthesis_idle_seconds()
-            if idle_seconds <= 0:
-                with direct_llm_token_call_scope():
-                    async for chunk in self.llm.astream(messages, config=graph_config):
-                        yield tag_chunk_for_phase(
-                            ((), "messages", (chunk, {})),
-                            phase="goal_completion",
-                            thread_id=state.thread_id,
-                            iteration=state.iteration,
-                        )
-            else:
-                async for chunk in self._astream_with_stall_retry(
-                    messages,
-                    graph_config,
-                    state,
-                    idle_seconds,
-                    fallback_text,
-                ):
-                    yield chunk
+            async for chunk in self._astream_with_stall_retry(
+                messages,
+                graph_config,
+                state,
+                idle_seconds,
+                fallback_text,
+            ):
+                yield chunk
 
         synthesis_elapsed_ms = int((time.perf_counter() - synthesis_start) * 1000)
         logger.info(
@@ -232,21 +177,19 @@ class SynthesisGenerator:
         self,
         goal: str,
         state: LoopState,
-    ) -> tuple[ScenarioClassification, bool]:
-        """Run heuristic fast-path, then JEV; return classification and scratchpad flag.
+    ) -> ScenarioClassification:
+        """Run heuristic fast-path, then TypeSafe; return the classification.
 
         Returns:
-            Tuple of (classification, scratchpad_mode). When the heuristic is
-            conclusive, scratchpad_mode is False and the classification drives
-            the standard message-build path. When the heuristic returns None,
-            the TypeSafe classifier is consulted: a trusted verdict returns a
-            non-scratchpad classification; otherwise a minimal fallback
-            classification is returned with scratchpad_mode=True so the model
-            self-classifies inside ``<analysis>`` tags.
+            The heuristic classification when conclusive, otherwise the
+            TypeSafe verdict; when both are inconclusive, a minimal custom
+            classification whose empty sections let the synthesis model
+            design the outline.
         """
         intent_type = "agentic"
         execution_summary = _extract_execution_summary(state)
 
+        scenario_rules = None
         scenario_rules = None
         task_complexity = None
         if self._soothe_config is not None:
@@ -270,9 +213,8 @@ class SynthesisGenerator:
                 heuristic.scenario,
                 execution_summary["total_steps"],
             )
-            return heuristic, False
+            return heuristic
 
-        # Heuristic inconclusive — try TypeSafe before falling back to scratchpad.
         from soothe.sloop.engine.completion.scenario_typesafe import (
             classify_scenario_typesafe,
         )
@@ -290,13 +232,13 @@ class SynthesisGenerator:
                 typesafe_result.scenario,
                 execution_summary["total_steps"],
             )
-            return typesafe_result, False
+            return typesafe_result
 
         logger.info(
-            "Synthesis heuristic inconclusive (steps=%d); using scratchpad mode",
+            "Synthesis heuristic and typesafe inconclusive (steps=%d); using custom fallback",
             execution_summary["total_steps"],
         )
-        fallback = ScenarioClassification(
+        return ScenarioClassification(
             scenario="custom",
             sections=[],
             contextual_focus=[f"Summarize key findings for: {goal[:120]}"],
@@ -305,48 +247,6 @@ class SynthesisGenerator:
                 "do not replay turns chronologically"
             ),
         )
-        return fallback, True
-
-    def _build_scratchpad_messages(
-        self,
-        goal: str,
-        state: LoopState,
-        classification: ScenarioClassification,
-        max_total: int,
-        ledger_cfg: Any,
-        agent_instructions_max_chars: int,
-    ) -> list:
-        """Build messages with scratchpad-mode system prompt for self-classification.
-
-        Renders the system prompt via `render_synthesis_system_prompt` with
-        `scratchpad_mode=True`, then delegates to `build_synthesis_messages`
-        to attach the projected execute ledger and TASK human trigger.
-        """
-        from langchain_core.messages import SystemMessage
-
-        from soothe.sloop.engine.completion.synthesis_projection import normalize_user_query
-
-        system_text = render_synthesis_system_prompt(
-            classification,
-            user_goal=normalize_user_query(goal),
-            workspace=state.workspace,
-            agent_instructions_max_chars=agent_instructions_max_chars,
-            scratchpad_mode=True,
-        )
-
-        base_messages = build_synthesis_messages(
-            state,
-            classification,
-            user_query=goal,
-            max_chars=max_total,
-            ledger_cfg=ledger_cfg,
-            agent_instructions_max_chars=agent_instructions_max_chars,
-        )
-        if base_messages and isinstance(base_messages[0], SystemMessage):
-            base_messages[0] = SystemMessage(content=system_text)
-        else:
-            base_messages.insert(0, SystemMessage(content=system_text))
-        return base_messages
 
     def _build_graph_config(self, state: LoopState) -> dict[str, Any]:
         """Build LangGraph config with isolated checkpoint thread and Langfuse wiring."""
@@ -470,7 +370,7 @@ class SynthesisGenerator:
             return
 
     def _dispatch_idle_seconds(self) -> float:
-        """Return the total timeout used by the scratchpad stream guard."""
+        """Return the dispatch deadlock budget used for non-fast model roles."""
         if self._soothe_config is None:
             return 0.0
         return max(0.0, float(self._soothe_config.agent.loop.dispatch_idle_seconds))

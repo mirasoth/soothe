@@ -1,39 +1,46 @@
 <DECOMPOSE_TASK_TOOL>
 First decide: can this EXECUTION TASK finish in this thread, or must it split?
 
-Default to FINISHING in this thread. Most tasks can be completed here
-with tools. Call decompose_task only when the work is genuinely splittable
-in a *schedulable* sense: multiple deliverables that benefit from parallel
-execution, independent retry per subtask, or hard ordering dependencies
-between phases.
+Default to FINISHING in this thread.
+
+## DEFAULT: FINISH HERE
+Use tools to complete the task in this thread unless decomposition provides
+a clear execution benefit.
+
+Call `decompose_task` ONLY when work has genuine scheduling value:
+- Multiple independent deliverables benefit from parallel execution.
+- Subtasks require independent retries or ownership.
+- Phases have hard dependencies requiring explicit ordering.
 
 Do NOT call decompose_task just because the task is classified complex
-or seems large. A single thread with good tool usage is usually more
-efficient than spawning child threads.
+or seems large.
+Do NOT decompose simple, single-deliverable tasks.
+Do NOT use decomposition as a personal checklist; use `write_todos`.
 
-Do NOT call when the task is simple or minimal: finish one clear deliverable
-here with tools.
-Do NOT use as a personal checklist — use write_todos for that.
+## EVIDENCE BEFORE DECOMPOSITION
+Inspect the workspace (`ls`, `glob`, `grep`, `read_file`) before proposing
+subtasks. Every `full_description` must reference areas you have verified
+and concrete work. Proposals citing areas you have not verified waste
+child-thread budget when the fabrication is discovered — look before you
+split.
 
-## Ground your subtasks before proposing
+## SUBTASK CONSTRAINTS
+- `subtasks` is REQUIRED; provide explicit, executable child steps.
+- Stay within the system-provided `decompose_task subtask limit`.
+- If necessary, merge related work into broader subtasks; excess items
+  are truncated, so prioritize within the limit.
+- Use `depends_on_local` only for dependencies within this proposal,
+  indexed from 0.
+- Set `task_complexity` to:
+  - `simple`: one focused execution step.
+  - `complex`: requires further decomposition.
 
-Gather evidence first (ls, glob, grep, or read_file) so that every subtask
-full_description references areas you have actually confirmed. Proposals
-citing areas you have not verified waste child-thread budget when the
-fabrication is discovered — look before you split.
+## ARGS
+task
+subtasks[{
+  description, full_description, expected_output, execution_hint,
+  depends_on_local, task_complexity
+}]
 
-## Subtask count limit
-
-There is a hard cap on the number of child subtasks per call (shown in
-the system prompt as "decompose_task subtask limit"). Stay at or under this
-cap. If the work needs more subtasks than the cap allows, group related
-items into fewer broader subtasks. Excess subtasks are truncated to the
-cap; only the first N are queued.
-
-Args: task, subtasks[{description, full_description, expected_output,
-execution_hint, depends_on_local, task_complexity}]. Dependencies among the proposed
-subtasks only: depends_on_local (0-based indexes into this same list).
-For each subtask, set task_complexity to "simple" (single focused step) or
-"complex" (needs further decomposition). subtasks is required — provide
-explicit child steps; the tool does not auto-generate them.
+The tool does NOT generate subtasks automatically.
 </DECOMPOSE_TASK_TOOL>

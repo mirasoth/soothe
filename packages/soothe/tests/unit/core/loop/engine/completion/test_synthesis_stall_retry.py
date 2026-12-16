@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -12,7 +11,6 @@ from langchain_core.messages import AIMessageChunk
 
 from soothe.config import SootheConfig
 from soothe.config.models import AgentConfig, StrangeLoopConfig
-from soothe.sloop.engine.completion.scenario_classifier import ScenarioClassification
 from soothe.sloop.engine.completion.synthesis import (
     _SYNTHESIS_STALL_RETRY_MAX,
     SynthesisGenerator,
@@ -213,44 +211,6 @@ async def test_reader_uses_synthesis_budget_not_dispatch_deadlock_budget() -> No
 
     assert llm.calls == 1
     assert _collected_text(events) == "Late report."
-
-
-@pytest.mark.asyncio
-async def test_scratchpad_timeout_uses_dispatch_deadlock_budget(monkeypatch) -> None:
-    """Scratchpad streams keep the total timeout from dispatch_idle_seconds."""
-    soothe_cfg = _loop_config(
-        dispatch_idle_seconds=7.0,
-        goal_synthesis_idle_seconds=0.2,
-    )
-    llm = _ScriptedLlm([lambda: _ok_stream("scratchpad report")])
-    gen = SynthesisGenerator(llm, MagicMock(), soothe_cfg)
-
-    async def _force_scratchpad(goal: str, state: LoopState):  # noqa: ARG001
-        classification = ScenarioClassification(
-            scenario="custom",
-            contextual_focus=["Summarize the outcome."],
-            evidence_emphasis="Use bullets.",
-        )
-        return classification, True
-
-    monkeypatch.setattr(gen, "_resolve_classification", _force_scratchpad)
-
-    synthesis_module = importlib.import_module("soothe.sloop.engine.completion.synthesis")
-    captured: dict[str, float] = {}
-    real_timeout = asyncio.timeout
-
-    class _CapturingAsyncio:
-        @staticmethod
-        def timeout(seconds: float):
-            captured["seconds"] = seconds
-            return real_timeout(seconds)
-
-    monkeypatch.setattr(synthesis_module, "asyncio", _CapturingAsyncio)
-
-    events = await _collect(gen)
-
-    assert captured["seconds"] == 7.0
-    assert _collected_text(events) == "scratchpad report"
 
 
 def test_default_idle_budget_differs_from_dispatch_deadlock_budget() -> None:

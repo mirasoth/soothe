@@ -26,6 +26,7 @@ def _graph_flags(
         "plan_rejected_terminal": None,
         "plan_approved_follow_on": None,
         "plan_refinement_requested": None,
+        "clarification_history": None,
         # A fresh (non-resume) invocation must not inherit the previous turn's
         # relay inbox: an unanswered clarification parked by the prior goal
         # would re-hydrate here and route the new goal straight back into

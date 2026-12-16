@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep human clarification answers authoritative across the resume boundary, coverage audit, and follow-on handoff: persist the Q&A in a graph channel, require `coverage_verdict(complete=true)` to acknowledge every human directive, and stop expiring the follow-on stash on assessment-only Eval claims.
+
 ### Changed
 
 - Speed up mouse wheel and trackpad scrolling in the TUI transcript to 5 rows per notch.

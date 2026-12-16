@@ -1,13 +1,15 @@
-"""Per-step Act-stream budget counters and identical-repeat breaker key.
+"""Per-step Act-stream budget counters and repeat-cycle breaker helpers.
 
 Split out of the executor god-file: the mutable per-stream budget state,
-the structural tool-args key the repeat breaker compares with, and the
-budget-charge arithmetic live here as pure state + pure functions.
+the structural tool-args key the repeat breaker compares with, the cycle
+detection it trips on, and the budget-charge arithmetic live here as pure
+state + pure functions.
 """
 
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,6 +24,13 @@ _IDENTICAL_REPEAT_EXEMPT: frozenset[str] = frozenset({"write_todos"})
 # to a blake2b digest, so `write_file`-sized arguments never allocate huge
 # signature strings on the per-tool-result hot path.
 _ARG_KEY_HASH_CHARS = 256
+
+# Longest call-cycle period the repetition breaker recognizes; a model
+# oscillating between distinct calls never repeats one call consecutively.
+_MAX_REPEAT_CYCLE_PERIOD = 4
+
+# One recorded tool call: tool name, structural args key, full args.
+ToolCallEntry = tuple[str, tuple[tuple[str, str], ...], dict[str, Any]]
 
 
 @dataclass
@@ -90,3 +99,33 @@ def _stable_tool_args_key(args: dict[str, Any]) -> tuple[tuple[str, str], ...]:
         return text
 
     return tuple((str(name), value_key(value)) for name, value in sorted(args.items()))
+
+
+def detect_repeat_cycle(
+    history: Sequence[ToolCallEntry],
+    *,
+    threshold: int,
+    max_period: int = _MAX_REPEAT_CYCLE_PERIOD,
+) -> int:
+    """Return the period of a call cycle repeating `threshold` times at the tail.
+
+    Period 1 is the consecutive-identical case; longer periods catch a model
+    oscillating between a few distinct calls.
+
+    Args:
+        history: Recent non-exempt tool calls, oldest first.
+        threshold: Repetitions of one cycle required to trip.
+        max_period: Longest cycle period considered.
+
+    Returns:
+        The detected period, or 0 when the tail is not a repeating cycle.
+    """
+    for period in range(1, max_period + 1):
+        span = period * threshold
+        if len(history) < span:
+            break
+        tail = list(history)[-span:]
+        block = tail[:period]
+        if all(tail[i : i + period] == block for i in range(period, span, period)):
+            return period
+    return 0

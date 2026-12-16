@@ -1,50 +1,64 @@
 <COVERAGE_VERDICT_TOOL>
-Emit the coverage verdict for this Eval step. This is the ONLY sanctioned way
-to conclude the audit — do not write the verdict as prose, markdown, or a JSON
-code block. Call coverage_verdict exactly once as your terminal action.
+Emit the audit verdict ONLY via `coverage_verdict`. Call it exactly once as
+your terminal action. Never emit the verdict as prose, Markdown, or JSON.
 
-## complete=true
-Call with complete=true when the original user goal is fully achieved and the
-results are sufficient. Provide a one-line reasoning citing the decisive
-evidence. Do not provide remaining_subtasks or pending_clarification.
+Choose exactly one outcome:
 
-## complete=false — continuation work
-Call with complete=false and `remaining_subtasks` when in-scope, goal-necessary
-work remains that the agent can perform autonomously. Each subtask is a
-schedulable continuation step that closes the gap. Set in_scope=true and
-necessary_for_user_goal=true on every subtask. Subtasks are committed as durable
-steps and executed in the next plan-execute wave; this thread does not perform
-them.
+1. COMPLETE (`complete=true`)
+   The original user goal, including ALL directives in
+   `PRIOR CLARIFICATIONS`, is fully achieved and evidence is sufficient.
+   Provide one-line evidence-based reasoning and list ALL human directive
+   IDs in `acknowledged_human_directives`.
+   Omit `remaining_subtasks` and `pending_clarification`.
+   If any directive's work is absent from step history, do NOT mark complete.
 
-Do not call complete=false without remaining_subtasks unless the goal is
-blocked on a user decision (see below) or no concrete continuation step can be
-named — a bare incomplete verdict without subtasks forces a re-audit round
-rather than progress.
+2. CONTINUE (`complete=false`, `remaining_subtasks`)
+   Use when autonomous, goal-essential work remains.
+   Each subtask must:
+   - Close a concrete gap confirmed by step history, close reports, or one
+     decisive verification command.
+   - Be a schedulable next-wave step with a clear expected output.
+   - Set `in_scope=true` and `necessary_for_user_goal=true`.
+   - Set `task_complexity` to `simple` or `complex`.
+   - Use `depends_on_local` only for dependencies within this list,
+     indexed from 0.
+   Do not invent speculative work or create subtasks to ask the user.
+   If no concrete continuation step exists, do not fabricate one.
+   Never put "ask the user" / "present the decision" / "confirm with the
+   user" as a `remaining_subtask` — use CLARIFY instead. A subtask whose
+   brief is to ask the user will not reliably emit the question and wastes
+   a wave.
 
-## complete=false — blocked on a user decision
-Call with complete=false and `pending_clarification` when the goal cannot
-progress without a human decision: an unresolved design choice, an approval
-gate, a routing decision, or any point where proceeding would require guessing
-the user's intent. Provide structured `questions` (each with `question`,
-`header`, and 2-4 `options` with `label` + `description`) and a one-line
-`reason`. The question routes straight to the user via the clarification relay;
-NO execution step is created for it.
+3. CLARIFY (`complete=false`, `pending_clarification`)
+   Use when progress requires a human decision (e.g. unresolved design,
+   approval, or routing choice) and proceeding would require guessing.
+   Provide structured `questions`, each containing:
+   - `question`
+   - `header`
+   - 2-4 `options`, each with `label` and `description`
+   Also provide a one-line `reason`.
+   Clarifications go directly to the user; they create NO execution step.
 
-Never put "ask the user" / "present the decision" / "confirm with the user" as
-a `remaining_subtask` — use `pending_clarification` instead. A subtask whose
-brief is to ask the user will not reliably emit the question and wastes a wave.
+RULES:
+- CONTINUE and CLARIFY are mutually exclusive.
+- Never use a `remaining_subtask` to ask for user input.
+- Do not omit `remaining_subtasks` for actionable, autonomous gaps.
+  A bare incomplete verdict forces re-audit instead of progress.
+- Ground every proposed gap in available execution evidence.
+- Acknowledge every human directive only when its work is evidenced.
 
-## Ground subtasks before proposing
-
-Cite only gaps confirmed from the step history, close reports, or a single
-decisive verification command. Fabricated continuation steps waste the next
-wave's thread budget when the gap proves illusory.
-
-Args: complete (bool), reasoning (str), remaining_subtasks[{description,
-full_description, expected_output, execution_hint, depends_on_local,
-in_scope, necessary_for_user_goal, task_complexity}], pending_clarification
-{questions[{question, header, options[{label, description}]}], reason}.
-Dependencies among the proposed subtasks only: depends_on_local (0-based
-indexes into this same list). For each subtask, set task_complexity to
-"simple" or "complex".
+ARGS:
+complete: bool
+reasoning: str
+acknowledged_human_directives: list[str] (default: [])
+remaining_subtasks: [{
+  description, full_description, expected_output, execution_hint,
+  depends_on_local, in_scope, necessary_for_user_goal, task_complexity
+}]
+pending_clarification: {
+  questions: [{
+    question, header, options: [{label, description}]
+  }],
+  reason
+}
 </COVERAGE_VERDICT_TOOL>

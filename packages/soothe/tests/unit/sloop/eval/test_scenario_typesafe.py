@@ -123,7 +123,7 @@ class TestTrusted:
 
 
 # ---------------------------------------------------------------------------
-# Suppression bar (scenario selection suppresses scratchpad LLM call)
+# Suppression bar (scenario selection suppresses the fallback classification)
 # ---------------------------------------------------------------------------
 
 
@@ -131,7 +131,7 @@ class TestSuppressionBar:
     @pytest.mark.asyncio
     async def test_below_suppression_bar_falls_back(self, monkeypatch) -> None:
         """Trusted (>= min_confidence) but below suppress_min_confidence:
-        suppressing the scratchpad LLM call needs a higher bar."""
+        suppressing the fallback classification needs a higher bar."""
         _patch(monkeypatch, _FakeClassifier(_response("code_architecture_design", 0.82)))
         assert await _classify() is None
 

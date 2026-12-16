@@ -11,7 +11,11 @@ from soothe.sloop.clarification.gate_kinds import (
     classify_gate,
     human_attached_to,
 )
-from soothe.sloop.clarification.origins import ORIGIN_EXECUTE, ORIGIN_PLAN_MODE_REVIEW
+from soothe.sloop.clarification.origins import (
+    ORIGIN_COVERAGE_GATE,
+    ORIGIN_EXECUTE,
+    ORIGIN_PLAN_MODE_REVIEW,
+)
 from soothe.sloop.clarification.protocol import (
     ClarificationDeferredError,
     request_from_state,
@@ -238,8 +242,9 @@ async def node_await_clarification(
 
     if resume_turn:
         # Unified follow-on contract (ask-verdict producer): a parked
-        # execute-origin ask consumed on this resume turn may carry an
-        # operator directive that the goal's original scope never covered.
+        # execute-origin or coverage-gate ask consumed on this resume turn may
+        # carry an operator directive that the goal's original scope never
+        # covered.
         # Stash the literal answer so ``node_goal_completion`` can mint the
         # user-confirmed follow-on handoff when the goal finalizes without
         # dispatching new work after the answer — otherwise the resumed step
@@ -253,7 +258,10 @@ async def node_await_clarification(
         # answers only: a veritas fallback is a guess, not an operator
         # directive. Plan-review answers own their follow-on path (approve)
         # or terminate without one (reject).
-        if request.origin_node == ORIGIN_EXECUTE and answer.source == "human":
+        if (
+            request.origin_node in (ORIGIN_EXECUTE, ORIGIN_COVERAGE_GATE)
+            and answer.source == "human"
+        ):
             ctx.clarification_handoff_answer = {
                 "questions": [_question_text(q) for q in request.questions],
                 "answers": [str(a) for a in answer.answers],
@@ -263,7 +271,8 @@ async def node_await_clarification(
         ctx.clarification_resume_text = None
 
     # Append to clarification history so veritas can reference prior Q&A
-    # in subsequent clarifications for the same goal (RFC-622 enhancement).
+    # in subsequent clarifications for the same goal, and so the coverage
+    # audit sees the operator's answer as authoritative goal scope.
     loop_state = getattr(ctx, "loop_state", None)
     if loop_state is not None:
         history = list(getattr(loop_state, "clarification_history", []) or [])

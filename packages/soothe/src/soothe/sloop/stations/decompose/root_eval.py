@@ -174,16 +174,45 @@ def _question_text(question: Any) -> str:
     return str(question)
 
 
+def _is_human_directive_answer(source: str, answer: str) -> bool:
+    """Whether a clarification Q&A pair is an authoritative human directive."""
+    return source == "human" and bool(answer) and answer not in (_RETRY_SENTINEL, "(no answer)")
+
+
+def _human_directive_ids(history: Any) -> list[str]:
+    """Structured identifiers of human-answered clarification Q&A pairs.
+
+    Each real (non-retry) human answer gets a stable `H<n>` id in history
+    order. ROOT_EVAL uses these to check that a `complete=true` verdict
+    explicitly accounted for every operator directive.
+    """
+    ids: list[str] = []
+    for item in history or []:
+        if not isinstance(item, dict):
+            continue
+        source = item.get("source", "unknown")
+        questions = item.get("questions") or []
+        answers = item.get("answers") or []
+        for i in range(max(len(questions), len(answers))):
+            a = str(answers[i]) if i < len(answers) else ""
+            if _is_human_directive_answer(source, a):
+                ids.append(f"H{len(ids) + 1}")
+    return ids
+
+
 def _format_prior_clarifications(history: Any) -> str:
     """Format clarification history into a section for the eval envelope.
 
     Returns an empty string when the history is empty or contains only
-    autopilot retry sentinels (which are not real answers). The eval LLM
-    uses this section to avoid re-asking questions it already posed.
+    autopilot retry sentinels (which are not real answers). Human answers are
+    authoritative goal scope: the eval LLM must not re-ask them and must emit
+    continuation subtasks when the chosen option is not yet reflected in the
+    step history.
     """
     if not history:
         return ""
     lines: list[str] = []
+    directive_no = 0
     for item in history:
         if not isinstance(item, dict):
             continue
@@ -191,18 +220,35 @@ def _format_prior_clarifications(history: Any) -> str:
         answers = item.get("answers") or []
         source = item.get("source", "unknown")
         confidence = item.get("confidence")
-        for i, q in enumerate(questions):
+        for i in range(max(len(questions), len(answers))):
+            q = _question_text(questions[i]) if i < len(questions) else "(no question)"
             a = str(answers[i]) if i < len(answers) else "(no answer)"
             if a == _RETRY_SENTINEL:
                 continue
             conf_str = f" (conf={confidence:.2f})" if confidence is not None else ""
-            lines.append(f"Q: {_question_text(q)}\nA: {a} [source={source}{conf_str}]")
+            tag = ""
+            if _is_human_directive_answer(source, a):
+                directive_no += 1
+                tag = f" [H{directive_no}] HUMAN DIRECTIVE — in-scope goal extension"
+            lines.append(f"Q: {q}\nA: {a} [source={source}{conf_str}]{tag}")
     if not lines:
         return ""
+    directive_ids = [f"H{i + 1}" for i in range(directive_no)]
+    ack_line = ""
+    if directive_ids:
+        ack_line = (
+            "\nA complete=true verdict MUST list every human "
+            "directive in acknowledged_human_directives (expected: "
+            + ", ".join(directive_ids)
+            + "). A directive whose work is absent from the step history "
+            "requires complete=false with remaining_subtasks."
+        )
     return (
         "\n\nPRIOR CLARIFICATIONS (you already asked these and they were "
         "answered — do NOT re-ask; use the answers to decide coverage or "
-        "emit remaining_subtasks that implement the chosen approach):\n" + "\n".join(lines)
+        "emit remaining_subtasks that implement the chosen approach):\n"
+        + "\n".join(lines)
+        + ack_line
     )
 
 
@@ -236,10 +282,11 @@ def _eval_envelope(
         "4. Do NOT implement, edit files, browse the codebase, or write "
         "reports — those are out of scope for this step.\n"
         "5. Conclude with exactly one coverage_verdict tool call: complete=true "
-        "when the goal is fully achieved, or complete=false with explicit "
-        "remaining_subtasks (in_scope=true, necessary_for_user_goal=true) when "
-        "in-scope work remains. Never write the verdict as prose — a prose "
-        "verdict is treated as unconfirmed and forces a re-audit.\n\n"
+        "when the goal AND every human directive below are fully achieved, or "
+        "complete=false with explicit remaining_subtasks (in_scope=true, "
+        "necessary_for_user_goal=true) when in-scope work remains. Never write "
+        "the verdict as prose — a prose verdict is treated as unconfirmed and "
+        "forces a re-audit.\n\n"
         f"ORIGINAL USER GOAL:\n{goal_text}\n\n"
         f"INTRA-GOAL STEP HISTORY:\n{history}"
         f"{prior_section}"
@@ -264,19 +311,30 @@ def _eval_envelope_with_signals(
     )
 
 
-def _eval_verdict_complete(latest: Any) -> bool:
+def _eval_verdict_complete(latest: Any, *, human_directive_ids: list[str] | None = None) -> bool:
     """Return True when the latest Eval recorded a complete coverage verdict.
 
     Reads the structured ``coverage_verdict`` dict carried on the Eval step's
     execution outcome (queued by the coverage_verdict tool). A missing or
     incomplete verdict is NOT complete — callers must re-audit rather than
-    finalize, so prose-only verdicts cannot silently close a goal.
+    finalize, so prose-only verdicts cannot silently close a goal. A
+    ``complete=true`` verdict must also acknowledge every human directive in
+    ``acknowledged_human_directives``; an unacknowledged operator answer is
+    authoritative goal scope and forces a re-audit.
     """
     outcome = latest.execution.outcome if latest.execution is not None else None
     if not isinstance(outcome, dict):
         return False
     verdict = outcome.get("coverage_verdict")
-    return isinstance(verdict, dict) and bool(verdict.get("complete"))
+    if not (isinstance(verdict, dict) and bool(verdict.get("complete"))):
+        return False
+    expected = set(human_directive_ids or [])
+    if not expected:
+        return True
+    acknowledged = verdict.get("acknowledged_human_directives")
+    if not isinstance(acknowledged, list):
+        return False
+    return expected <= {str(item) for item in acknowledged}
 
 
 async def _emit_dag_idle_rail_event(
@@ -484,15 +542,23 @@ class RootEvalNode(LoopNode):
                 # completion) land their signal before the gate decides.
                 await _settle_pce_monitor(ctx)
 
+                history = state.get("clarification_history")
+                if history is None:
+                    history = getattr(ctx.loop_state, "clarification_history", None)
+                human_directive_ids = _human_directive_ids(history)
                 latest = goal.steps.latest_eval()
                 if latest is not None:
                     if latest.status in ("pending", "active"):
                         return NodeResult(payload={"root_eval_route": "dispatch"})
                     if latest.status == "completed":
-                        if _eval_verdict_complete(latest):
+                        if _eval_verdict_complete(latest, human_directive_ids=human_directive_ids):
                             logger.info("[root_eval] latest Eval verdict=complete; finalize")
                             return NodeResult(payload={"root_eval_route": "finalize"})
-                        logger.warning("[root_eval] latest Eval completed without complete verdict")
+                        logger.warning(
+                            "[root_eval] latest Eval completed without an "
+                            "acknowledging complete verdict (human directives=%s)",
+                            human_directive_ids,
+                        )
 
                 # One evidence-driven gate decides whether to insert the next
                 # Eval. Deterministic short-circuits cost nothing; everything
@@ -505,7 +571,7 @@ class RootEvalNode(LoopNode):
                     user_goal,
                     list(goal.steps.nodes.values()),
                     goal,
-                    prior_clarifications=getattr(ctx.loop_state, "clarification_history", None),
+                    prior_clarifications=history,
                 )
                 evaluation = await decide_coverage_eval(
                     ctx=ctx,
@@ -513,6 +579,7 @@ class RootEvalNode(LoopNode):
                     user_goal=user_goal,
                     latest=latest,
                     envelope=envelope,
+                    human_directive_ids=human_directive_ids,
                 )
                 if evaluation is False:
                     return NodeResult(payload={"root_eval_route": "finalize"})

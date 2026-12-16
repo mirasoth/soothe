@@ -537,6 +537,33 @@ async def test_dispatch_drops_stale_handoff_stash_on_new_step_claim() -> None:
 
 
 @pytest.mark.asyncio
+async def test_dispatch_keeps_handoff_stash_for_eval_step_claim() -> None:
+    """An Eval claim is assessment-only, not work spawned by the answer (0ac1)."""
+    ce = ContextEngine()
+    goal = await ce.create_goal("do work", loop_id="L1")
+    await ce.add_steps(
+        goal.id,
+        [
+            StepNode(id="ROOT", description="root", status="decomposed"),
+            StepNode(
+                id="IZE-EVAL",
+                description="eval",
+                status="pending",
+                kind="eval",
+                parent_step_id="ROOT",
+                plan_iteration=1,
+            ),
+        ],
+    )
+    ctx = _ctx_with_ce(ce, goal.id)
+    _stash_handoff(ctx, frozenset({"ROOT"}))
+    result = await DispatchNode()(ctx, {})
+    assert result["dispatch_route"] == "execute"
+    assert ctx.clarification_handoff_answer is not None
+    assert ctx.clarification_handoff_answer_step_ids == frozenset({"ROOT"})
+
+
+@pytest.mark.asyncio
 async def test_dispatch_keeps_handoff_stash_for_answer_time_steps() -> None:
     """Claiming only steps that existed at answer time keeps the stash (d03a)."""
     ce = ContextEngine()

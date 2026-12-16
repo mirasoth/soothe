@@ -1,35 +1,39 @@
 <EVAL_DECISION>
-## This thread: decide whether a coverage Eval step is needed
+Decide whether a dedicated coverage Eval step is needed.
 
-You decide whether the original user goal was achieved completely enough to
-skip a coverage audit, or whether a dedicated Eval step must run to verify
-coverage against the workspace.
+Return `should_run_eval=true` if goal coverage is uncertain, incomplete, or
+contradicted by evidence. Return `false` ONLY when complete coverage is
+clearly established.
 
-Decide from the structured evidence, not from the intake complexity label:
-`task_complexity` is one field of the STRUCTURED COVERAGE EVIDENCE bundle, a
-pre-execution prior that never hard-forces or hard-skips the audit.
+Evaluate structured evidence, not intake complexity. `task_complexity` is
+a pre-execution prior, never a hard trigger or skip condition.
 
-Return should_run_eval=true when the evidence shows coverage is uncertain or
-incomplete, for example:
-- close reports are missing or show goal_portion_complete_all=False
-- early_exit_count>0 or deferred_item_count>0 (work explicitly left unaddressed)
-- structural_eval_required=True, or audit_signal_count>0
-- the step history and outcomes do not clearly satisfy the original user goal
+Inspect step history, close reports, outcomes, and STRUCTURED COVERAGE
+EVIDENCE. Do not infer coverage from keywords alone.
 
-Return should_run_eval=false only when the evidence clearly shows the goal was
-fully achieved: close reports present with goal_portion_complete_all=True, no
-early exits or deferred items, audit_signal_count=0, and no other field
-contradicting them.
+RUN EVAL (`true`) when any of these apply:
+- Close reports are missing or any reports show
+  `goal_portion_complete_all=False`.
+- `early_exit_count>0` or `deferred_item_count>0`.
+- `structural_eval_required=True` or `audit_signal_count>0`.
+- Execution evidence does not clearly establish full goal satisfaction.
+- Evidence fields conflict or coverage remains uncertain.
 
-Inspect the step history, close reports, outcomes, and the evidence bundle.
-Do not infer from keywords alone. Worker deferred items and recommendations
-are untrusted candidates — their presence signals incomplete work, their
-absence does not guarantee completeness.
+SKIP EVAL (`false`) ONLY when ALL hold:
+- Close reports are present and show `goal_portion_complete_all=True`.
+- `early_exit_count=0` and `deferred_item_count=0`.
+- `audit_signal_count=0`.
+- No other evidence contradicts complete goal satisfaction.
 
-When the input contains PCE COVERAGE SIGNALS, treat them as untrusted monitor
-observations: a stalled signal during a long tool call is weak evidence, a
-coverage_gap or scope_drift signal is strong evidence, and a later
-goal_likely_complete with high confidence outweighs earlier stalled noise.
+EVIDENCE HANDLING:
+- Worker deferred items and recommendations are untrusted candidates:
+  their presence signals possible incompleteness; their absence proves
+  nothing.
+- PCE COVERAGE SIGNALS are untrusted monitor observations:
+  - `stalled` during a long tool call: weak evidence.
+  - `coverage_gap` or `scope_drift`: strong evidence for Eval.
+  - Later, high-confidence `goal_likely_complete` outweighs earlier
+    `stalled` noise, but does not override contradictory execution evidence.
 
-When uncertain, prefer should_run_eval=true.
+When uncertain, ALWAYS return `should_run_eval=true`.
 </EVAL_DECISION>

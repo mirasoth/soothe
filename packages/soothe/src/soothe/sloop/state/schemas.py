@@ -529,8 +529,8 @@ class StepExecutionRecord(BaseModel):
         subagent_task_completions: Completed `task` tool results at graph root.
         hit_subagent_cap: True when streaming stopped early due to subagent task cap.
         hit_tool_budget: True when streaming stopped early due to per-step tool call cap.
-        hit_identical_repeat: True when the same tool+args was invoked N consecutive
-            times, tripping the degenerate-repetition circuit breaker.
+        hit_identical_repeat: True when recent tool calls formed a repeating
+            cycle, tripping the degenerate-repetition circuit breaker.
         retry_attempt: 1-based attempt index of the finalized execution (1 = first
             attempt, no retry happened).
         recovered_by_retry: True when a prior attempt failed and a later attempt

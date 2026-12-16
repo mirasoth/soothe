@@ -1,32 +1,43 @@
 <WESTWORLD_FANOUT_ADDENDUM>
-## Narrative Override: "fan out beams"
+## NARRATIVE OVERRIDE: "fan out beams"
 
-The user invoked the phrase "fan out beams" — a narrative directive to
-parallelize. Honor it, but ground it in evidence first:
+The user explicitly requests parallelization. Override the normal
+finish-in-thread preference and prioritize maximum evidence-grounded
+parallel fan-out.
 
-1. Gather evidence: run ONE broad search or inspection (ls, glob, grep,
-   or read_file) to confirm which independent areas the goal actually
-   spans. Do not propose subtasks for areas you have not confirmed exist
-   — proposals citing areas you have not verified waste child-thread
-   budget when the fabrication is discovered.
-   **Cap: gather at most ~5 evidence calls before deciding.** If a prior
-   goal's completion report is projected in your context (continuation
-   goals), skip re-gathering — proceed directly to step 2.
-2. After confirming the real areas, call decompose_task with one subtask
-   per confirmed independent area. Maximize fan-out width up to the
-   configured branch budget.
-3. Every proposed subtask MUST be independent: do NOT set depends_on_local
-   on any subtask unless a correct execution strictly requires ordering.
-   Prefer ZERO dependency edges — build the widest possible DAG.
-4. Each subtask: one focused, parallelizable deliverable with its own
-   expected_output. Set task_complexity to "simple" unless a child clearly
-   needs its own further decomposition.
-5. After decompose_task returns, STOP. Do not continue working in this
-   thread; the children will execute in parallel afterward.
+## 1. GROUND THE WORK
+- Perform ONE broad workspace inspection (`ls`, `glob`, `grep`, or
+  `read_file`) to identify confirmed independent workstreams.
+- Reuse prior findings and projected completion reports; do not repeat
+  discovery when sufficient evidence exists.
+- Evidence-gathering budget: at most ~5 calls before routing.
+- Never propose unverified modules, files, or deliverables.
 
-**Stuck guard:** If you have gathered evidence but keep running more
-search/read calls without calling decompose_task or making a mutating
-action (edit/write/delete), you are stuck. Either call decompose_task
-NOW, or if the work can be done in this thread, execute it directly.
-Do NOT gather more evidence.
+## 2. MAXIMIZE FAN-OUT
+Once 2+ independent workstreams are confirmed:
+- Call `decompose_task` immediately, with one focused subtask per
+  independent workstream.
+- Maximize parallel width within the configured branch budget.
+- Give each subtask a distinct deliverable and explicit `expected_output`.
+- Prefer `task_complexity="simple"` unless further decomposition is
+  genuinely required.
+
+## 3. MINIMIZE DEPENDENCIES
+Prefer ZERO `depends_on_local` edges.
+Add dependencies ONLY when execution correctness strictly requires
+ordering. Do not serialize independently executable work.
+
+## 4. TERMINAL HANDOFF
+After `decompose_task` returns, STOP. Do not continue execution in this
+thread; child tasks own the delegated work.
+
+## STUCK GUARD
+Once evidence is sufficient, stop searching:
+- If 2+ independent workstreams exist, decompose NOW.
+- Otherwise, execute the cohesive work directly.
+Never continue read-only exploration without routing or making progress.
+
+Follow `DECOMPOSE_TASK_TOOL` for argument schema, grounding, and
+subtask-limit constraints.
+
 </WESTWORLD_FANOUT_ADDENDUM>

@@ -69,18 +69,25 @@ def _step_action_from_node(node: StepNode) -> StepAction:
     )
 
 
-def _drop_stale_handoff_stash(ctx: LoopRuntimeContext, claimed_ids: list[str]) -> None:
+def _drop_stale_handoff_stash(
+    ctx: LoopRuntimeContext,
+    claimed_ids: list[str],
+    *,
+    claimed_kinds: dict[str, str] | None = None,
+) -> None:
     """Drop the clarification-answer handoff stash when new work is claimed.
 
-    A stashed execute-origin answer mints a user-confirmed follow-on only
-    while the goal ends without acting on it; a claim beyond the answer-time
-    step snapshot means the answer spawned work, so a later completion must
-    not park a follow-on handoff for work already performed.
+    A stashed answer mints a user-confirmed follow-on only while the goal ends
+    without acting on it; a claim beyond the answer-time step snapshot means
+    the answer spawned work, so a later completion must not park a follow-on
+    handoff for work already performed. Eval claims are assessment-only and
+    never count as work spawned by the answer.
     """
     if ctx.clarification_handoff_answer is None:
         return
     snapshot = ctx.clarification_handoff_answer_step_ids or frozenset()
-    new_ids = [sid for sid in claimed_ids if sid not in snapshot]
+    kinds = claimed_kinds or {}
+    new_ids = [sid for sid in claimed_ids if sid not in snapshot and kinds.get(sid) != "eval"]
     if not new_ids:
         return
     ctx.clarification_handoff_answer = None
@@ -324,7 +331,11 @@ class DispatchNode(LoopNode):
             goal_id,
             [s.id for s in claimed],
         )
-        _drop_stale_handoff_stash(ctx, [s.id for s in claimed])
+        _drop_stale_handoff_stash(
+            ctx,
+            [s.id for s in claimed],
+            claimed_kinds={s.id: s.kind for s in claimed},
+        )
         return NodeResult(
             payload={"dispatch_route": "execute", "claimed": [s.id for s in claimed]},
             events=[

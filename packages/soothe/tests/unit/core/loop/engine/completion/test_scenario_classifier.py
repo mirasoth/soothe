@@ -108,7 +108,7 @@ def test_heuristic_ambiguous_returns_none() -> None:
         "evidence_volume": 5000,
     }
     result = _heuristic_classify("refactor the module", "agentic", summary)
-    assert result is None  # caller activates scratchpad self-classification
+    assert result is None  # caller falls back to custom classification
 
 
 # ── _extract_execution_summary tests ───────────────────────────────────

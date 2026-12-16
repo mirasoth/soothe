@@ -213,7 +213,6 @@ class GraphPromptWrapper:
         user_goal: str,
         workspace: str | None = None,
         agent_instructions_max_chars: int = 8000,
-        scratchpad_mode: bool = False,
     ) -> str:
         """Delegate to synthesis_projection.render_synthesis_system_prompt."""
         from soothe.sloop.engine.completion.synthesis_projection import (
@@ -225,7 +224,6 @@ class GraphPromptWrapper:
             user_goal=user_goal,
             workspace=workspace,
             agent_instructions_max_chars=agent_instructions_max_chars,
-            scratchpad_mode=scratchpad_mode,
         )
 
     def _normalize_user_query(self, goal: str | None) -> str:

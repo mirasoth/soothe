@@ -7,6 +7,7 @@ import logging
 import random
 import time
 import traceback
+from collections import deque
 from collections.abc import AsyncGenerator, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -107,9 +108,12 @@ from soothe.sloop.engine.execute.step_wave_types import (
 )
 from soothe.sloop.engine.execute.stream_budget import (
     _IDENTICAL_REPEAT_EXEMPT,
+    _MAX_REPEAT_CYCLE_PERIOD,
+    ToolCallEntry,
     _ActStreamBudget,
     _stable_tool_args_key,
     budgeted_tool_call_count,
+    detect_repeat_cycle,
 )
 from soothe.sloop.engine.execute.thread_selection import _select_thread_for_step
 from soothe.sloop.engine.execute.tool_call_args import (
@@ -4151,14 +4155,12 @@ class Executor:
         watchdog_seconds = self._idle_deadline(dispatch_attempt)
         last_progress_at = time.perf_counter()
 
-        # Degenerate-repetition circuit breaker: tracks consecutive identical
-        # tool calls within a single Act stream. When the same tool is invoked
-        # with the same arguments N times in a row (heartbeat-sentinel recovery
-        # re-emitting the same call, model stuck in a repetition attractor),
-        # the stream is stopped to prevent wasted compute.
-        last_tool_signature: tuple[str, tuple[tuple[str, str], ...]] | None = None
-        last_tool_args: dict[str, Any] | None = None
-        identical_repeat_count = 0
+        # Degenerate-repetition circuit breaker: stops the Act stream when
+        # recent tool calls form a repeating cycle (N identical calls in a row,
+        # or an oscillation between a few distinct calls).
+        repeat_history: deque[ToolCallEntry] = deque(
+            maxlen=_MAX_REPEAT_CYCLE_PERIOD * DEFAULT_IDENTICAL_TOOL_CALL_THRESHOLD
+        )
 
         # Unanswered tool-call ids: queued by AI messages, removed by their
         # answering ToolMessage. Snapshotted onto the budget when the stream
@@ -4224,9 +4226,6 @@ class Executor:
             nonlocal search_calls_shell_fallback
             nonlocal evidence_reads_total
             nonlocal last_progress_at
-            nonlocal last_tool_signature
-            nonlocal last_tool_args
-            nonlocal identical_repeat_count
             nonlocal latest_todos
 
             messages.append(msg)
@@ -4363,21 +4362,20 @@ class Executor:
                     return True
 
             if budget is not None and tool_name not in _IDENTICAL_REPEAT_EXEMPT and logged_args:
-                signature = (tool_name, _stable_tool_args_key(logged_args))
-                if signature == last_tool_signature and last_tool_args == logged_args:
-                    identical_repeat_count += 1
-                else:
-                    identical_repeat_count = 1
-                last_tool_signature = signature
-                last_tool_args = logged_args
-                if identical_repeat_count >= DEFAULT_IDENTICAL_TOOL_CALL_THRESHOLD:
+                repeat_history.append(
+                    (tool_name, _stable_tool_args_key(logged_args), dict(logged_args))
+                )
+                period = detect_repeat_cycle(
+                    repeat_history, threshold=DEFAULT_IDENTICAL_TOOL_CALL_THRESHOLD
+                )
+                if period:
                     budget.hit_identical_repeat = True
                     logger.warning(
-                        "Identical tool-call repeat breaker tripped: "
-                        "%s invoked %d consecutive time(s) with identical args "
-                        "(step=%s, tool#%d), stopping Act stream",
+                        "Tool-call repeat breaker tripped: %s repeated in a "
+                        "%d-call cycle %d time(s) (step=%s, tool#%d), stopping Act stream",
                         tool_name,
-                        identical_repeat_count,
+                        period,
+                        DEFAULT_IDENTICAL_TOOL_CALL_THRESHOLD,
                         step_id or "?",
                         tool_call_count,
                     )

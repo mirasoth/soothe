@@ -104,5 +104,6 @@ class CoverageVerdict(BaseModel):
 
     complete: bool
     reasoning: str = ""
+    acknowledged_human_directives: list[str] = Field(default_factory=list)
     remaining_subtasks: list[ProposedSubtask] = Field(default_factory=list)
     pending_clarification: CoverageClarification | None = None

@@ -1,8 +1,12 @@
 <CONTEXT_PRESSURE_SPLIT_HINT>
-## Context pressure is high
+Context pressure is HIGH. Check whether remaining work has independent,
+separable parts.
 
-This thread is consuming most of its context window. If the remaining work
-has independent parts, call decompose_task now — child threads start with
-fresh contexts, which is cheaper than compacting this thread and losing
-evidence. Otherwise finish the current deliverable here.
+- If yes, call `decompose_task` NOW to delegate them to fresh-context
+  child threads and preserve the current thread's evidence.
+- If no, finish the current deliverable here.
+
+Prefer decomposition over context compaction when it reduces context loss
+and overall execution cost. Do not split work that is inherently dependent
+or cannot be delegated independently.
 </CONTEXT_PRESSURE_SPLIT_HINT>

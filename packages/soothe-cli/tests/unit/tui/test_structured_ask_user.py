@@ -53,6 +53,15 @@ class _WidgetApp(App[None]):
         yield self._widget
 
 
+class _CoordinatorApp(_WidgetApp):
+    """Harness with a focus coordinator, as the real TUI app has."""
+
+    def on_mount(self) -> None:
+        from soothe_cli.tui.focus import FocusCoordinator
+
+        self._focus_coordinator = FocusCoordinator(self)
+
+
 class _StreamLayoutApp(App[None]):
     """Harness replicating the real app layout (#chat scroll → #messages stream).
 
@@ -440,6 +449,30 @@ async def test_last_answer_auto_opens_submit_review() -> None:
         assert w._submit_review_open is True
         # Enter again finalizes.
         w.action_confirm()
+        await pilot.pause()
+        assert w._submitted is True
+
+
+@pytest.mark.asyncio
+async def test_review_enter_submits_after_custom_input_answer() -> None:
+    """Enter on the recap submits even when the custom input had focus."""
+    app = _CoordinatorApp(_make_widget(questions=_questions(1)))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        w = pilot.app.query_one("#test-widget", StructuredAskUserWidget)
+        w.action_next_option()
+        w.action_next_option()
+        w.action_next_option()
+        await pilot.pause()
+        assert w._custom_input is not None
+        w._custom_input.focus()
+        await pilot.pause()
+        w._custom_input.value = "My custom answer"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert w._submit_review_open is True
+        assert w._submitted is False
+        await pilot.press("enter")
         await pilot.pause()
         assert w._submitted is True
 

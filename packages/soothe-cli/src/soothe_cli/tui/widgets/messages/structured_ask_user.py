@@ -1397,9 +1397,12 @@ class StructuredAskUserWidget(Vertical):
         # Custom row (only when allow_custom)
         if self._allow_custom:
             self._update_custom_row_highlight(custom_idx)
-        # Enable custom input only when custom row is highlighted
+        # Enable custom input only when custom row is highlighted; the review
+        # recap owns the keyboard, so no inline input stays focusable there.
         if self._custom_input is not None:
-            self._custom_input.disabled = self._highlighted != custom_idx
+            self._custom_input.disabled = (
+                self._submit_review_open or self._highlighted != custom_idx
+            )
         # Show the custom-empty hint when the custom row is highlighted but
         # the input has no text.
         if self._allow_custom:
@@ -1466,7 +1469,9 @@ class StructuredAskUserWidget(Vertical):
         """Enable the comment input when Refine/Edit is highlighted."""
         if self._comment_input is None or self._comment_option_index is None:
             return
-        self._comment_input.disabled = self._highlighted != self._comment_option_index
+        self._comment_input.disabled = (
+            self._submit_review_open or self._highlighted != self._comment_option_index
+        )
 
     # ── Inline-input helpers (shared by custom + comment) ───────────
 
@@ -1662,10 +1667,15 @@ class StructuredAskUserWidget(Vertical):
             pass
         self._refresh_title()
         self._set_enter_hint_text("← Enter to confirm")
+        # Enter must reach this card's binding: an inline input still holding
+        # focus would swallow it as Input.Submitted and re-open the recap.
+        self._update_option_highlight()
+        self._refocus_self_no_scroll()
 
     def _close_submit_review(self) -> None:
         self._submit_review_open = False
         self.remove_class("is-reviewing")
+        self._update_option_highlight()
         try:
             recap_box = self.query_one("#saq-recap-box", Vertical)
             for child in list(recap_box.children):
@@ -1906,7 +1916,6 @@ class StructuredAskUserWidget(Vertical):
                     break
         else:
             self._open_submit_review()
-            self._schedule_focus(self)
 
     def action_abandon(self) -> None:
         if self._submitted:
@@ -2082,9 +2091,11 @@ class StructuredAskUserWidget(Vertical):
                             self._current_q = next_q
                             self._update_question_display()
                             break
+                    # Switching questions may disable this input; keep the
+                    # keyboard on the card.
+                    self._schedule_focus(self)
                 else:
                     self._open_submit_review()
-                self._schedule_focus(self)
             event.stop()
 
     def _finalize_degraded(self) -> None:
