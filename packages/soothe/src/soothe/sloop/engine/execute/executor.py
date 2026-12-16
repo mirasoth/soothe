@@ -17,7 +17,10 @@ from langgraph.types import Command, Interrupt
 
 # Import registry directly (removed ToolConcurrencyMiddleware from stack)
 from soothe_nano.middleware.tool_call_args_registry import init_tool_call_args_registry
-from soothe_nano.middleware.tool_optimization import get_tool_reuse_metrics_snapshot
+from soothe_nano.middleware.tool_optimization import (
+    get_tool_reuse_metrics_snapshot,
+    init_tool_reuse_scope,
+)
 from soothe_nano.protocols.routing import TaskComplexity
 from soothe_nano.tools.metadata import get_outcome_type
 from soothe_nano.utils.text_preview import (
@@ -2980,6 +2983,11 @@ class Executor:
                     reuse_prior_thread=reuse,
                 )
                 loop_state.step_thread_ids[step.id] = fork_thread_id
+
+            # A re-dispatch can reuse this thread, so drop the tool-optimization
+            # state it left behind — otherwise the dedup cache and read-thrash
+            # streak serve the prior attempt's lookups.
+            init_tool_reuse_scope(f"{fork_thread_id}:")
 
             configurable: dict[str, Any] = {
                 "thread_id": fork_thread_id,
