@@ -81,9 +81,6 @@ class SootheApp(
     """Disable Textual's built-in command palette in favor of the custom slash
     command system."""
 
-    SCROLL_SENSITIVITY_Y = 1.0
-    """Vertical scroll speed (reduced from Textual default for finer control)."""
-
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("escape", "dismiss_ui", "Dismiss", show=False, priority=True),
         Binding(
@@ -182,6 +179,11 @@ class SootheApp(
     ) -> None:
         """Initialize the Textual application (daemon-backed execution only)."""
         super().__init__(**kwargs)
+
+        # Wheel/trackpad step in terminal rows. Textual reads this instance
+        # attribute for pointer scrolling; its 2.0 default is too slow for
+        # long transcripts, and the class-level constant is not consumed.
+        self.scroll_sensitivity_y: float = 5.0
 
         self._register_custom_themes()
 
