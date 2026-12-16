@@ -17,6 +17,7 @@ from soothe_cli.display.card import (
 )
 from soothe_cli.display.error_text import condense_error_text
 from soothe_cli.display.markdown_theme import ThemedMarkdownRenderer, resolve_markdown_theme_parts
+from soothe_cli.display.tool_display import display_width
 from soothe_cli.settings import get_glyphs
 from soothe_cli.tui.widgets.clipboard import screen_has_text_selection
 
@@ -51,7 +52,7 @@ class _ReasonBranchBody(Static):
 
 
 class _ReasonChevron(Static):
-    """Title-row chevron marking the branch state (`▶` collapsed, `▼` expanded)."""
+    """Left-edge chevron marking the branch state (`▶` collapsed, `▼` expanded)."""
 
     DEFAULT_CSS = """
     _ReasonChevron {
@@ -84,7 +85,7 @@ class CognitionReasonMessage(Vertical):
     the card title (the displayed cognition report content) or the
     expanded branch body (the agent message itself) toggles the branch
     between collapsed and expanded, so a very long agent message
-    collapses with one click; the title-row chevron (``▶`` collapsed,
+    collapses with one click; the left-edge chevron (``▶`` collapsed,
     ``▼`` expanded) reflects the state.
     """
 
@@ -120,9 +121,10 @@ class CognitionReasonMessage(Vertical):
 
     CognitionReasonMessage .cognition-plan-chevron {
         height: auto;
-        margin: 0;
+        margin: 0 1 0 0;
         padding: 0;
         width: auto;
+        color: $text-muted;
     }
 
     CognitionReasonMessage .cognition-plan-branch {
@@ -196,8 +198,14 @@ class CognitionReasonMessage(Vertical):
         """True when the card carries a last agent message to expand."""
         return bool(self._last_agent_message)
 
+    def _chevron_indent(self) -> int:
+        """Display width of the left-edge chevron column, including its gap."""
+        if not self._branch_collapsible():
+            return 0
+        return display_width(get_glyphs().expand) + 1
+
     def _branch_chevron(self) -> str:
-        """Title-row chevron marking the branch state: `▶` collapsed, `▼` expanded.
+        """Left-edge chevron marking the branch state: `▶` collapsed, `▼` expanded.
 
         Empty when the card has no branch — the same predicate the click
         handler uses, so the marker never advertises a toggle that does
@@ -207,16 +215,6 @@ class CognitionReasonMessage(Vertical):
             return ""
         g = get_glyphs()
         return g.collapse if self._branch_expanded else g.expand
-
-    def _plan_header_content(self) -> Content:
-        """Build the header Content (prefix glyph + plain body).
-
-        Kept for backward compatibility with tests that inspect the header
-        content directly. The live widget renders the body as Markdown in
-        :meth:`_render_body`; this method returns the plain-text equivalent.
-        """
-        body = self._plan_body_text()
-        return _assemble_card_header(self, body, status=self._status)
 
     def _get_theme_parts(self) -> tuple[Any, Any, str]:
         """Resolve and cache markdown theme parts for repeated renders."""
@@ -262,14 +260,14 @@ class CognitionReasonMessage(Vertical):
     def _render_branch_plain(self) -> Content:
         """Branch body: plain-space indent per line, gray secondary tone.
 
-        Every line is indented to the card body column (aligned with the
-        right side of the card prefix dot, via :func:`_card_item_indent`)
-        and styled with the muted gray tone used by the step-completed
-        footer line, so the expanded content reads as one continuous
+        Every line is indented to the card body column (the left-edge chevron
+        plus the card prefix dot, via :func:`_card_item_indent`) and styled
+        with the muted gray tone used by the step-completed footer line,
+        so the expanded content reads as one continuous
         secondary text block, distinct from the foreground title summary.
         A leading blank line separates the branch from the title row.
         """
-        indent = _card_item_indent()
+        indent = _card_item_indent(self._chevron_indent())
         parts: list[object] = [Content.styled("", theme.SECONDARY_TEXT_STYLE)]
         for ln in self._last_agent_message.splitlines():
             parts.append("\n")
@@ -282,7 +280,7 @@ class CognitionReasonMessage(Vertical):
         self._dot_widget.update(_card_dot_prefix_content(self, self._status))
 
     def _refresh_chevron(self) -> None:
-        """Repaint the title-row chevron to match the branch state."""
+        """Repaint the left-edge chevron to match the branch state."""
         if self._chevron_widget is None:
             return
         chevron = self._branch_chevron()
@@ -336,7 +334,7 @@ class CognitionReasonMessage(Vertical):
         if not self._branch_collapsible():
             return
         self._branch_expanded = not self._branch_expanded
-        # The title row carries the chevron — repaint it first so the marker
+        # The left edge carries the chevron — repaint it first so the marker
         # never lags the branch visibility change.
         self._refresh_chevron()
         self._refresh_branch_visibility()
@@ -354,14 +352,14 @@ class CognitionReasonMessage(Vertical):
         self._refresh_branch_visibility()
 
     def compose(self) -> ComposeResult:
-        """Compose prefix glyph, markdown body, chevron, and branch rows."""
+        """Compose left-edge chevron, prefix glyph, markdown body, and branch rows."""
         with Horizontal(classes="cognition-plan-row"):
+            yield _ReasonChevron(
+                "", markup=False, classes="cognition-plan-chevron", id="cognition-plan-chevron"
+            )
             yield Static("", classes="cognition-plan-dot", id="cognition-plan-dot")
             yield _ReasonMarkdownBody(
                 "", markup=False, classes="cognition-plan-header", id="cognition-plan-header"
-            )
-            yield _ReasonChevron(
-                "", markup=False, classes="cognition-plan-chevron", id="cognition-plan-chevron"
             )
         yield _ReasonBranchBody(
             "", markup=False, classes="cognition-plan-branch", id="cognition-plan-branch"
