@@ -10,9 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Keep human clarification answers authoritative across the resume boundary, coverage audit, and follow-on handoff: persist the Q&A in a graph channel, require `coverage_verdict(complete=true)` to acknowledge every human directive, and stop expiring the follow-on stash on assessment-only Eval claims.
+- Stop execute steps whose tool calls repeat a fixed cycle, not only back-to-back duplicates.
+- Spare in-flight tool calls from the execute no-progress watchdog so legitimately long commands are not cut at `dispatch_idle_seconds`.
+- Hold the per-step tool budget across continuation hops and action retries so a step cannot refill its cap by re-entering the stream.
+- Enforce `max_subagent_tasks_per_wave` exactly and track declared zero-argument tool calls in the repeat breaker.
+- Reset tool-optimization scope at execute-step start so a re-dispatched step cannot serve the prior attempt's cached lookups.
+- Raise the `soothe-nano` floor to 2.2.0: lookup reuse, thrash guidance and duplicate-lookup blocking now fire under concurrent tool calls.
 
 ### Changed
 
+- Steer goal completion to synthesis when the tool-call repeat breaker trips, mirroring the subagent-cap gate.
 - Speed up mouse wheel and trackpad scrolling in the TUI transcript to 5 rows per notch.
 - Trigger coverage audits from structured close-report, step and monitor evidence instead of intake complexity labels, skipping audits when a high-confidence completion verdict and clean close reports agree.
 
