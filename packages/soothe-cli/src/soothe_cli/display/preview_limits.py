@@ -18,7 +18,7 @@ STEP_CARD_FILE_EDIT_PREVIEW_COUNT: Final[int] = 5
 # The budget counts *rendered rows* (after width-aware wrapping): the pane
 # renders the latest this many rows verbatim (no bullet prefix, no per-line
 # character cap) and drops older rows as reasoning grows.
-STEP_CARD_REASONING_PREVIEW_LINES: Final[int] = 15
+STEP_CARD_REASONING_PREVIEW_LINES: Final[int] = 10
 
 # --- Step card activity panes (embedded windows, not a nested tree) ---
 # Panes always stack vertically in one column (todo → thinking → tools →
