@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Persist finished step outcomes when a wave parks for a clarification, so the resumed wave does not re-run completed siblings from scratch.
+
 ## [v1.5.0] - 2026-12-16
 
 ### Fixed
