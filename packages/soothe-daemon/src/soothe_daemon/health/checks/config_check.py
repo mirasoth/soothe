@@ -1,8 +1,18 @@
 """Configuration health check implementation."""
 
+import os
 from pathlib import Path
 
 from soothe.config import SOOTHE_HOME, SootheConfig
+from soothe.config.env_contract import (
+    CLASSIFIER_ENABLED_ENV,
+    EMBEDDING_DIMS_ENV,
+    EMBEDDING_MODEL_ENV,
+    IMPLICIT_PROVIDER_ENV,
+    PROVIDER_ENV_PREFIX,
+    ROLE_ENV_KEYS,
+    TYPESAFE_ENV_KEYS,
+)
 
 from soothe_daemon.health.formatters import aggregate_status
 from soothe_daemon.health.models import CategoryResult, CheckResult, CheckStatus
@@ -173,6 +183,161 @@ def _check_soothe_home() -> CheckResult:
     )
 
 
+def _spec_provider(spec: str) -> str:
+    """Return the provider part of a `provider:model` spec."""
+    return spec.split(":", 1)[0] if ":" in spec else spec
+
+
+def _check_provider_references(config: SootheConfig | None) -> CheckResult:
+    """Report model specs that reference providers which are not configured."""
+    if config is None:
+        return CheckResult(
+            name="provider_references",
+            status=CheckStatus.SKIPPED,
+            message="Skipped (no config loaded)",
+        )
+
+    provider_names = {p.name for p in config.providers}
+    if not provider_names:
+        return CheckResult(
+            name="provider_references",
+            status=CheckStatus.WARNING,
+            message="No providers configured; model specs fall back to litellm environment defaults",
+            details={
+                "remediation": (
+                    "Set OPENAI_API_KEY / ANTHROPIC_API_KEY, declare SOOTHE_PROVIDER_<NAME>__*, "
+                    "or add a providers block to the YAML config"
+                )
+            },
+        )
+
+    role_offenders: list[str] = []
+    for role in ("default", "think", "fast", "image", "ocr"):
+        spec = getattr(config.router, role, None)
+        if not spec:
+            continue
+        for single in (part.strip() for part in str(spec).split(";")):
+            if single and _spec_provider(single) not in provider_names:
+                role_offenders.append(f"router.{role}={single}")
+
+    embedding_spec = config.embedding_model
+    embedding_unresolved = _spec_provider(embedding_spec) not in provider_names
+
+    if role_offenders:
+        return CheckResult(
+            name="provider_references",
+            status=CheckStatus.ERROR,
+            message=f"Model spec(s) reference unconfigured providers: {', '.join(role_offenders)}",
+            details={
+                "specs": role_offenders,
+                "available_providers": sorted(provider_names),
+                "remediation": (
+                    "Add the provider, fix the spec, or set "
+                    f"{IMPLICIT_PROVIDER_ENV}=1 to keep the implicit litellm fallback"
+                ),
+            },
+        )
+
+    if embedding_unresolved:
+        return CheckResult(
+            name="provider_references",
+            status=CheckStatus.WARNING,
+            message=f"Embedding spec {embedding_spec} references an unconfigured provider",
+            details={
+                "embedding_model": embedding_spec,
+                "available_providers": sorted(provider_names),
+                "remediation": (
+                    "Set SOOTHE_EMBEDDING_MODEL / SOOTHE_EMBEDDING_DIMENSIONS, or add the "
+                    "provider to the YAML config; embedding calls will fail until then"
+                ),
+            },
+        )
+
+    return CheckResult(
+        name="provider_references",
+        status=CheckStatus.OK,
+        message="All model specs reference configured providers",
+        details={"providers": sorted(provider_names)},
+    )
+
+
+def _check_classifier_backend(config: SootheConfig | None) -> CheckResult:
+    """Report whether the classifier backend is enabled and resolvable."""
+    if config is None:
+        return CheckResult(
+            name="classifier_backend",
+            status=CheckStatus.SKIPPED,
+            message="Skipped (no config loaded)",
+        )
+
+    if not config.classifier.enabled:
+        return CheckResult(
+            name="classifier_backend",
+            status=CheckStatus.OK,
+            message="Classifier disabled",
+        )
+
+    resolved = config.classifier_provider_kwargs()
+    if resolved is None:
+        return CheckResult(
+            name="classifier_backend",
+            status=CheckStatus.WARNING,
+            message=f"Classifier enabled but provider '{config.classifier.provider}' is not configured",
+            details={
+                "remediation": (
+                    "Add a provider_type: typesafe entry and point classifier.provider at it, or set "
+                    f"TYPESAFE_API_KEY with {CLASSIFIER_ENABLED_ENV}=true"
+                )
+            },
+        )
+
+    _provider_type, kwargs = resolved
+    return CheckResult(
+        name="classifier_backend",
+        status=CheckStatus.OK,
+        message=f"Classifier backend ready: {config.classifier.provider}",
+        details={
+            "model": kwargs.get("model"),
+            "base_url": kwargs.get("base_url"),
+            "timeout": kwargs.get("timeout"),
+        },
+    )
+
+
+def _check_env_contract_keys(config: SootheConfig | None) -> CheckResult:
+    """List environment-contract keys in effect for this process."""
+    if config is None:
+        return CheckResult(
+            name="env_contract_keys",
+            status=CheckStatus.SKIPPED,
+            message="Skipped (no config loaded)",
+        )
+
+    known = set(ROLE_ENV_KEYS.values()) | {
+        EMBEDDING_MODEL_ENV,
+        EMBEDDING_DIMS_ENV,
+        CLASSIFIER_ENABLED_ENV,
+        IMPLICIT_PROVIDER_ENV,
+        *TYPESAFE_ENV_KEYS,
+    }
+    keys = sorted(key for key in os.environ if key in known or key.startswith(PROVIDER_ENV_PREFIX))
+    if not keys:
+        return CheckResult(
+            name="env_contract_keys",
+            status=CheckStatus.OK,
+            message="No environment-contract keys set",
+        )
+    return CheckResult(
+        name="env_contract_keys",
+        status=CheckStatus.OK,
+        message=f"{len(keys)} environment-contract key(s) set (YAML blocks take precedence)",
+        details={
+            "keys": keys,
+            "note": "A key is ignored when the YAML config already defines the matching block",
+        },
+    )
+
+
 async def check_config(config: SootheConfig | None = None) -> CategoryResult:
     """Check configuration format and values.
 
@@ -186,6 +351,9 @@ async def check_config(config: SootheConfig | None = None) -> CategoryResult:
         _check_config_file(config),
         _check_env_vars_resolved(config),
         _check_default_model(config),
+        _check_provider_references(config),
+        _check_classifier_backend(config),
+        _check_env_contract_keys(config),
         _check_soothe_home(),
     ]
 
