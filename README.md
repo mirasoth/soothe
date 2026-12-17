@@ -85,6 +85,33 @@ Or open the interactive TUI:
 soothe                 # Textual TUI — slash commands, live step cards, plan panel
 ```
 
+### Minimal environment configuration
+
+Soothe runs with **no YAML config at all**. Three variables are enough for a real turn:
+
+```bash
+export OPENAI_API_KEY=sk-...                        # required
+export OPENAI_BASE_URL=https://your-endpoint/v1     # OpenAI-compatible endpoint
+export SOOTHE_MODEL=openai:your-model               # required unless the endpoint serves gpt-4o-mini
+soothed start --foreground
+```
+
+`OPENAI_API_KEY` alone starts the daemon, but the built-in default router targets `openai:gpt-4o-mini` — set `SOOTHE_MODEL` when your endpoint does not serve it.
+
+Add only what you actually use:
+
+| Need | Variables |
+|------|-----------|
+| Role models | `SOOTHE_MODEL_FAST`, `SOOTHE_MODEL_THINK`, `SOOTHE_MODEL_IMAGE`, `SOOTHE_MODEL_OCR` (`SOOTHE_MODEL` is required alongside them) |
+| Embeddings / vector memory | `SOOTHE_EMBEDDING_MODEL` + `SOOTHE_EMBEDDING_DIMENSIONS` (both required together) |
+| Extra providers | `SOOTHE_PROVIDER_<NAME>__{TYPE,API_KEY,BASE_URL,MODELS,STREAMING,MAX_TOKENS,STREAM_TIMEOUT}` |
+| Classifier backend | `SOOTHE_CLASSIFIER__ENABLED=true` + `TYPESAFE_API_KEY` (optional `TYPESAFE_BASE_URL`, `TYPESAFE_MODEL`) |
+| Anthropic | `ANTHROPIC_API_KEY` |
+
+YAML wins: when `~/.soothe/config/nano.yml` or `soothe.yml` defines a block, the matching env key is ignored and logged. A role spec that names an unconfigured provider fails at startup; `SOOTHE_ALLOW_IMPLICIT_PROVIDER=1` restores the implicit fallback.
+
+📖 **[Environment variables](docs/wiki/configuration-guide/environment-variables.md)** — full contract, JSON blobs, daemon vars.
+
 ### Autonomous goals (Autopilot)
 
 Submit a long-running, rail-governed goal via the `/autopilot` slash command —

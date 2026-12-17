@@ -15,7 +15,7 @@ How Soothe consumes environment variables — the distinct mechanisms, what actu
 
 Soothe reads the environment in several ways. Mixing them up is the most common config mistake:
 
-1. **Zero-config provider keys** — with no YAML and empty `providers`, Soothe synthesizes a provider from `OPENAI_API_KEY` / `OPENAI_BASE_URL` or `ANTHROPIC_API_KEY` (see `SootheConfig._bootstrap_providers_from_env`).
+1. **Env contract keys** — with no YAML, Soothe synthesizes providers, role models, embeddings, and the classifier backend from `OPENAI_*` / `ANTHROPIC_*` / `SOOTHE_MODEL*` / `SOOTHE_EMBEDDING_*` / `SOOTHE_PROVIDER_*` / `TYPESAFE_*` (see `soothe.config.env_contract`). Gap-fill only: a block the YAML defines is never overridden.
 
 2. **Top-level `SOOTHE_*` overrides** — Pydantic `BaseSettings` with `env_prefix="SOOTHE_"` maps env vars onto **top-level** `SootheConfig` fields (`debug`, `active_router_profile`, etc.).
 
@@ -45,7 +45,7 @@ Bootstrap creates provider `openai` and applies the built-in **default** router 
 export OPENAI_API_KEY=sk-...
 export OPENAI_BASE_URL="https://your-provider-endpoint/v1"
 export SOOTHE_ROUTER_PROFILES='[{"name":"default","router":{"default":"openai:qwen3.7-plus","fast":"openai:qwen3.7-plus","think":"openai:qwen3.7-plus"}}]'
-export SOOTHE_EMBEDDING_PROFILE='[{"model_role":"openai:text-embedding-3-small","embedding_dims":1536}]'
+export SOOTHE_EMBEDDING_PROFILE='{"model_role":"openai:text-embedding-3-small","embedding_dims":1536}'
 ```
 
 Provider bootstrap names the provider `openai`; router targets must use the `openai:` prefix (e.g. `openai:qwen3.7-plus`), unless you define a named provider via `SOOTHE_PROVIDERS` JSON.
@@ -56,7 +56,29 @@ Provider bootstrap names the provider `openai`; router targets must use the `ope
 export ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-To change the default model without YAML, set `SOOTHE_ROUTER_PROFILES` (JSON) — see [Router overrides](#router-overrides-env-only) below. `SOOTHE_ROUTER_DEFAULT` does **not** work.
+To change the default model without YAML, use the role variables below — `SOOTHE_ROUTER_DEFAULT` does **not** exist.
+
+### Env contract keys
+
+Gap-fill only — **YAML wins**: a key is ignored when the YAML config already defines the matching block, and the shadowed key is logged at startup.
+
+| Purpose | Variables | Notes |
+|---------|-----------|-------|
+| Role models | `SOOTHE_MODEL`, `SOOTHE_MODEL_FAST`, `SOOTHE_MODEL_THINK`, `SOOTHE_MODEL_IMAGE`, `SOOTHE_MODEL_OCR` | `provider:model`; `;`-separated pools allowed. `SOOTHE_MODEL` is required whenever any role variable is set |
+| Embedding | `SOOTHE_EMBEDDING_MODEL`, `SOOTHE_EMBEDDING_DIMENSIONS` | The width is required and never guessed. `SOOTHE_EMBEDDING_DIMS` maps to the removed top-level key and fails loudly |
+| Providers | `SOOTHE_PROVIDER_<NAME>__{TYPE,API_KEY,BASE_URL,MODELS,STREAMING,MAX_TOKENS,STREAM_TIMEOUT,MODEL,TIMEOUT_SECONDS,MAX_STATES_PER_REQUEST}` | Unknown field suffixes and invalid names fail loudly |
+| Classifier | `SOOTHE_CLASSIFIER__ENABLED=true` plus `TYPESAFE_API_KEY` (optional `TYPESAFE_BASE_URL`, `TYPESAFE_MODEL`, `TYPESAFE_TIMEOUT_SECONDS`, `TYPESAFE_MAX_STATES`) | Explicit opt-in — a present key alone never enables the classifier |
+
+```bash
+export OPENAI_API_KEY=sk-...
+export OPENAI_BASE_URL="https://your-provider-endpoint/v1"
+export SOOTHE_MODEL=openai:qwen3.7-plus
+export SOOTHE_MODEL_FAST=openai:qwen3.7-plus
+export SOOTHE_EMBEDDING_MODEL=openai:text-embedding-3-small
+export SOOTHE_EMBEDDING_DIMENSIONS=1536
+```
+
+**Provider references fail loudly.** When providers are configured explicitly (a YAML `providers` block or `SOOTHE_PROVIDER_*`) and the active router profile names a provider that does not exist, config load aborts instead of silently falling back to litellm defaults. Set `SOOTHE_ALLOW_IMPLICIT_PROVIDER=1` to keep the implicit fallback. `soothed doctor` reports unresolved role and embedding references.
 
 ## Top-Level `SOOTHE_*` (Agent Config)
 
@@ -73,7 +95,7 @@ export SOOTHE_DEBUG=true
 export SOOTHE_ACTIVE_ROUTER_PROFILE=production   # profile must exist in YAML or SOOTHE_ROUTER_PROFILES
 ```
 
-**Does not work via flat env vars:** nested paths such as `router.default`, `agent.loop.max_iterations`, `persistence.postgres_base_dsn`, `observability.langfuse.enabled`. Use JSON blobs, YAML, or CLI flags instead.
+**Does not work via flat env vars:** nested paths such as `router.default`, `agent.loop.max_iterations`, `persistence.postgres_base_dsn`, `observability.langfuse.enabled`. Use JSON blobs, YAML, or CLI flags instead. The env contract keys above are the exception — they are read explicitly by `soothe.config.env_contract`, not by Pydantic.
 
 ## JSON `SOOTHE_*` (Nested / List Fields)
 
@@ -83,7 +105,7 @@ Pydantic Settings accepts JSON for complex fields. Prefix is still `SOOTHE_`.
 |-------|---------|---------|
 | `providers` | `SOOTHE_PROVIDERS` | `'[{"name":"openai","api_key":"sk-..."}]'` |
 | `router_profiles` | `SOOTHE_ROUTER_PROFILES` | See [Router overrides](#router-overrides-env-only) |
-| `embedding_profile` | `SOOTHE_EMBEDDING_PROFILE` | `'[{"model_role":"openai:text-embedding-3-small","embedding_dims":1536}]'` |
+| `embedding_profile` | `SOOTHE_EMBEDDING_PROFILE` | `'{"model_role":"openai:text-embedding-3-small","embedding_dims":1536}'` (a single object, not a list) |
 | `persistence` | `SOOTHE_PERSISTENCE` | `'{"default_backend":"postgresql","postgres_base_dsn":"postgresql://..."}'` |
 | `vector_stores` | `SOOTHE_VECTOR_STORES` | `'[{"name":"pgvector","provider_type":"pgvector"}]'` |
 | `vector_store_router` | `SOOTHE_VECTOR_STORE_ROUTER` | `'{"default":"pgvector:soothe_default"}'` |
@@ -98,21 +120,21 @@ Quote carefully in shell and Helm values — single quotes around the JSON are s
 
 ### Router overrides (env-only)
 
-`router` on `SootheConfig` is **`init=False`**: it is computed from `router_profiles` + `active_router_profile`. Individual `SOOTHE_ROUTER_*` role vars are not applied.
+`router` on `SootheConfig` is **`init=False`**: it is computed from `router_profiles` + `active_router_profile`. Individual `SOOTHE_ROUTER_*` variables do not exist — use the `SOOTHE_MODEL*` contract keys (gap-fill, only when YAML defines no `router_profiles`) or replace `SOOTHE_ROUTER_PROFILES`.
 
 **Replace the profile list (no YAML):**
 
 ```bash
 # OpenAI-compatible via OPENAI_* bootstrap (provider name "openai")
 export SOOTHE_ROUTER_PROFILES='[{"name":"default","router":{"default":"openai:qwen3.7-plus","fast":"openai:qwen3.7-plus","think":"openai:qwen3.7-plus"}}]'
-export SOOTHE_EMBEDDING_PROFILE='[{"model_role":"openai:text-embedding-3-small","embedding_dims":1536}]'
+export SOOTHE_EMBEDDING_PROFILE='{"model_role":"openai:text-embedding-3-small","embedding_dims":1536}'
 ```
 
 Generic OpenAI example:
 
 ```bash
 export SOOTHE_ROUTER_PROFILES='[{"name":"default","router":{"default":"openai:gpt-4o","think":"openai:gpt-4o"}}]'
-export SOOTHE_EMBEDDING_PROFILE='[{"model_role":"openai:text-embedding-3-small","embedding_dims":1536}]'
+export SOOTHE_EMBEDDING_PROFILE='{"model_role":"openai:text-embedding-3-small","embedding_dims":1536}'
 ```
 
 **Switch a named profile** (profiles defined in YAML or via `SOOTHE_ROUTER_PROFILES`):
@@ -203,11 +225,13 @@ Agent config (JSON or YAML) for Docker path mapping:
 Resolution order, highest to lowest:
 
 1. **CLI args** (`--config`, `--debug`, daemon `--soothe-config`)
-2. **Top-level / JSON `SOOTHE_*` env vars**
-3. **YAML file** (with `${VAR}` already interpolated)
+2. **YAML file** (with `${VAR}` already interpolated)
+3. **Env contract + top-level / JSON `SOOTHE_*` env vars** — gap-fill only; a block the YAML defines wins
 4. **Pydantic model defaults** (+ zero-config provider bootstrap)
 
-After load, `_apply_active_router_profile` copies the selected profile into derived `router`, while `_apply_embedding_profile` resolves `embedding_model` and `embedding_dims` from `embedding_profile`. Env cannot patch individual router roles afterward unless you replace `SOOTHE_ROUTER_PROFILES` or edit YAML.
+YAML beats env because the YAML payload is passed as init kwargs, which outrank Pydantic's env source (verified per leaf key, nested fields included). One deliberate exception: `SOOTHE_ACTIVE_ROUTER_PROFILE` is read directly in `_apply_active_router_profile` and overrides the YAML profile selection.
+
+After load, `_apply_active_router_profile` copies the selected profile into derived `router`, while `_apply_embedding_profile` resolves `embedding_model` and `embedding_dims` from `embedding_profile`.
 
 ## Docker (Env-Only, No Config File)
 
@@ -217,7 +241,7 @@ After load, `_apply_active_router_profile` copies the selected profile into deri
 export OPENAI_API_KEY=sk-...
 export OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 export SOOTHE_ROUTER_PROFILES='[{"name":"default","router":{"default":"openai:qwen3.7-plus","fast":"openai:qwen3.7-plus","think":"openai:qwen3.7-plus"}}]'
-export SOOTHE_EMBEDDING_PROFILE='[{"model_role":"openai:text-embedding-3-small","embedding_dims":1536}]'
+export SOOTHE_EMBEDDING_PROFILE='{"model_role":"openai:text-embedding-3-small","embedding_dims":1536}'
 
 docker run --rm -d --name soothed \
   -p 8765:8765 \
@@ -258,7 +282,7 @@ export OPENAI_API_KEY=sk-...
 export OPENAI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 export CONTAINER_WS=/var/lib/soothe/workspaces
 export SOOTHE_ROUTER_PROFILES='[{"name":"default","router":{"default":"openai:qwen3.7-plus","fast":"openai:qwen3.7-plus","think":"openai:qwen3.7-plus"}}]'
-export SOOTHE_EMBEDDING_PROFILE='[{"model_role":"openai:text-embedding-3-small","embedding_dims":1536}]'
+export SOOTHE_EMBEDDING_PROFILE='{"model_role":"openai:text-embedding-3-small","embedding_dims":1536}'
 
 docker run --rm -d --name soothed \
   -p 8765:8765 \
@@ -355,7 +379,7 @@ smtp_password: "hunter2"
 
 1. Top-level field? Must match exactly (`SOOTHE_DEBUG`, not `SOOTHE_DEBUG_MODE`).
 2. Nested field? Use JSON (`SOOTHE_PERSISTENCE`, `SOOTHE_ROUTER_PROFILES`, `SOOTHE_EMBEDDING_PROFILE`) or YAML — not `SOOTHE_FOO_BAR_BAZ` dotted paths.
-3. Router model unchanged? `SOOTHE_ROUTER_DEFAULT` is ignored; use `SOOTHE_ROUTER_PROFILES` or YAML `router_profiles`.
+3. Router model unchanged? `SOOTHE_ROUTER_DEFAULT` does not exist; use `SOOTHE_MODEL` / `SOOTHE_MODEL_*` (ignored when YAML defines `router_profiles` — look for the startup "Env contract key(s) ignored" warning), `SOOTHE_ROUTER_PROFILES`, or YAML `router_profiles`.
 4. Daemon transport? Use `SOOTHE_DAEMON_*` with `__` nesting.
 5. Shell exported the var? `source ~/.zshrc` or restart the daemon container.
 

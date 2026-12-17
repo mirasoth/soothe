@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Snapshot each clarification-paused step segment as `StepNode.pause_executions` evidence, so the resumed segment's close assessment judges the accumulated work instead of only the answer echo (loop 9ed4: a 263-tool segment closed as "only an ask_user answer").
 - Assign stable stored directive ids to human clarification answers at write time, and keep the eval parent's `coverage_verdict` execution on the StepDAG across the `decomposed` transition, so audit rounds can see prior verdicts and what they spawned.
 - Let the coverage verdict declare `derived_from_step_ids` backlinks; commit them on continuation steps and render them in the audit envelope.
+- Run Soothe from environment variables alone: `SOOTHE_MODEL` / `SOOTHE_MODEL_*` role models, `SOOTHE_EMBEDDING_MODEL` + `SOOTHE_EMBEDDING_DIMENSIONS`, `SOOTHE_PROVIDER_<NAME>__*` providers, and an explicitly enabled `TYPESAFE_*` classifier backend are synthesized when no YAML config supplies them. YAML still wins — an env key is ignored, and logged, when the YAML defines the matching block.
+- Fail config load when an explicitly configured router role names a provider that is not configured, instead of silently falling back to litellm defaults (`SOOTHE_ALLOW_IMPLICIT_PROVIDER=1` opts out); `soothed doctor` now reports unresolved role/embedding references and the classifier backend state.
 
 ### Fixed
 
