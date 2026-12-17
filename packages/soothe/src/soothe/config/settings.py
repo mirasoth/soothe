@@ -19,6 +19,11 @@ from soothe.config.env import (
     _resolve_env,
     _resolve_provider_env,
 )
+from soothe.config.env_contract import (
+    apply_env_contract,
+    provider_entries_from_env,
+    validate_explicit_provider_refs,
+)
 from soothe.config.models import (
     AgentConfig,
     ClassifierConfig,
@@ -266,48 +271,21 @@ class SootheConfig(BaseSettings):
 
     @model_validator(mode="before")
     @classmethod
-    def _bootstrap_providers_from_env(cls, data: Any) -> Any:
-        """Synthesize providers from env when config lists none (zero-config bootstrap)."""
+    def _apply_env_contract(cls, data: Any) -> Any:
+        """Gap-fill providers, role models, embeddings, and classifier from env.
+
+        YAML wins: a block the payload already defines is never mutated, and
+        contract keys it shadows are logged. Explicit specs that reference an
+        unconfigured provider fail loudly. See
+        :mod:`soothe.config.env_contract`.
+        """
         if not isinstance(data, dict):
             return data
-        if data.get("providers"):
-            return data
-
-        openai_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
-        anthropic_key = (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
-        openai_base = (os.environ.get("OPENAI_BASE_URL") or "").strip() or None
-
-        if openai_key:
-            provider: dict[str, Any] = {
-                "name": "openai",
-                "provider_type": "openai",
-                "api_key": openai_key,
-            }
-            if openai_base:
-                provider["api_base_url"] = openai_base
-            data["providers"] = [provider]
-            _logger.info("No providers in config; using OPENAI_API_KEY from environment.")
-            return data
-
-        if anthropic_key:
-            data["providers"] = [
-                {
-                    "name": "anthropic",
-                    "provider_type": "anthropic",
-                    "api_key": anthropic_key,
-                }
-            ]
-            if not data.get("router_profiles"):
-                data["router_profiles"] = [
-                    {
-                        "name": "default",
-                        "router": {"default": "anthropic:claude-sonnet-4-20250514"},
-                    }
-                ]
-            _logger.info("No providers in config; using ANTHROPIC_API_KEY from environment.")
-            return data
-
-        return data
+        explicit_providers = bool(data.get("providers")) or bool(
+            provider_entries_from_env(os.environ)
+        )
+        data = apply_env_contract(data)
+        return validate_explicit_provider_refs(data, explicit_providers=explicit_providers)
 
     @model_validator(mode="before")
     @classmethod

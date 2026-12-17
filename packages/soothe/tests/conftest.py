@@ -236,6 +236,34 @@ def _isolate_llm_env(monkeypatch):
             os.environ[key] = val
 
 
+_CONTRACT_ENV_PREFIXES = (
+    "SOOTHE_MODEL",
+    "SOOTHE_EMBEDDING_",
+    "SOOTHE_PROVIDER_",
+    "SOOTHE_CLASSIFIER__",
+    "SOOTHE_ALLOW_IMPLICIT_PROVIDER",
+    "TYPESAFE_",
+)
+"""Environment prefixes read by :mod:`soothe.config.env_contract`."""
+
+
+@pytest.fixture(autouse=True)
+def _isolate_env_contract(monkeypatch):
+    """Keep ambient env-contract variables out of config construction.
+
+    The env contract gap-fills providers, role models, embeddings, and the
+    classifier backend from ``SOOTHE_MODEL*`` / ``SOOTHE_PROVIDER_*`` /
+    ``TYPESAFE_*`` variables.  A developer shell that exports them (a real
+    env-only deployment) would otherwise leak into every test that builds a
+    config, silently replacing defaults and failing assertions that predate
+    the contract.  Tests that exercise the contract set their own values.
+    """
+    for key in list(os.environ):
+        if key.startswith(_CONTRACT_ENV_PREFIXES):
+            monkeypatch.delenv(key, raising=False)
+    yield
+
+
 @pytest.fixture
 def requires_postgresql():
     if not _has_postgresql():
