@@ -498,6 +498,15 @@ class TestLoopState:
         assert state.current_decision is None
         assert len(state.step_results) == 0
 
+    def test_clarification_history_cap_defaults_to_100(self) -> None:
+        """The cross-turn clarification log retains up to 100 entries."""
+        from soothe.config.constants import DEFAULT_CLARIFICATION_HISTORY_CAP
+
+        assert DEFAULT_CLARIFICATION_HISTORY_CAP == 100
+        field = LoopState.model_fields["clarification_history"]
+        assert field.metadata[-1].max_length == 100
+        assert "100" in str(field.description)
+
     def test_loop_state_goal_user_submission(self) -> None:
         """Slash-skill runs keep the submitted line for trace UX."""
         state = LoopState(

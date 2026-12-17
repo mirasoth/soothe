@@ -14,7 +14,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, BeforeValidator, Field, PrivateAttr, model_validator
 from soothe_nano.protocols.planner import planner_outcome_text_preview
 
-from soothe.config.constants import DEFAULT_MAX_ITERATIONS
+from soothe.config.constants import DEFAULT_CLARIFICATION_HISTORY_CAP, DEFAULT_MAX_ITERATIONS
 from soothe.goal_contracts import GoalEffect
 from soothe.sloop.relay.ticket import ResumeTicket
 from soothe.sloop.utils.messages import LoopAIMessage, LoopHumanMessage
@@ -974,10 +974,11 @@ class LoopState(BaseModel):
     # prior Q&A when answering subsequent clarifications for the same goal.
     clarification_history: list[dict[str, Any]] = Field(
         default_factory=list,
-        max_length=20,
+        max_length=DEFAULT_CLARIFICATION_HISTORY_CAP,
         description=(
             "Append-only log of resolved clarifications. Each entry: "
-            "{questions, answers, source, confidence}. Capped at 20 entries."
+            "{questions, answers, source, confidence}. Capped at "
+            f"{DEFAULT_CLARIFICATION_HISTORY_CAP} entries."
         ),
     )
 

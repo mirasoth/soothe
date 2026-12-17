@@ -29,26 +29,16 @@ _MAX_RENDERED_SEGMENTS = 4
 def _segment_outcome_preview(outcome: dict[str, Any] | None) -> str:
     """Compact one-line preview of a paused segment's outcome.
 
-    Structured fields only (tool name / completed count / output summary) —
-    no content heuristics, no full briefs.
+    Structured fields only (action tool / completed count / final answer /
+    landed evidence) — no content heuristics, no full briefs. Uses the shared
+    outcome renderer so paused-segment evidence matches the Eval envelope
+    (final answer tail, non-bookkeeping last tool).
     """
     if not isinstance(outcome, dict):
         return "(no outcome)"
-    tool_name = outcome.get("tool_name") or outcome.get("type") or "unknown"
-    parts = [f"last_tool={tool_name}"]
-    tools_completed = outcome.get("tools_completed")
-    if isinstance(tools_completed, int):
-        parts.append(f"tools_completed={tools_completed}")
-    summary = outcome.get("output_summary")
-    text = ""
-    if isinstance(summary, dict):
-        text = str(summary.get("first") or "")
-    elif summary is not None:
-        text = str(summary)
-    if text:
-        joined = " ".join(text.split())
-        parts.append(f"output_preview={joined[:_SEGMENT_PREVIEW_CAP]!r}")
-    return " ".join(parts)
+    from soothe.sloop.eval.outcome_preview import render_outcome_parts
+
+    return " ".join(render_outcome_parts(outcome, preview_cap=_SEGMENT_PREVIEW_CAP))
 
 
 def accumulate_segment_evidence(
@@ -116,9 +106,19 @@ def _render_segment_evidence(evidence: dict[str, Any]) -> str:
     )
 
 
-def _fail_closed_report() -> StepCloseReport:
-    """Require Eval when the structured close assessment is unavailable."""
-    return StepCloseReport(goal_portion_complete=False, early_exit=True)
+def _unassessed_report() -> StepCloseReport:
+    """Mark the close report unassessed when the structured call cannot run.
+
+    Never fabricate ``early_exit=True`` on a missing/failed assessment.
+    The report stays not-complete (so the deterministic clean-evidence skip
+    cannot fire) but carries no early-exit claim; ``assessment_unavailable``
+    tells the coverage gate and the Eval that it is untrusted evidence.
+    """
+    return StepCloseReport(
+        goal_portion_complete=False,
+        early_exit=False,
+        assessment_unavailable=True,
+    )
 
 
 async def assess_step_close(
@@ -134,7 +134,11 @@ async def assess_step_close(
 ) -> StepCloseReport:
     """Return structured evidence of completion versus deferred work."""
     if fast_model is None:
-        return _fail_closed_report()
+        logger.warning(
+            "Step close assessment unavailable (fast model not configured); "
+            "marking close report unassessed so coverage Eval can decide"
+        )
+        return _unassessed_report()
     system = (
         "Assess how an action thread closed relative to the original user goal. "
         "Do not infer from keywords alone. Use the goal, assigned step, final output, "
@@ -167,10 +171,18 @@ async def assess_step_close(
             goal_trace=goal_trace,
             deadline_s=_ASSESS_DEADLINE_S,
         )
-        return StepCloseReport.model_validate(data)
+        report = StepCloseReport.model_validate(data)
+        # IG-845: producer-owned marker — the model can never forge it.
+        if report.assessment_unavailable:
+            report = report.model_copy(update={"assessment_unavailable": False})
+        return report
     except Exception:
-        logger.warning("Step close assessment failed; requiring coverage Eval", exc_info=True)
-        return _fail_closed_report()
+        logger.warning(
+            "Step close assessment failed; marking close report unassessed so "
+            "coverage Eval can decide",
+            exc_info=True,
+        )
+        return _unassessed_report()
 
 
 __all__ = ["accumulate_segment_evidence", "assess_step_close"]

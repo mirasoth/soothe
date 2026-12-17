@@ -350,11 +350,13 @@ class TestEvidenceWindow:
         plan_iteration: int,
         early_exit: bool = False,
         deferred: int = 0,
+        parent_step_id: str | None = None,
     ) -> StepNode:
         return StepNode(
             id=step_id,
             description=f"work {step_id}",
             status="completed",
+            parent_step_id=parent_step_id,
             plan_iteration=plan_iteration,
             close_report=StepCloseReport(
                 goal_portion_complete=not early_exit,
@@ -370,13 +372,18 @@ class TestEvidenceWindow:
     def test_old_early_exit_not_counted_after_new_eval_round(self) -> None:
         ce = ContextEngine()
         goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        goal.steps.nodes["E1"] = StepNode(
+            id="E1", description="audit", kind="eval", status="decomposed", plan_iteration=1
+        )
+        # R1 was spawned by E1 and closed with a gap.
         goal.steps.nodes["R1"] = self._completed(
-            "R1", plan_iteration=1, early_exit=True, deferred=2
+            "R1", plan_iteration=1, early_exit=True, deferred=2, parent_step_id="E1"
         )
         goal.steps.nodes["E2"] = StepNode(
             id="E2", description="audit", kind="eval", status="decomposed", plan_iteration=2
         )
-        goal.steps.nodes["R2"] = self._completed("R2", plan_iteration=2)
+        # R2 was spawned by E2 and closed clean.
+        goal.steps.nodes["R2"] = self._completed("R2", plan_iteration=2, parent_step_id="E2")
 
         evidence = build_evidence(goal)
         assert evidence["early_exit_count"] == 0
@@ -392,7 +399,51 @@ class TestEvidenceWindow:
             id="E2", description="audit", kind="eval", status="decomposed", plan_iteration=2
         )
         goal.steps.nodes["R2"] = self._completed(
-            "R2", plan_iteration=2, early_exit=True, deferred=1
+            "R2", plan_iteration=2, early_exit=True, deferred=1, parent_step_id="E2"
+        )
+
+        evidence = build_evidence(goal)
+        assert evidence["early_exit_count"] == 1
+        assert evidence["deferred_item_count"] == 1
+
+    def test_fresh_exit_from_pre_eval_wave_not_excluded_by_eval_iteration(self) -> None:
+        """A wave created before any Eval but closed after Eval insertion counts.
+
+        The first wave is stamped iteration 0; the Eval inserted after it is
+        iteration 1. A numeric `>= 1` window dropped such a wave's fresh early
+        exit even though no prior Eval had ever spawned it.
+        """
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        goal.steps.nodes["R0"] = self._completed(
+            "R0", plan_iteration=0, early_exit=True, deferred=1
+        )
+        goal.steps.nodes["E1"] = StepNode(
+            id="E1", description="audit", kind="eval", status="decomposed", plan_iteration=1
+        )
+
+        evidence = build_evidence(goal)
+        assert evidence["early_exit_count"] == 1
+        assert evidence["deferred_item_count"] == 1
+
+    def test_older_eval_round_excluded_even_with_later_iteration(self) -> None:
+        """A step descended from an earlier Eval stays out of the current window."""
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        goal.steps.nodes["E1"] = StepNode(
+            id="E1", description="audit", kind="eval", status="decomposed", plan_iteration=1
+        )
+        # R1 and its child R1b belong to E1's round; R1b carries a later
+        # iteration but must still be excluded once E2 exists.
+        goal.steps.nodes["R1"] = self._completed("R1", plan_iteration=1, parent_step_id="E1")
+        goal.steps.nodes["R1b"] = self._completed(
+            "R1b", plan_iteration=3, early_exit=True, deferred=2, parent_step_id="R1"
+        )
+        goal.steps.nodes["E2"] = StepNode(
+            id="E2", description="audit", kind="eval", status="decomposed", plan_iteration=2
+        )
+        goal.steps.nodes["R2"] = self._completed(
+            "R2", plan_iteration=2, early_exit=True, deferred=1, parent_step_id="E2"
         )
 
         evidence = build_evidence(goal)
@@ -406,6 +457,98 @@ class TestEvidenceWindow:
 
         evidence = build_evidence(goal)
         assert evidence["early_exit_count"] == 1
+
+    def test_first_eval_decays_pre_eval_wave_once_it_spawns_a_round(self) -> None:
+        """A pre-Eval early exit stops hard-triggering after its audit round.
+
+        The first Eval audits the iteration-0 wave. Once that Eval spawns its
+        own continuation steps, the old wave is stale: counting it forever was
+        loop 9ed4's original failure (the stagnation guard never fired).
+        """
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        goal.steps.nodes["R0"] = self._completed(
+            "R0", plan_iteration=0, early_exit=True, deferred=2
+        )
+        goal.steps.nodes["E1"] = StepNode(
+            id="E1", description="audit", kind="eval", status="decomposed", plan_iteration=1
+        )
+        goal.steps.nodes["R1"] = self._completed("R1", plan_iteration=1, parent_step_id="E1")
+
+        evidence = build_evidence(goal)
+        assert evidence["early_exit_count"] == 0
+        assert evidence["deferred_item_count"] == 0
+
+    def test_latest_eval_without_children_keeps_audited_wave_current(self) -> None:
+        """Before the latest Eval spawns work, its audited wave is still current."""
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        goal.steps.nodes["R0"] = self._completed(
+            "R0", plan_iteration=0, early_exit=True, deferred=1
+        )
+        goal.steps.nodes["E1"] = StepNode(
+            id="E1", description="audit", kind="eval", status="decomposed", plan_iteration=1
+        )
+
+        evidence = build_evidence(goal)
+        assert evidence["early_exit_count"] == 1
+        assert evidence["deferred_item_count"] == 1
+
+    def test_pending_eval_keeps_audited_round_current(self) -> None:
+        """A just-inserted Eval audits the previous round until it spawns work.
+
+        `root_eval` stamps the new Eval one iteration above the wave it audits
+        and inserts it as `pending`. Until that Eval spawns continuation steps,
+        the round it is auditing must stay in the window — a fresh early exit
+        there still hard-triggers. An empty window here would silently drop the
+        very evidence the audit is about to inspect.
+        """
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        goal.steps.nodes["E1"] = StepNode(
+            id="E1", description="audit", kind="eval", status="decomposed", plan_iteration=1
+        )
+        # Round 1 is superseded and must not count.
+        goal.steps.nodes["R1"] = self._completed(
+            "R1", plan_iteration=1, early_exit=True, deferred=3, parent_step_id="E1"
+        )
+        goal.steps.nodes["E2"] = StepNode(
+            id="E2", description="audit", kind="eval", status="decomposed", plan_iteration=2
+        )
+        # Round 2 is what the pending E3 is about to audit; its gap is current.
+        goal.steps.nodes["R2"] = self._completed(
+            "R2", plan_iteration=2, early_exit=True, deferred=1, parent_step_id="E2"
+        )
+        goal.steps.nodes["E3"] = StepNode(
+            id="E3", description="audit", kind="eval", status="pending", plan_iteration=3
+        )
+
+        evidence = build_evidence(goal)
+        assert evidence["early_exit_count"] == 1
+        assert evidence["deferred_item_count"] == 1
+
+    def test_pending_eval_audited_round_deep_children_count(self) -> None:
+        """All steps of the audited wave, including nested children, count."""
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        goal.steps.nodes["E1"] = StepNode(
+            id="E1", description="audit", kind="eval", status="decomposed", plan_iteration=1
+        )
+        goal.steps.nodes["R1"] = self._completed("R1", plan_iteration=1, parent_step_id="E1")
+        goal.steps.nodes["E2"] = StepNode(
+            id="E2", description="audit", kind="eval", status="decomposed", plan_iteration=2
+        )
+        goal.steps.nodes["R2"] = self._completed("R2", plan_iteration=2, parent_step_id="E2")
+        goal.steps.nodes["R2b"] = self._completed(
+            "R2b", plan_iteration=3, early_exit=True, deferred=2, parent_step_id="R2"
+        )
+        goal.steps.nodes["E3"] = StepNode(
+            id="E3", description="audit", kind="eval", status="pending", plan_iteration=3
+        )
+
+        evidence = build_evidence(goal)
+        assert evidence["early_exit_count"] == 1
+        assert evidence["deferred_item_count"] == 2
 
 
 class TestEvalInsertionConsumesSignals:

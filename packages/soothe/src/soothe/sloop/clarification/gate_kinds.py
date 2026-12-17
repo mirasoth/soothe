@@ -213,8 +213,8 @@ class AskUserResumeMarker:
     LangGraph re-executes the interrupted node from its start, so the gate's
     ``aafter_model`` hook runs again before ``interrupt()`` returns the queued
     human answer. While the marker is armed the gate skips its veritas call;
-    it disarms the marker as soon as the interrupt hands back the answer, so a
-    *new* ask_user issued later in the same invoke gets a fresh veritas pass.
+    reading it disarms it immediately, so a *new* ask_user issued later in the
+    same invoke gets a fresh veritas pass even if the replay resolves inline.
     """
 
     __slots__ = ("armed",)

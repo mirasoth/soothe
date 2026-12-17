@@ -40,16 +40,36 @@ def _fail_safe_decision(reason: str = "eval decision unavailable") -> EvalDecisi
 
 
 def _step_history_table(nodes: list[StepNode]) -> str:
-    """Render a compact step history table for the decision prompt."""
+    """Render a compact step history table for the decision prompt.
+
+    Uses the shared compact outcome renderer (final answer preview, last
+    non-bookkeeping action tool, landed evidence) instead of dumping the full
+    outcome dict — full briefs/prior-AI tails are token noise here.
+    """
+    from soothe.sloop.eval.outcome_preview import render_outcome_parts
+
     rows: list[str] = []
     for node in nodes:
         close = node.close_report.model_dump() if node.close_report is not None else None
+        close_text = f"close_report={close or '(none)'}"
+        if node.close_report is not None and getattr(
+            node.close_report, "assessment_unavailable", False
+        ):
+            close_text += " [UNTRUSTED: assessment unavailable]"
         outcome = node.execution.outcome if node.execution is not None else None
+        if isinstance(outcome, dict):
+            outcome_text = (
+                "{"
+                + ", ".join(render_outcome_parts(outcome, preview_cap=240, include_error=True))
+                + "}"
+            )
+        else:
+            outcome_text = "(none)"
         rows.append(
             f"- {node.id} kind={node.kind} status={node.status}: {node.description}\n"
             f"  expected={node.expected_output or '(unspecified)'}\n"
-            f"  close_report={close or '(none)'}\n"
-            f"  outcome={outcome or '(none)'}"
+            f"  {close_text}\n"
+            f"  outcome={outcome_text}"
         )
     return "\n".join(rows)
 

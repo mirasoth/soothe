@@ -805,6 +805,42 @@ class TestResumeReplay:
         assert "inline" in tool_msg.content
 
     @pytest.mark.asyncio
+    async def test_new_question_after_replay_is_not_auto_answered(self, monkeypatch) -> None:
+        """A later, genuinely new ask_user must not inherit the replay marker.
+
+        The gate hook runs once per `ask_user`; the resume marker is one-shot
+        on read so the second question reaches veritas instead of being treated
+        as already answered by the first question's human answer.
+        """
+        captured: list[Any] = []
+        answers = iter([{"answers": ["Full replacement"]}, {"answers": ["db choice"]}])
+
+        def _interrupt(payload: Any) -> Any:
+            captured.append(payload)
+            return next(answers)
+
+        monkeypatch.setattr(gate_mod, "interrupt", _interrupt)
+        replay_veritas = _Veritas(_schema(["stale"], confidence=0.99))
+        runtime = _runtime(human=True)
+        marker = AskUserResumeMarker()
+        runtime.config["configurable"]["soothe_ask_user_resume"] = marker
+        gate = _gate(replay_veritas)
+
+        await gate.aafter_model(_state([_ask_tc(["How far should I implement now?"])]), runtime)
+        assert replay_veritas.requests == []
+        assert marker.armed is False
+        assert len(captured) == 1
+
+        fresh_veritas = _Veritas(_schema(["fresh answer"], confidence=0.9))
+        gate2 = _gate(fresh_veritas)
+        result = await gate2.aafter_model(_state([_ask_tc(["Which database?"])]), runtime)
+        assert len(fresh_veritas.requests) == 1
+        assert len(captured) == 2
+        tool_msg = next(m for m in result["messages"] if isinstance(m, ToolMessage))
+        assert "db choice" in tool_msg.content
+        assert "Full replacement" not in tool_msg.content
+
+    @pytest.mark.asyncio
     async def test_without_marker_veritas_runs(self, monkeypatch) -> None:
         """No marker (first pass): veritas evaluates as before."""
         _stub_interrupt(monkeypatch, {"answers": []})

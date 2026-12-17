@@ -6,6 +6,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from soothe.config.constants import DEFAULT_CLARIFICATION_HISTORY_CAP
 from soothe.context.models import StepExecution
 from soothe.events import STRANGE_LOOP_CONTEXT_COMPACTED
 from soothe.sloop.clarification.approval_options import (
@@ -15,6 +16,7 @@ from soothe.sloop.clarification.approval_options import (
 from soothe.sloop.clarification.detector import ClarificationDetector
 from soothe.sloop.clarification.directive_history import (
     append_history_entry,
+    cap_history,
     prior_answers_for_questions,
 )
 from soothe.sloop.clarification.dynamic_rules import remember_record
@@ -179,8 +181,7 @@ def _maybe_record_gate_answer(
         source=str(data.get("source") or "veritas"),
         confidence=data.get("confidence"),
     )
-    if len(history) > 20:
-        history = history[-20:]
+    history = cap_history(history, DEFAULT_CLARIFICATION_HISTORY_CAP)
     try:
         state.clarification_history = list(history)
     except AttributeError:

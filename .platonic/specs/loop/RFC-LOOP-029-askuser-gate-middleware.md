@@ -88,7 +88,7 @@ trace correlation. Missing view → gate no-op (fail-safe to station).
 ## 5. History accounting
 
 Station-mediated answers are appended to `loop_state.clarification_history`
-by `await_clarification` (capped at 20 entries) so later veritas calls see
+by `await_clarification` (capped at 100 entries) so later veritas calls see
 prior Q&A. Gate inline answers bypass the station, so the gate emits a
 `clarification_auto_answered` custom chunk via the node `stream_writer`
 (same channel as RFC-LOOP-028's `tool_auto_gate.rejected`); `node_execute`

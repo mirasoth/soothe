@@ -228,8 +228,6 @@ class AskUserGateMiddleware(AgentMiddleware):
                     (o.kind for _, _, o in deferred if o.kind), "explicit"
                 )
             resumed = interrupt(payload)
-            if resume_marker is not None:
-                resume_marker.armed = False
             self._distribute_answers(deferred, resumed, answers_by_idx)
 
         revised: list[Any] = []
@@ -408,9 +406,17 @@ class AskUserGateMiddleware(AgentMiddleware):
 
     @staticmethod
     def _resume_marker(ctx: AutoModeContext) -> AskUserResumeMarker | None:
-        """Return the armed clarification-resume marker on this invoke, if any."""
+        """Consume the armed clarification-resume marker once, if present.
+
+        The marker is one-shot on read: `aafter_model` runs again for every
+        `ask_user` in the step, so an armed marker must never answer a later,
+        genuinely new question. Disarming here (rather than only after the
+        deferred interrupt) closes that window even when the replayed stream
+        resolves inline or takes a non-interrupt path.
+        """
         marker = ctx.configurable.get(SOOTHE_ASK_USER_RESUME_KEY)
         if isinstance(marker, AskUserResumeMarker) and marker.armed:
+            marker.armed = False
             return marker
         return None
 

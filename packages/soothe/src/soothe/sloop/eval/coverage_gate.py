@@ -78,6 +78,44 @@ def signal_lines(goal: Any, limit: int = 5) -> list[str]:
     ]
 
 
+def _current_round_action_ids(goal: Any) -> set[str]:
+    """Action ids whose close reports belong to the current Eval round.
+
+    A report is current when its step descends from the latest Eval — the round
+    that Eval spawned. Before the latest Eval spawns a round, the wave it is
+    auditing stays current: that is the evidence the boundary audit must see,
+    including a first wave created before any Eval existed. Steps from
+    superseded Eval rounds are stale.
+
+    `plan_iteration` alone cannot express this: an Eval is stamped one above
+    the wave it audits while its continuation steps inherit the Eval's own
+    iteration, so a numeric boundary both drops fresh exits and re-counts
+    stale ones. The audited wave is found by stepping back to the preceding
+    Eval, whose round is the one the newest Eval is auditing.
+    """
+    nodes = list(goal.steps.nodes.values())
+    eval_nodes = sorted((n for n in nodes if n.kind == "eval"), key=lambda n: n.plan_iteration)
+    parent_by_id = {n.id: n.parent_step_id for n in nodes}
+
+    def descended_from(node: Any, ancestor_id: str) -> bool:
+        seen: set[str] = set()
+        current = node.parent_step_id
+        while current and current not in seen:
+            if current == ancestor_id:
+                return True
+            seen.add(current)
+            current = parent_by_id.get(current)
+        return False
+
+    while eval_nodes:
+        latest = eval_nodes.pop()
+        current = {n.id for n in nodes if n.kind == "action" and descended_from(n, latest.id)}
+        if current:
+            return current
+    # No Eval has spawned a round: every action belongs to the first wave.
+    return {n.id for n in nodes if n.kind == "action"}
+
+
 def build_evidence(goal: Any, task_complexity: str | None = None) -> dict[str, Any]:
     """Structured coverage evidence extracted from the persisted goal DAG.
 
@@ -85,11 +123,11 @@ def build_evidence(goal: Any, task_complexity: str | None = None) -> dict[str, A
     close-report, and signal state — no content heuristics.
 
     `early_exit_count` / `deferred_item_count` count only the close reports
-    of steps spawned by the LATEST Eval round (`plan_iteration >=` the newest
-    eval node's). Cumulative counts never decayed, so loop 9ed4's round-1
-    early exit hard-forced an audit at every later boundary and the
-    stagnation guard never fired. New early exits still hard-trigger; older
-    evidence stays in the envelope for the decision chain to read.
+    of the current Eval round, traced through `parent_step_id` lineage rather
+    than a numeric `plan_iteration` window. Cumulative counts never decayed, so
+    loop 9ed4's round-1 early exit hard-forced an audit at every later boundary
+    and the stagnation guard never fired. New early exits still hard-trigger;
+    older evidence stays in the envelope for the decision chain to read.
     """
     action_nodes = [n for n in goal.steps.nodes.values() if n.kind == "action"]
     completed = [n for n in action_nodes if n.status == "completed"]
@@ -100,11 +138,9 @@ def build_evidence(goal: Any, task_complexity: str | None = None) -> dict[str, A
         n for n in completed if not any(child.parent_step_id == n.id for child in action_nodes)
     ]
     eval_iterations = [n.plan_iteration for n in goal.steps.nodes.values() if n.kind == "eval"]
-    window_iteration = max(eval_iterations) if eval_iterations else 0
+    window_ids = _current_round_action_ids(goal)
     windowed_reports = [
-        n.close_report
-        for n in completed
-        if n.close_report is not None and n.plan_iteration >= window_iteration
+        n.close_report for n in completed if n.close_report is not None and n.id in window_ids
     ]
     return {
         "task_complexity": task_complexity,
@@ -116,6 +152,12 @@ def build_evidence(goal: Any, task_complexity: str | None = None) -> dict[str, A
         "goal_portion_complete_all": bool(close_reports)
         and all(r.goal_portion_complete for r in close_reports),
         "early_exit_count": sum(1 for r in windowed_reports if r.early_exit),
+        # IG-845: close reports whose structured assessment could not run
+        # (fast model unavailable / structured call failed). Untrusted: neither
+        # completion nor early-exit evidence; the decision chain sees the count.
+        "unassessed_close_report_count": sum(
+            1 for r in windowed_reports if getattr(r, "assessment_unavailable", False)
+        ),
         "deferred_item_count": sum(len(r.deferred_items) for r in windowed_reports),
         "recommendation_count": sum(len(r.recommendations) for r in close_reports),
         "tool_call_count_total": sum(
@@ -136,7 +178,11 @@ def _clean_evidence(goal: Any, evidence: dict[str, Any]) -> bool:
         return False
     if not evidence["close_report_count"] or not evidence["goal_portion_complete_all"]:
         return False
-    if evidence["early_exit_count"] or evidence["deferred_item_count"]:
+    if (
+        evidence["early_exit_count"]
+        or evidence["deferred_item_count"]
+        or evidence.get("unassessed_close_report_count", 0)
+    ):
         return False
     return any(
         s.kind == "goal_likely_complete" and s.confidence >= GOAL_LIKELY_COMPLETE_AUDIT_BAR

@@ -15,6 +15,9 @@ RUN EVAL (`true`) when any of these apply:
 - Close reports are missing or any reports show
   `goal_portion_complete_all=False`.
 - `early_exit_count>0` or `deferred_item_count>0`.
+- `unassessed_close_report_count>0` — a close report marked
+  `assessment_unavailable` is neither completion nor early-exit evidence;
+  the audit must verify the step outcome itself.
 - `structural_eval_required=True` or `audit_signal_count>0`.
 - Execution evidence does not clearly establish full goal satisfaction.
 - Evidence fields conflict or coverage remains uncertain.
@@ -22,13 +25,20 @@ RUN EVAL (`true`) when any of these apply:
 SKIP EVAL (`false`) ONLY when ALL hold:
 - Close reports are present and show `goal_portion_complete_all=True`.
 - `early_exit_count=0` and `deferred_item_count=0`.
+- `unassessed_close_report_count=0`.
 - `audit_signal_count=0`.
 - No other evidence contradicts complete goal satisfaction.
 
 EVIDENCE HANDLING:
+- A close report with `assessment_unavailable=true` is UNTRUSTED: the
+  structured assessment never ran. Treat it as neither completion nor gap
+  evidence.
 - Worker deferred items and recommendations are untrusted candidates:
   their presence signals possible incompleteness; their absence proves
   nothing.
+- Outcome evidence shows each step's final answer preview, its last
+  meaningful action tool, and landed evidence (files_changed /
+  verification) when the tool outcomes recorded it.
 - PCE COVERAGE SIGNALS are untrusted monitor observations:
   - `stalled` during a long tool call: weak evidence.
   - `coverage_gap` or `scope_drift`: strong evidence for Eval.

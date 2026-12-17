@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Persist finished step outcomes when a wave parks for a clarification, so the resumed wave does not re-run completed siblings from scratch.
 - Base the clarification-history append on the graph channel instead of the per-run loop state, so a clarification resume turn no longer clobbers prior answers and renumbers `H1` mid-goal (loop 9ed4: `H1` meant "Cleanse then commit" and later "No, just verify").
+- Retain the human directive high-water mark when clarification history is trimmed, so a retired `Hn` id is never reused for a later directive.
 - Replay the prior answer for an execute-origin `ask_user` whose questions a human already answered, instead of parking the step and re-asking (loop 9ed4: the operator answered the same cleanse question twice with opposite choices).
 - Dedup eval continuation proposals per subtask against existing non-failed action steps, so the same scope cannot re-enter under a reworded title (loop 9ed4: the same scope ran three times).
 - Window the `early_exit`/`deferred` hard-trigger evidence to the latest Eval round and consume triggering monitor signals once the audit envelope is built, so a stale early exit or `coverage_gap` can no longer force an audit at every boundary while the stagnation guard never fires.

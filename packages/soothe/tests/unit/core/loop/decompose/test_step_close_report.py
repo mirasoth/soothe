@@ -15,18 +15,22 @@ from soothe.sloop.eval.step_close_report import (
 
 
 @pytest.mark.asyncio
-async def test_missing_fast_model_requires_eval() -> None:
-    report = await assess_step_close(
-        fast_model=None,
-        user_goal="finish the migration",
-        step_description="migrate the database",
-        final_output="partial result",
-        outcome_summary={},
-    )
+async def test_missing_fast_model_marks_report_unassessed(caplog) -> None:
+    """IG-845: unavailable assessment must not fabricate ``early_exit=True``."""
+    with caplog.at_level("WARNING"):
+        report = await assess_step_close(
+            fast_model=None,
+            user_goal="finish the migration",
+            step_description="migrate the database",
+            final_output="partial result",
+            outcome_summary={},
+        )
 
     assert report.goal_portion_complete is False
-    assert report.early_exit is True
-    assert report.requires_eval is True
+    assert report.early_exit is False
+    assert report.assessment_unavailable is True
+    assert report.requires_eval is False
+    assert any("fast model not configured" in rec.message for rec in caplog.records)
 
 
 def test_step_close_report_schema_requires_semantic_fields() -> None:
@@ -58,7 +62,7 @@ async def test_assess_forwards_structured_deadline() -> None:
 
 
 @pytest.mark.asyncio
-async def test_assess_fails_closed_on_structured_error() -> None:
+async def test_assess_marks_unassessed_on_structured_error() -> None:
     with (
         patch(
             "soothe.sloop.eval.step_close_report.ainvoke_structured_traced",
@@ -74,8 +78,66 @@ async def test_assess_fails_closed_on_structured_error() -> None:
         )
 
     assert report.goal_portion_complete is False
-    assert report.early_exit is True
-    assert report.requires_eval is True
+    assert report.early_exit is False
+    assert report.assessment_unavailable is True
+
+
+@pytest.mark.asyncio
+async def test_model_cannot_forge_assessment_unavailable() -> None:
+    """Producer-owned marker is forced false on model-produced reports."""
+    with (
+        patch(
+            "soothe.sloop.eval.step_close_report.ainvoke_structured_traced",
+            new=AsyncMock(
+                return_value={
+                    "goal_portion_complete": True,
+                    "early_exit": False,
+                    "assessment_unavailable": True,
+                }
+            ),
+        ),
+    ):
+        report = await assess_step_close(
+            fast_model=object(),
+            user_goal="g",
+            step_description="s",
+            final_output="o",
+            outcome_summary={},
+        )
+
+    assert report.assessment_unavailable is False
+
+
+def test_segment_preview_prefers_final_answer_tail() -> None:
+    """Segment preview uses the final answer (summary last) when present."""
+    from soothe.sloop.eval.step_close_report import _segment_outcome_preview
+
+    preview = _segment_outcome_preview(
+        {
+            "tool_name": "run_command",
+            "output_summary": {"first": "opening narration", "last": "all checks passed"},
+        }
+    )
+    assert "all checks passed" in preview
+    assert "opening narration" not in preview
+
+
+def test_segment_preview_skips_bookkeeping_tool_result() -> None:
+    from soothe.sloop.eval.step_close_report import _segment_outcome_preview
+
+    preview = _segment_outcome_preview(
+        {
+            "tool_name": "write_todos",
+            "last_action_tool": {
+                "tool_name": "edit_file",
+                "type": "file_write",
+                "success_indicators": {"written": True, "files_written": 1},
+                "entities": ["engine.py"],
+            },
+        }
+    )
+    assert "last_tool=edit_file" in preview
+    assert "files_changed" in preview
 
 
 # ── IG-843: pause-segment work evidence (loop 9ed4) ──────────────────────

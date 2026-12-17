@@ -177,12 +177,18 @@ class StrangeLoop:
         self._live_runtime_ctx: Any | None = None
 
         # Eagerly resolve the fast model for scenario classification / step briefs.
+        # IG-845: role fallback is owned by the model factory (`role → default`);
+        # an unset `router.fast` still resolves `router.default`, so never gate
+        # construction on `config.router.fast`.
         self._fast_llm: Any | None = None
-        if config.router.fast:
-            try:
-                self._fast_llm = config.create_chat_model("fast")
-            except Exception:
-                pass
+        try:
+            self._fast_llm = config.create_chat_model("fast")
+        except Exception:
+            logger.warning(
+                "[StrangeLoop] failed to construct fast model; fast-path "
+                "assessments will be marked unavailable",
+                exc_info=True,
+            )
 
         self._goal_synthesis_llm: Any | None = None
         try:
@@ -190,6 +196,12 @@ class StrangeLoop:
                 config.agent.loop.goal_synthesis_model_role
             )
         except Exception:
+            logger.warning(
+                "[StrangeLoop] failed to construct goal-synthesis model role=%s; "
+                "falling back to fast model",
+                config.agent.loop.goal_synthesis_model_role,
+                exc_info=True,
+            )
             self._goal_synthesis_llm = self._fast_llm
 
     def goal_synthesis_model(self) -> Any:

@@ -6,7 +6,8 @@ import logging
 from dataclasses import replace
 from typing import Any
 
-from soothe.sloop.clarification.directive_history import append_history_entry
+from soothe.config.constants import DEFAULT_CLARIFICATION_HISTORY_CAP
+from soothe.sloop.clarification.directive_history import append_history_entry, cap_history
 from soothe.sloop.clarification.gate_kinds import (
     build_requested_payload,
     classify_gate,
@@ -290,9 +291,7 @@ async def node_await_clarification(
         source=answer.source,
         confidence=answer.confidence,
     )
-    # Cap at 20 entries to bound memory.
-    if len(history) > 20:
-        history = history[-20:]
+    history = cap_history(history, DEFAULT_CLARIFICATION_HISTORY_CAP)
 
     # Project the answers into relay_state so the relay owns the write path.
     # The origin node (execute / plan_review) consumes via

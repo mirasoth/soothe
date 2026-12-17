@@ -18,9 +18,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+_KEY_WRAPPING_PUNCT = " \t\r\n.,;:!?`'\"()[]{}-"
+
+
 def normalize_subtask_key(description: str) -> str:
-    """Normalize description for exact-dedup matching."""
-    return " ".join((description or "").lower().split())
+    """Normalize description for exact-dedup matching.
+
+    Lowercase + whitespace collapse plus wrapping punctuation so cosmetic
+    variants (trailing period, backticks, brackets) hit the same dedup key.
+    """
+    return " ".join((description or "").lower().split()).strip(_KEY_WRAPPING_PUNCT)
 
 
 @dataclass

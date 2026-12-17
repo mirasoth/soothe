@@ -305,6 +305,12 @@ def _eval_lineage_lines(node: Any, nodes: list[Any]) -> str:
                 if c.close_report is not None
                 else ""
             )
+            + (
+                ", unassessed"
+                if c.close_report is not None
+                and getattr(c.close_report, "assessment_unavailable", False)
+                else ""
+            )
             + f"]: {c.description}"
             for c in children
         )
@@ -320,27 +326,20 @@ _OUTCOME_PREVIEW_CAP = 240
 
 
 def _compact_outcome(outcome: Any) -> str:
-    """Render one step's outcome as a bounded structured preview."""
+    """Render one step's outcome as a bounded structured preview.
+
+    Final answer tail, last non-bookkeeping action tool, landed evidence
+    (files changed / verification result) via the shared renderer.
+    """
     if not isinstance(outcome, dict):
         return "(none)"
-    parts: list[str] = []
-    tool = outcome.get("tool_name") or outcome.get("type") or "unknown"
-    parts.append(f"last_tool={tool}")
-    tools_completed = outcome.get("tools_completed")
-    if isinstance(tools_completed, int):
-        parts.append(f"tools_completed={tools_completed}")
-    summary = outcome.get("output_summary")
-    text = ""
-    if isinstance(summary, dict):
-        text = str(summary.get("first") or "")
-    elif summary is not None:
-        text = str(summary)
-    if text:
-        joined = " ".join(text.split())
-        parts.append(f"output_preview={joined[:_OUTCOME_PREVIEW_CAP]!r}")
-    error = outcome.get("error")
-    if error:
-        parts.append(f"error={str(error)[:200]!r}")
+    from soothe.sloop.eval.outcome_preview import render_outcome_parts
+
+    parts = render_outcome_parts(
+        outcome,
+        preview_cap=_OUTCOME_PREVIEW_CAP,
+        include_error=True,
+    )
     return "{" + ", ".join(parts) + "}"
 
 
@@ -352,6 +351,15 @@ def _eval_envelope(
     rows: list[str] = []
     for node in nodes:
         close = node.close_report.model_dump() if node.close_report is not None else None
+        close_text = f"close_report={close or '(none)'}"
+        if node.close_report is not None and getattr(
+            node.close_report, "assessment_unavailable", False
+        ):
+            close_text += (
+                " [UNTRUSTED: assessment unavailable — neither completion nor gap "
+                "evidence; run one decisive verification if this step bears on the "
+                "verdict]"
+            )
         outcome = node.execution.outcome if node.execution is not None else None
         derived = (
             f"\n  derived_from={list(node.derived_from_step_ids)}"
@@ -361,7 +369,7 @@ def _eval_envelope(
         rows.append(
             f"- {node.id} kind={node.kind} status={node.status}: {node.description}\n"
             f"  expected={node.expected_output or '(unspecified)'}\n"
-            f"  close_report={close or '(none)'}\n"
+            f"  {close_text}\n"
             f"  outcome={_compact_outcome(outcome)}"
             f"{derived}\n"
             f"{_eval_lineage_lines(node, nodes)}".rstrip("\n")
@@ -372,7 +380,9 @@ def _eval_envelope(
         "Assess whether the ORIGINAL USER GOAL below is fully achieved. This is "
         "a coverage audit, not a work session — produce a verdict quickly.\n\n"
         "How to proceed:\n"
-        "1. Read the step history and close reports below first.\n"
+        "1. Read the step history and close reports below first. Each outcome "
+        "shows the step's final answer preview, its last meaningful action "
+        "tool, and landed evidence (files_changed / verification) when present.\n"
         "2. Run a verification command ONLY if coverage cannot be determined "
         "from the evidence shown — run the single most decisive check, not a "
         "battery of exploratory calls.\n"
@@ -385,7 +395,14 @@ def _eval_envelope(
         "complete=false with explicit remaining_subtasks (in_scope=true, "
         "necessary_for_user_goal=true) when in-scope work remains. Never write "
         "the verdict as prose — a prose verdict is treated as unconfirmed and "
-        "forces a re-audit.\n\n"
+        "forces a re-audit.\n"
+        "6. A close_report marked UNTRUSTED (assessment unavailable) is "
+        "neither evidence of completion nor of a gap: if that step bears on "
+        "the verdict, run one decisive verification before relying on it.\n"
+        "7. Never emit a continuation duplicating an executed step that has "
+        "landed evidence (files_changed / verification in its outcome): cite "
+        "that evidence and mark complete when nothing actionable remains; "
+        "emit a subtask only for a genuinely missing scope.\n\n"
         f"ORIGINAL USER GOAL:\n{goal_text}\n\n"
         f"INTRA-GOAL STEP HISTORY:\n{history}"
         f"{prior_section}"

@@ -16,6 +16,19 @@ Assessment ONLY:
 Inspect step history, outcomes, and close reports first.
 Prefer existing evidence; use tools only when necessary to establish coverage.
 
+Each step's `outcome` preview shows its final answer preview, its last
+meaningful action tool (bookkeeping tools like `write_todos` are skipped),
+and landed evidence (`files_changed` / `verification` with the last
+code-exec exit code) when present.
+
+- A close report marked `UNTRUSTED` (`assessment_unavailable=true`) is NOT
+  evidence of completion or of a gap: the structured assessment never ran.
+  If that step bears on the verdict, run ONE decisive verification command
+  to establish what the step actually did before deciding.
+- An executed step with landed evidence (files_changed or a passing
+  verification result) already covers its scope. Do NOT re-propose a
+  continuation for that scope under the same or a reworded title; cite the
+  evidence instead.
 - Run a verification command only when existing evidence cannot establish
   success (e.g. CI fixes require a passing CI result).
 - If needed, run ONLY the single most decisive verification command.

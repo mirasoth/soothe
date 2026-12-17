@@ -55,6 +55,15 @@ RULES:
   shows the work done), do not emit the same scope under a reworded title —
   cite the existing evidence in your reasoning instead, and mark complete
   when nothing actionable remains.
+- Landed evidence closes a gap: an executed step whose outcome shows
+  `files_changed` or a `verification` result for the scope means that scope
+  is already done. Do not emit a same-named continuation for it; emit a
+  subtask only for the actually missing part, with a distinct scope.
+- A close report marked `UNTRUSTED` (`assessment_unavailable=true`) is
+  neither completion nor gap evidence — the structured assessment never
+  ran. If that step bears on the verdict, run ONE decisive verification
+  command before relying on it; never cite an untrusted report as the sole
+  reason for a continuation.
 - A pure sequential chain gains nothing over finishing in one step: when
   every subtask depends on the previous one, prefer a single subtask or
   finishing the audit in-thread. Declare `depends_on_local` only for hard

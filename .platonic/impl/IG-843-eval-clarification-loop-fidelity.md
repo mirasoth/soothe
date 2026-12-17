@@ -136,10 +136,16 @@ normalized-question comparison; coverage-gate keeps calling the same helper
 ### 2.5 Windowed hard evidence + signal consumption (Defect 6)
 
 `build_evidence` computes `early_exit_count`/`deferred_item_count` over the
-close reports of steps with `plan_iteration >=` the latest Eval's
-`plan_iteration` (all reports when no Eval has run yet). New early exits
-still force an audit; old evidence stays in the envelope for the decision
-chain but no longer hard-triggers. `root_eval` consumes `audit_signals`
+close reports of the current Eval round, traced through `parent_step_id`
+lineage rather than a numeric `plan_iteration` window. A report is current
+when its step descends from the latest Eval; before that Eval spawns a round,
+the wave it audited (including the first wave created before any Eval) is
+current, while steps from superseded Eval rounds stay stale. A numeric window
+mis-handles the boundary: an Eval is stamped one above the wave it audits, so
+`>=` drops a fresh pre-Eval exit while a lineage-only view that never decays
+the first wave re-triggers forever. New early exits still force an audit; old
+evidence stays in the envelope for the decision chain but no longer
+hard-triggers. `root_eval` consumes `audit_signals`
 (`coverage_gap`/`runaway_step`/`scope_drift`) once the Eval envelope has been
 built and the audit insertion decided — the signal's job (reaching the
 auditor) is done. The stagnation guard becomes reachable again.

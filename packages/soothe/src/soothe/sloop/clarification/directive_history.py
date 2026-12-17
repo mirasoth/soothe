@@ -7,7 +7,8 @@ rewrite renumbered them — loop 9ed4 saw `H1` mean "Cleanse then commit" in
 early audit rounds and "No, just verify" in later rounds of the same goal,
 and the final verdict acknowledged the wrong directive. Ids are now assigned
 at write time, stored on the entry, and backfilled in place for entries
-written before the field existed.
+written before the field existed. Trimming keeps a marker entry that carries
+the highest assigned number so a retired id is never reused.
 """
 
 from __future__ import annotations
@@ -17,6 +18,10 @@ from typing import Any
 # Autopilot retry sentinel and the unanswered marker are not real answers.
 RETRY_SENTINEL = "(retry)"
 NO_ANSWER_SENTINEL = "(no answer)"
+
+# Marker entry key: holds the highest directive number ever assigned. It is
+# inert to Q&A readers and is kept only when trimming would drop that number.
+DIRECTIVE_HIGH_WATER_KEY = "directive_high_water"
 
 
 def is_human_directive_answer(source: str, answer: str) -> bool:
@@ -43,14 +48,24 @@ def _stored_directive_ids(history: Any) -> list[str]:
     return ids
 
 
-def _next_directive_no(history: Any) -> int:
-    """Next free directive number from the stored ids (never reused)."""
+def _high_water_no(history: Any) -> int:
+    """Highest directive number ever assigned, including trimmed ids."""
     numbers = []
     for directive_id in _stored_directive_ids(history):
         suffix = directive_id[1:] if directive_id.startswith("H") else ""
         if suffix.isdigit():
             numbers.append(int(suffix))
-    return max(numbers) + 1 if numbers else 1
+    for item in history or []:
+        if isinstance(item, dict) and DIRECTIVE_HIGH_WATER_KEY in item:
+            marker = item[DIRECTIVE_HIGH_WATER_KEY]
+            if isinstance(marker, int) and not isinstance(marker, bool):
+                numbers.append(marker)
+    return max(numbers) if numbers else 0
+
+
+def _next_directive_no(history: Any) -> int:
+    """Next free directive number from the stored ids (never reused)."""
+    return _high_water_no(history) + 1
 
 
 def normalize_directive_ids(history: Any) -> None:
@@ -107,6 +122,22 @@ def append_history_entry(
     }
     history.append(entry)
     return entry
+
+
+def cap_history(history: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
+    """Trim `history` to `cap` entries without losing the directive high-water mark.
+
+    Directive ids are derived from the highest number seen in history. Dropping
+    the entry that holds it would let a later directive reuse a retired id, so
+    a marker carrying that number is kept in the surviving window.
+    """
+    if len(history) <= cap:
+        return history
+    high_water = _high_water_no(history)
+    trimmed = history[-cap:]
+    if high_water > _high_water_no(trimmed):
+        trimmed = [{DIRECTIVE_HIGH_WATER_KEY: high_water}, *trimmed[:-1]]
+    return trimmed
 
 
 def answer_directive_id(item: Any, index: int) -> str | None:
@@ -192,6 +223,7 @@ __all__ = [
     "answer_directive_id",
     "answered_question_map",
     "append_history_entry",
+    "cap_history",
     "human_directive_ids",
     "is_human_directive_answer",
     "normalize_directive_ids",

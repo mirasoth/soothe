@@ -53,6 +53,10 @@ TOOL_BUDGET_SCOPES = ("per_goal", "per_dispatch")
 DEFAULT_LOOKUP_CONVERGENCE_THRESHOLD = 15
 DEFAULT_LOOKUP_SERIAL_WAVE_STREAK = 3
 
+# Max resolved clarifications retained per goal run. Older entries are evicted
+# FIFO; a larger cap preserves human directives across longer clarification runs.
+DEFAULT_CLARIFICATION_HISTORY_CAP = 100
+
 # StrangeLoop visits ~10 graph nodes per iteration; clarification rounds and
 # plan reviews add cycles that don't increment the iteration counter, so the
 # recursion limit must scale with max_iterations and stay above LangGraph's

@@ -185,6 +185,10 @@ logger = logging.getLogger(__name__)
 # validator consumes it as self-containedness context.
 _PRIOR_AI_OUTPUT_CAP = 4000
 
+# IG-845: bound of the resolved final assistant text recorded on the outcome
+# (`final_answer`) for coverage evidence / close assessment.
+_FINAL_ANSWER_OUTCOME_CAP = 2000
+
 # Per-key bound keeps one long outcome field from crowding out the tool heads
 # in the step-completion report producer input.
 _REPORT_OUTCOME_PART_CAP = 600
@@ -225,6 +229,22 @@ def _is_ask_user_resume_payload(payload: Any) -> bool:
     if not isinstance(payload, dict):
         return False
     return any(isinstance(v, dict) and "answers" in v for v in payload.values())
+
+
+def _arm_ask_user_resume_marker(
+    graph_config: dict[str, Any], payload: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Replace the ask_user resume marker on a step's shared `configurable`.
+
+    The marker is one-shot: the previous one is always dropped before a new
+    payload is considered, so a replay never leaves an armed marker behind for
+    a later, genuinely new question on the same step.
+    """
+    configurable = graph_config.setdefault("configurable", {})
+    configurable.pop(SOOTHE_ASK_USER_RESUME_KEY, None)
+    if payload is not None and _is_ask_user_resume_payload(payload):
+        configurable[SOOTHE_ASK_USER_RESUME_KEY] = AskUserResumeMarker()
+    return configurable
 
 
 def _log_residual_steps(
@@ -1005,10 +1025,28 @@ class Executor:
         fallback_tool_name: str = "unknown",
     ) -> dict[str, Any]:
         """Merge streamed tool outcomes and text into one StepExecutionRecord outcome dict."""
+        from soothe.sloop.eval.outcome_preview import BOOKKEEPING_TOOL_NAMES
+
         if outcomes:
             primary: dict[str, Any] = outcomes[-1].to_dict()
             if len(outcomes) > 1:
                 primary["tools_completed"] = len(outcomes)
+            # IG-845: when the stream's final tool is bookkeeping
+            # (`write_todos`), record the last real action outcome so coverage
+            # evidence is not reduced to a todo rewrite.
+            if primary.get("tool_name") in BOOKKEEPING_TOOL_NAMES:
+                for outcome in reversed(outcomes[:-1]):
+                    action = outcome.to_dict()
+                    if action.get("tool_name") in BOOKKEEPING_TOOL_NAMES:
+                        continue
+                    primary["last_action_tool"] = {
+                        "tool_name": action.get("tool_name"),
+                        "type": action.get("type"),
+                        "has_error": bool(action.get("has_error")),
+                        "success_indicators": dict(action.get("success_indicators") or {}),
+                        "entities": list(action.get("entities") or [])[:5],
+                    }
+                    break
         else:
             primary = {
                 "type": "generic",
@@ -1018,6 +1056,43 @@ class Executor:
                 "entities": [],
                 "size_bytes": len(output.encode("utf-8")) if output else 0,
             }
+        # IG-845: aggregate structural landed evidence across the whole stream
+        # (successful file edits + last code_exec verification summary).
+        files_changed: list[str] = []
+        file_writes = 0
+        verification: dict[str, Any] | None = None
+        for outcome in outcomes:
+            data = outcome.to_dict()
+            outcome_type = data.get("type")
+            has_error = bool(data.get("has_error"))
+            indicators = data.get("success_indicators") or {}
+            if not isinstance(indicators, dict):
+                indicators = {}
+            if outcome_type == "file_write" and not has_error:
+                entities = [str(e) for e in (data.get("entities") or []) if e]
+                for entity in entities:
+                    if entity not in files_changed and len(files_changed) < 5:
+                        files_changed.append(entity)
+                try:
+                    written_count = int(indicators.get("files_written") or 0)
+                except (TypeError, ValueError):
+                    written_count = 0
+                if written_count or indicators.get("written") or entities:
+                    file_writes += max(1, written_count)
+            elif outcome_type == "code_exec":
+                verification = {
+                    "tool_name": str(data.get("tool_name") or ""),
+                    "exit_code": indicators.get("exit_code"),
+                    "has_error": has_error or bool(indicators.get("has_error")),
+                }
+        landed: dict[str, Any] = {}
+        if file_writes or files_changed:
+            landed["file_writes"] = file_writes
+            landed["files_changed"] = files_changed
+        if verification is not None:
+            landed["verification"] = verification
+        if landed:
+            primary["landed_evidence"] = landed
         if output.strip():
             primary["output_summary"] = create_output_summary(output)
             stripped = output.strip()
@@ -1288,93 +1363,130 @@ class Executor:
             if resume_answer_payload is not None
             else stream_input
         )
+        # The step's `configurable` is shared across resume streams, so the
+        # marker is replaced before each stream and cleared on exit — a stale
+        # marker would auto-answer a later, genuinely new question on the step.
+        configurable = _arm_ask_user_resume_marker(graph_config, resume_answer_payload)
         if resume_answer_payload is not None:
             # One-shot: do not reuse across later steps sharing this Executor.
             self._clarification_resume_answer_payload = None
-            if _is_ask_user_resume_payload(resume_answer_payload):
-                # The replayed gate must not re-run veritas: the human answer
-                # is already queued as the interrupt's resume value.
-                configurable = graph_config.setdefault("configurable", {})
-                configurable[SOOTHE_ASK_USER_RESUME_KEY] = AskUserResumeMarker()
         clarification_enabled = (
             detector is not None and capture is not None and loop_state_view is not None
         )
-        while True:
-            chunk_iter = self._open_stream(
-                current_input,
-                graph_config=graph_config,
-            )
-            # LLM timeout: LLMRateLimitMiddleware. Dispatch watchdog: idle timer
-            # (root pending-tool set; nested msgs are progress only).
-            # Progressive backoff: later retries use a shorter idle deadline.
-            chunk_reader = GraphStreamChunkReader(
-                chunk_iter,
-                step_id=step_id,
-                idle_timeout=self._idle_deadline(dispatch_attempt),
-            )
-            try:
-                while True:
-                    try:
-                        chunk = await chunk_reader.read_next()
-                    except StopAsyncIteration:
-                        break
-                    except asyncio.CancelledError:
-                        raise
+        try:
+            while True:
+                chunk_iter = self._open_stream(
+                    current_input,
+                    graph_config=graph_config,
+                )
+                # LLM timeout: LLMRateLimitMiddleware. Dispatch watchdog: idle timer
+                # (root pending-tool set; nested msgs are progress only).
+                # Progressive backoff: later retries use a shorter idle deadline.
+                chunk_reader = GraphStreamChunkReader(
+                    chunk_iter,
+                    step_id=step_id,
+                    idle_timeout=self._idle_deadline(dispatch_attempt),
+                )
+                try:
+                    while True:
+                        try:
+                            chunk = await chunk_reader.read_next()
+                        except StopAsyncIteration:
+                            break
+                        except asyncio.CancelledError:
+                            raise
 
-                    # Forward heartbeat as a raw LangGraph custom chunk so
-                    # `_collect_stream` can wrap and fan it out once.
-                    if chunk is _STREAM_HEARTBEAT_SENTINEL:
-                        yield (
-                            (),
-                            "custom",
-                            {"type": STEP_HEARTBEAT_EVENT, "step_id": step_id},
-                        )
-                        continue
-
-                    if isinstance(chunk, tuple) and len(chunk) == _TUPLE_LEN:
-                        _namespace, mode, data = chunk
-                        if mode == "updates":
-                            # Legacy path: ignore updates if a backend still emits them.
+                        # Forward heartbeat as a raw LangGraph custom chunk so
+                        # `_collect_stream` can wrap and fan it out once.
+                        if chunk is _STREAM_HEARTBEAT_SENTINEL:
+                            yield (
+                                (),
+                                "custom",
+                                {"type": STEP_HEARTBEAT_EVENT, "step_id": step_id},
+                            )
                             continue
-                    yield chunk
-            except asyncio.CancelledError:
-                raise
-            except GraphInterrupt as exc:
-                # `interrupt()` and `HumanInTheLoopMiddleware` raise
-                # `GraphInterrupt` mid-stream. The interrupt objects are on
-                # `exc.args[0]`, NOT in graph state. Capture them directly.
-                logger.info("[executor] GraphInterrupt during stream (step=%s)", step_id)
-                auto_resume: dict[str, Any] = {}
-                if clarification_enabled:
-                    # Build the resume ticket before enqueuing so the queue
-                    # entry carries the thread_id + step identity the resume
-                    # path needs to re-enter the CoreAgent on the same thread.
-                    cfg_tid = graph_config.get("configurable", {}).get("thread_id", "")
-                    ticket = ResumeTicket()
-                    if cfg_tid:
-                        ticket.thread_id = cfg_tid
-                    if step_id:
-                        ticket.step_id = step_id
-                    if step_description:
-                        ticket.step_description = step_description
-                    if step_start_perf is not None:
-                        ticket.prior_duration_ms = int(
-                            (time.perf_counter() - step_start_perf) * 1000
+
+                        if isinstance(chunk, tuple) and len(chunk) == _TUPLE_LEN:
+                            _namespace, mode, data = chunk
+                            if mode == "updates":
+                                # Legacy path: ignore updates if a backend still emits them.
+                                continue
+                        yield chunk
+                except asyncio.CancelledError:
+                    raise
+                except GraphInterrupt as exc:
+                    # `interrupt()` and `HumanInTheLoopMiddleware` raise
+                    # `GraphInterrupt` mid-stream. The interrupt objects are on
+                    # `exc.args[0]`, NOT in graph state. Capture them directly.
+                    logger.info("[executor] GraphInterrupt during stream (step=%s)", step_id)
+                    auto_resume: dict[str, Any] = {}
+                    if clarification_enabled:
+                        # Build the resume ticket before enqueuing so the queue
+                        # entry carries the thread_id + step identity the resume
+                        # path needs to re-enter the CoreAgent on the same thread.
+                        cfg_tid = graph_config.get("configurable", {}).get("thread_id", "")
+                        ticket = ResumeTicket()
+                        if cfg_tid:
+                            ticket.thread_id = cfg_tid
+                        if step_id:
+                            ticket.step_id = step_id
+                        if step_description:
+                            ticket.step_description = step_description
+                        if step_start_perf is not None:
+                            ticket.prior_duration_ms = int(
+                                (time.perf_counter() - step_start_perf) * 1000
+                            )
+                        _captured, auto_resume = _capture_interrupts(
+                            _extract_interrupts_from_graph_interrupt(exc),
+                            detector,  # type: ignore[arg-type]
+                            capture,  # type: ignore[arg-type]
+                            loop_state_view,  # type: ignore[arg-type]
+                            origin_node,
+                            resume_ticket=ticket,
+                            step_id=step_id,
+                            prior_history=self._prior_clarification_history(),
                         )
-                    _captured, auto_resume = _capture_interrupts(
-                        _extract_interrupts_from_graph_interrupt(exc),
-                        detector,  # type: ignore[arg-type]
-                        capture,  # type: ignore[arg-type]
-                        loop_state_view,  # type: ignore[arg-type]
-                        origin_node,
-                        resume_ticket=ticket,
-                        step_id=step_id,
-                        prior_history=self._prior_clarification_history(),
-                    )
-                # IG-843: an execute-origin ask already answered in this goal
-                # run replays the prior answer instead of halting for the
-                # relay — the step never parks and the user is not re-asked.
-                if auto_resume:
+                    # IG-843: an execute-origin ask already answered in this goal
+                    # run replays the prior answer instead of halting for the
+                    # relay — the step never parks and the user is not re-asked.
+                    if auto_resume:
+                        interrupt_iterations += 1
+                        if interrupt_iterations > _MAX_INTERRUPT_ITERATIONS:
+                            logger.warning(
+                                "CoreAgent interrupt resume: exceeded iteration limit (%d); "
+                                "stopping stream",
+                                _MAX_INTERRUPT_ITERATIONS,
+                            )
+                            return
+                        current_input = Command(resume=auto_resume)
+                        _arm_ask_user_resume_marker(graph_config, auto_resume)
+                        continue
+                    # When the queue is non-empty, the step halts — the CoreAgent
+                    # thread is checkpointed with the pending LangGraph interrupt.
+                    # node_execute reads the queue and routes to await_clarification.
+                    if capture.head is not None:
+                        logger.info(
+                            "[executor] stored resume thread_id=%s for step %s",
+                            capture.head_ticket.thread_id[:24] if capture.head_ticket else "?",
+                            step_id,
+                        )
+                        return
+                finally:
+                    await chunk_reader.cancel()
+
+                fetch = await self._pending_interrupts(
+                    graph_config,
+                    detector=detector,
+                    capture=capture,
+                    loop_state_view=loop_state_view,
+                    origin_node=origin_node,
+                    step_id=step_id,
+                    step_description=step_description,
+                    step_start_perf=step_start_perf,
+                )
+                if fetch.already_answered_resume:
+                    # IG-843: replay the prior answer for an already-answered ask
+                    # instead of halting for the relay.
                     interrupt_iterations += 1
                     if interrupt_iterations > _MAX_INTERRUPT_ITERATIONS:
                         logger.warning(
@@ -1383,75 +1495,34 @@ class Executor:
                             _MAX_INTERRUPT_ITERATIONS,
                         )
                         return
-                    current_input = Command(resume=auto_resume)
-                    if _is_ask_user_resume_payload(auto_resume):
-                        # The replayed gate must not re-run veritas: the
-                        # prior answer is already the resume value.
-                        configurable = graph_config.setdefault("configurable", {})
-                        configurable[SOOTHE_ASK_USER_RESUME_KEY] = AskUserResumeMarker()
+                    current_input = Command(resume=fetch.already_answered_resume)
+                    _arm_ask_user_resume_marker(graph_config, fetch.already_answered_resume)
                     continue
-                # When the queue is non-empty, the step halts — the CoreAgent
-                # thread is checkpointed with the pending LangGraph interrupt.
-                # node_execute reads the queue and routes to await_clarification.
-                if capture.head is not None:
-                    logger.info(
-                        "[executor] stored resume thread_id=%s for step %s",
-                        capture.head_ticket.thread_id[:24] if capture.head_ticket else "?",
+                if fetch.captured_clarification:
+                    return
+                if fetch.uncapturable_ask_user:
+                    logger.error(
+                        "[executor] uncapturable ask_user; ending CoreAgent stream without "
+                        "auto-resume (step_id=%s)",
                         step_id,
                     )
                     return
-            finally:
-                await chunk_reader.cancel()
 
-            fetch = await self._pending_interrupts(
-                graph_config,
-                detector=detector,
-                capture=capture,
-                loop_state_view=loop_state_view,
-                origin_node=origin_node,
-                step_id=step_id,
-                step_description=step_description,
-                step_start_perf=step_start_perf,
-            )
-            if fetch.already_answered_resume:
-                # IG-843: replay the prior answer for an already-answered ask
-                # instead of halting for the relay.
+                if not fetch.interrupt_occurred:
+                    return
+
                 interrupt_iterations += 1
                 if interrupt_iterations > _MAX_INTERRUPT_ITERATIONS:
                     logger.warning(
-                        "CoreAgent interrupt resume: exceeded iteration limit (%d); "
-                        "stopping stream",
+                        "CoreAgent interrupt resume: exceeded iteration limit (%d); stopping stream",
                         _MAX_INTERRUPT_ITERATIONS,
                     )
                     return
-                current_input = Command(resume=fetch.already_answered_resume)
-                if _is_ask_user_resume_payload(fetch.already_answered_resume):
-                    configurable = graph_config.setdefault("configurable", {})
-                    configurable[SOOTHE_ASK_USER_RESUME_KEY] = AskUserResumeMarker()
-                continue
-            if fetch.captured_clarification:
-                return
-            if fetch.uncapturable_ask_user:
-                logger.error(
-                    "[executor] uncapturable ask_user; ending CoreAgent stream without "
-                    "auto-resume (step_id=%s)",
-                    step_id,
-                )
-                return
 
-            if not fetch.interrupt_occurred:
-                return
-
-            interrupt_iterations += 1
-            if interrupt_iterations > _MAX_INTERRUPT_ITERATIONS:
-                logger.warning(
-                    "CoreAgent interrupt resume: exceeded iteration limit (%d); stopping stream",
-                    _MAX_INTERRUPT_ITERATIONS,
-                )
-                return
-
-            resume_payload = build_auto_resume_payload(fetch.pending_interrupts)
-            current_input = Command(resume=resume_payload)
+                resume_payload = build_auto_resume_payload(fetch.pending_interrupts)
+                current_input = Command(resume=resume_payload)
+        finally:
+            configurable.pop(SOOTHE_ASK_USER_RESUME_KEY, None)
 
     @staticmethod
     def _execute_graph_input(
@@ -3653,6 +3724,15 @@ class Executor:
             # Note: tool_call_ids are now in unified format within messages chunks
             # No separate binding events needed (simplified design)
 
+            # IG-845: resolve the canonical final assistant text once, before
+            # evidence is recorded, so outcome evidence and the close
+            # assessment read the final answer rather than raw stream buffers.
+            final_assistant_text = self._resolve_final_assistant_text(
+                messages=messages,
+                output=output,
+                hit_tool_budget=budget.hit_tool_budget,
+                tool_payload_lines=frozenset(tool_payload_lines),
+            )
             primary_outcome = self._build_outcome(
                 outcomes=stream_outcomes,
                 output=output,
@@ -3678,6 +3758,8 @@ class Executor:
             # Add CoreAgent input/output evidence
             primary_outcome["step_input"] = envelope  # HumanMessage content sent to CoreAgent
             primary_outcome["output_summary"] = create_output_summary(output)  # Truncated findings
+            if final_assistant_text:
+                primary_outcome["final_answer"] = final_assistant_text[:_FINAL_ANSWER_OUTCOME_CAP]
             # Tail of the pre-final-hop AI text: report-validation context for
             # the goal-completion self-containedness check (loop ad0a).
             prior_ai = self._prior_hop_text(messages)
@@ -3744,7 +3826,7 @@ class Executor:
                     fast_model=self._fast_model,
                     user_goal=resolve_user_request(loop_state) if loop_state is not None else "",
                     step_description=step.full_description or step.description,
-                    final_output=output,
+                    final_output=final_assistant_text or output,
                     outcome_summary=primary_outcome,
                     soothe_config=self._config,
                     goal_trace=self._goal_trace,
@@ -3980,12 +4062,6 @@ class Executor:
                     loop_state.step_failure_modes[step.id] = fm
 
             step_occupancy_tokens, step_context_pct = self._step_context_metrics(messages)
-            final_assistant_text = self._resolve_final_assistant_text(
-                messages=messages,
-                output=output,
-                hit_tool_budget=budget.hit_tool_budget,
-                tool_payload_lines=frozenset(tool_payload_lines),
-            )
 
             return _ExecuteStepResult(
                 events=events,

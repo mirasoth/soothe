@@ -100,6 +100,12 @@ class StepCloseReport(BaseModel):
     early_exit: bool
     deferred_items: list[DeferredItem] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)
+    # IG-845: producer-set marker, never produced by the model. True when the
+    # structured close assessment could not run (fast model unavailable or the
+    # structured call failed). The report is then neither completion nor
+    # early-exit evidence — consumers mark it untrusted and require the Eval
+    # to verify the step instead of fabricating an early exit.
+    assessment_unavailable: bool = False
 
     @property
     def requires_eval(self) -> bool:
