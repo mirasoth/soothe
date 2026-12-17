@@ -55,6 +55,7 @@ ALLOWED_SWALLOW_SITES: dict[str, dict[str, str]] = {
     "stations/execute/execute.py": {
         "_ensure_ce_step_for_resume": "Context Engine step recreate",
         "_persist_planner_ask_step_outcome": "Context Engine / plan DAG persistence",
+        "_persist_wave_outcomes_on_park": "Context Engine persistence on clarification park; no interrupt-raising call",
         "node_execute": "CE set_previous_plan and context compaction (raw LLM call, not the agent graph)",
     },
     "stations/sidecars/await_user.py": {

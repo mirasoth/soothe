@@ -519,6 +519,127 @@ async def _persist_planner_ask_step_outcome(
         )
 
 
+async def _persist_wave_outcomes_on_park(
+    ctx: LoopRuntimeContext,
+    step_results: list[StepExecutionRecord],
+    *,
+    paused_step_ids: set[str],
+    decompose_parent_ids: set[str],
+) -> None:
+    """Persist non-paused step outcomes to the plan DAG and CE when a wave parks.
+
+    When EXECUTE captures a clarification mid-wave, ``route_after_execute``
+    routes to ``await_clarification`` — skipping ``record_iteration``, the
+    station that normally writes step outcomes to CE. Without this hook the
+    finished siblings stay ``active`` in CE, so the resumed wave re-dispatches
+    them from scratch (fresh LLM streams, refilled tool budgets) because
+    ``get_ready_steps`` cannot see their outcomes.
+
+    Mirrors ``node_record_iteration``'s CE feedback (complete_step / fail_step
+    + close_report + PCE events + explicit save) minus the iteration bookkeeping
+    that belongs to a finished wave. The explicit ``save()`` matters because
+    ``await_user`` skips its own save on resume turns.
+
+    Skipped ids:
+        * ``paused_step_ids`` — the interrupted step must stay ``active`` so
+          the resume path re-enters its ticket thread.
+        * ``decompose_parent_ids`` — RECONCILE owns their ``decomposed``
+          transition; completing them here would corrupt the handoff.
+
+    Args:
+        ctx: Loop runtime context (CE + goal id read from it).
+        step_results: Records from the parked wave (paused steps are absent —
+            the executor yields ``StepClarificationPause`` for those).
+        paused_step_ids: Step ids parked behind a clarification ticket.
+        decompose_parent_ids: Step ids that queued decomposition proposals.
+
+    Returns:
+        None. Failures are logged and swallowed — a persistence error must
+        not strand the clarification queue.
+    """
+    skipped = paused_step_ids | decompose_parent_ids
+    persistable = [r for r in step_results if r.step_id not in skipped]
+    if not persistable:
+        return
+
+    try:
+        ctx.plan_manager.record_step_outcomes(persistable)
+    except Exception:
+        logger.exception(
+            "[execute] plan_manager.record_step_outcomes failed on park (%d records)",
+            len(persistable),
+        )
+
+    if ctx.ce is None or not ctx.ce_goal_id:
+        return
+
+    try:
+        from soothe.context.models import StepCloseReport, StepExecution
+
+        for r in persistable:
+            execution = StepExecution(
+                duration_ms=r.duration_ms,
+                thread_id=r.thread_id,
+                error=r.error,
+                error_type=r.error_type,
+                outcome=r.outcome if r.outcome else None,
+                tool_call_count=r.tool_call_count,
+                subagent_task_completions=r.subagent_task_completions,
+                hit_subagent_cap=r.hit_subagent_cap,
+                hit_tool_budget=r.hit_tool_budget,
+                retry_attempt=r.retry_attempt,
+                recovered_by_retry=r.recovered_by_retry,
+                prior_attempts_tool_calls=r.prior_attempts_tool_calls,
+                prior_attempts_duration_ms=r.prior_attempts_duration_ms,
+            )
+            if isinstance(r.outcome, dict):
+                close_data = r.outcome.get("step_close_report")
+                if close_data is not None:
+                    goal = await ctx.ce.get_goal(ctx.ce_goal_id)
+                    if goal is not None and r.step_id in goal.steps.nodes:
+                        close_report = StepCloseReport.model_validate(close_data)
+                        goal.steps.nodes[r.step_id].close_report = close_report
+                        _emit_pce(
+                            ctx,
+                            "close_report_filed",
+                            step_id=r.step_id,
+                            requires_eval=bool(close_report.requires_eval),
+                        )
+            if r.success:
+                await ctx.ce.complete_step(ctx.ce_goal_id, r.step_id, execution)
+            else:
+                await ctx.ce.fail_step(ctx.ce_goal_id, r.step_id, execution)
+            # RFC-SLP-005: terminal events fire after the CE status flip.
+            _emit_pce(
+                ctx,
+                "step_completed" if r.success else "step_failed",
+                step_id=r.step_id,
+                tool_count=getattr(r, "tool_call_count", None),
+                duration_ms=getattr(r, "duration_ms", None),
+            )
+        await ctx.ce.save()
+        logger.info(
+            "[execute] parked wave: persisted %d step outcome(s) to CE (paused=%d, decompose=%d)",
+            len(persistable),
+            len(paused_step_ids),
+            len(decompose_parent_ids),
+        )
+    except Exception:
+        logger.warning("[execute] CE step feedback failed on park", exc_info=True)
+
+
+def _emit_pce(ctx: LoopRuntimeContext, kind: str, **payload: Any) -> None:
+    """Fire-and-forget PCE event; emit_pce_event never raises."""
+    from soothe.sloop.pce.events import emit_pce_event
+
+    emit_pce_event(
+        ctx.state_manager.loop_id,
+        kind,
+        goal_id=ctx.ce_goal_id,
+        **payload,
+    )
+
+
 async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> dict[str, Any]:
     """Run ready steps, stream events, apply step results to `LoopState`."""
     strange_loop = ctx.strange_loop
@@ -1301,6 +1422,25 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
     # ``pending_clarification`` and the full queue + resume tickets survive
     # via graph checkpoint.
     if clarification_capture.head is not None:
+        # Persist the parked wave's non-paused outcomes BEFORE routing to
+        # await_clarification: record_iteration never runs for this wave, so
+        # without this write the finished siblings stay `active` in CE and
+        # the resumed wave re-dispatches them from scratch (loop 3c5c).
+        paused_step_ids = {
+            e.resume_ticket.step_id
+            for e in clarification_capture
+            if getattr(e.resume_ticket, "step_id", None)
+        }
+        decompose_parent_ids = {
+            getattr(p, "parent_step_id", None) for p in (ctx.scratch.decompose_proposals or [])
+        }
+        decompose_parent_ids.discard(None)
+        await _persist_wave_outcomes_on_park(
+            ctx,
+            step_results,
+            paused_step_ids=paused_step_ids,
+            decompose_parent_ids=decompose_parent_ids,
+        )
         head_entry = clarification_capture.peek()
         assert head_entry is not None  # narrowed by head check above
         head_request = head_entry.request
