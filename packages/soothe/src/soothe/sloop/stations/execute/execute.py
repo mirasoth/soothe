@@ -628,6 +628,26 @@ async def _persist_wave_outcomes_on_park(
         logger.warning("[execute] CE step feedback failed on park", exc_info=True)
 
 
+async def _record_ce_step_progress(
+    ctx: LoopRuntimeContext,
+    step_id: str,
+    *,
+    kind: str,
+    detail: dict[str, Any] | None = None,
+) -> None:
+    """Project a fine-grained step status change into CE (best-effort)."""
+    ce = ctx.ce
+    goal_id = ctx.ce_goal_id
+    if ce is None or not goal_id:
+        return
+    try:
+        await ce.record_step_progress(goal_id, step_id, kind=kind, detail=detail)
+    except Exception:
+        logger.warning(
+            "[execute] CE step progress failed (kind=%s step=%s)", kind, step_id, exc_info=True
+        )
+
+
 def _emit_pce(ctx: LoopRuntimeContext, kind: str, **payload: Any) -> None:
     """Fire-and-forget PCE event; emit_pce_event never raises."""
     from soothe.sloop.pce.events import emit_pce_event
@@ -1210,8 +1230,12 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
     ):
         if isinstance(item, StepWaveQueued):
             await _emit_step_queued_for_steps(list(item.steps))
+            for step in item.steps:
+                await _record_ce_step_progress(ctx, step.id, kind="step_queued")
         elif isinstance(item, StepWaveStart):
             await _emit_step_started_for_steps(list(item.steps))
+            for step in item.steps:
+                await _record_ce_step_progress(ctx, step.id, kind="step_started")
         elif isinstance(item, tuple) and len(item) == _STREAM_CHUNK_LEN:
             # RFC-635: gate inline answers surface as custom chunks — record
             # them into clarification_history (same entry shape as the
@@ -1230,6 +1254,12 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
             if item.reason is not None:
                 report_payload["reason"] = item.reason
             await ctx.emit("step_completion_report", report_payload)
+            await _record_ce_step_progress(
+                ctx,
+                item.step_id,
+                kind="step_completion_report",
+                detail={"reason": item.reason} if item.reason else None,
+            )
         elif isinstance(item, StepRetryNotice):
             # Live in-execution retry: the step card stays `running`; the
             # binder patches retry meta onto the existing card.
@@ -1246,6 +1276,16 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
                     "context_percentage_consumed": float(item.context_percentage_consumed or 0.0),
                 },
             )
+            await _record_ce_step_progress(
+                ctx,
+                item.step_id,
+                kind="step_retry",
+                detail={
+                    "attempt": item.attempt,
+                    "max_attempts": item.max_attempts,
+                    "prior_tool_calls": item.prior_tool_calls,
+                },
+            )
         elif isinstance(item, StepExecutionRecord):
             step_results.append(item)
             await _record_and_emit_step_completed(
@@ -1253,6 +1293,13 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
                 result=item,
                 step_desc=step_desc,
             )
+            if item.hit_tool_budget:
+                await _record_ce_step_progress(
+                    ctx,
+                    item.step_id,
+                    kind="tool_budget_exhausted",
+                    detail={"tool_call_count": item.tool_call_count},
+                )
 
     fatal_errors = [r for r in step_results if r.error_type == "fatal"]
     if fatal_errors:
@@ -1435,6 +1482,8 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
             getattr(p, "parent_step_id", None) for p in (ctx.scratch.decompose_proposals or [])
         }
         decompose_parent_ids.discard(None)
+        for paused_step_id in paused_step_ids:
+            await _record_ce_step_progress(ctx, paused_step_id, kind="clarification_paused")
         await _persist_wave_outcomes_on_park(
             ctx,
             step_results,

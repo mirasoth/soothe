@@ -24,7 +24,31 @@ logger = logging.getLogger(__name__)
 _READONLY_MODES = frozenset({"plan", "ask"})
 
 
-def _try_auto_to_manual_fallback(
+async def _record_ce_step_status(
+    ctx: LoopRuntimeContext,
+    goal_id: str,
+    *,
+    kind: str,
+    status: str,
+    step_id: str,
+    detail: dict[str, Any] | None = None,
+) -> None:
+    """Record a direct StepDAG status mutation on CE with instant persistence."""
+    ce = ctx.ce
+    if ce is None:
+        return
+    try:
+        await _maybe_await(
+            ce.record_status_event(
+                goal_id, kind=kind, status=status, step_id=step_id, detail=detail
+            )
+        )
+    except Exception:
+        logger.warning("[root_eval] CE status event failed for step %s", step_id, exc_info=True)
+        ce.defer_save()
+
+
+async def _try_auto_to_manual_fallback(
     ctx: LoopRuntimeContext,
     goal: Any,
 ) -> NodeResult | None:
@@ -53,6 +77,9 @@ def _try_auto_to_manual_fallback(
         return None
     for node in failed_steps:
         goal.steps.reset_failed_step(node.id)
+        await _record_ce_step_status(
+            ctx, goal.id, kind="step_reset", status="pending", step_id=node.id
+        )
     logger.info(
         "[root_eval] auto→manual fallback: reset %d failed step(s), routing to dispatch",
         len(failed_steps),
@@ -60,7 +87,7 @@ def _try_auto_to_manual_fallback(
     return NodeResult(payload={"root_eval_route": "dispatch"})
 
 
-def _try_failed_step_retry(
+async def _try_failed_step_retry(
     ctx: LoopRuntimeContext,
     goal: Any,
 ) -> NodeResult | None:
@@ -104,6 +131,14 @@ def _try_failed_step_retry(
         goal.steps.reset_failed_step(n.id)
         n.retry_count += 1
         retried.append(n)
+        await _record_ce_step_status(
+            ctx,
+            goal.id,
+            kind="step_reset",
+            status="pending",
+            step_id=n.id,
+            detail={"retry_count": n.retry_count, "max_retries": max_retries},
+        )
         logger.info(
             "[root_eval] step retry: reset %s (retry_count=%d/%d)",
             n.id,
@@ -117,7 +152,6 @@ def _try_failed_step_retry(
                 len(failed_steps),
             )
         return None
-    ctx.ce.defer_save()
     return NodeResult(payload={"root_eval_route": "dispatch"})
 
 
@@ -479,7 +513,7 @@ class RootEvalNode(LoopNode):
             if ctx.ce is not None and ctx.ce_goal_id:
                 goal = await _maybe_await(ctx.ce.get_goal(ctx.ce_goal_id))
                 if goal is not None:
-                    retry_result = _try_failed_step_retry(ctx, goal)
+                    retry_result = await _try_failed_step_retry(ctx, goal)
                     if retry_result is not None:
                         return retry_result
             logger.info(
@@ -497,10 +531,10 @@ class RootEvalNode(LoopNode):
                     # threads while the eval-boundary retry budget remains.
                     # A hard failure (fallback/fatal) is the last resort after
                     # the budget is exhausted.
-                    retry_result = _try_failed_step_retry(ctx, goal)
+                    retry_result = await _try_failed_step_retry(ctx, goal)
                     if retry_result is not None:
                         return retry_result
-                    fallback = _try_auto_to_manual_fallback(ctx, goal)
+                    fallback = await _try_auto_to_manual_fallback(ctx, goal)
                     if fallback is not None:
                         return fallback
                     return NodeResult(payload={"root_eval_route": "fatal"})

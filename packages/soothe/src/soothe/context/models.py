@@ -143,6 +143,20 @@ class CoverageSignal(BaseModel):
     consumed_by: Literal["root_eval", "finalize"] | None = None
 
 
+class StepStatusEvent(BaseModel):
+    """One fine-grained status transition on a CE goal or step.
+
+    Append-only audit ring serialized with the goal so a restarted worker can
+    see the last transitions even when no station-level save ran in between.
+    """
+
+    kind: str
+    status: str
+    step_id: str | None = None
+    detail: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
 class DecomposeQuality(BaseModel):
     """Per-proposal decomposition outcome record.
 
@@ -477,6 +491,12 @@ class GoalNode(BaseModel):
     evidence_ledger: list[EvidenceEntry] = Field(
         default_factory=list,
         description="Append-only evidence ids (schema retained for persistence).",
+    )
+
+    # Bounded ring of fine-grained goal/step status transitions.
+    status_events: list[StepStatusEvent] = Field(
+        default_factory=list,
+        description="Bounded ring of fine-grained status transitions.",
     )
 
     # RFC-SLP-005: bounded ring of PCE coverage signals.

@@ -25,10 +25,14 @@ from soothe.context.models import (
     StepDAG,
     StepExecution,
     StepNode,
+    StepStatusEvent,
 )
 from soothe.utils.text_preview import goal_description_for_log
 
 logger = logging.getLogger(__name__)
+
+_CE_STATUS_EVENT_CAP = 64
+"""Bound the per-goal status-event ring so persisted DAGs stay small."""
 
 
 # ── Goal lifecycle state machine ─────────────────────────────────────────
@@ -129,6 +133,20 @@ def _reconstruct_message(type_name: str, data: dict[str, Any]) -> BaseMessage | 
         content = data.get("content", "")
         logger.warning("Failed to reconstruct %s, using content-only fallback", type_name)
         return cls(content=content)
+
+
+def _step_execution_detail(execution: StepExecution) -> dict[str, Any]:
+    """Return the small diagnostic payload stored on a terminal step event."""
+    return {
+        "tool_call_count": execution.tool_call_count,
+        "duration_ms": execution.duration_ms,
+        "hit_tool_budget": execution.hit_tool_budget,
+        "hit_subagent_cap": execution.hit_subagent_cap,
+        "hit_identical_repeat": execution.hit_identical_repeat,
+        "retry_attempt": execution.retry_attempt,
+        "recovered_by_retry": execution.recovered_by_retry,
+        "error": execution.error,
+    }
 
 
 def _normalize_ledger_entry(
@@ -300,6 +318,7 @@ class ContextEngine:
             **filtered_kwargs,
         )
         self._dag.add_goal(goal)
+        await self._record_status_event(goal.id, kind="goal_created", status=goal.status)
         logger.info(
             'Created goal %s: "%s" (priority=%d)',
             goal.id,
@@ -340,6 +359,7 @@ class ContextEngine:
         goal.assigned_loop_id = loop_id
         goal.started_at = now
         goal.updated_at = now
+        await self._record_status_event(goal_id, kind="goal_activated", status="active")
         logger.info("Activated goal %s (loop_id=%s)", goal_id, loop_id)
 
     async def complete_goal(self, goal_id: str) -> None:
@@ -356,6 +376,7 @@ class ContextEngine:
             return  # idempotent
         _validate_transition(goal_id, goal.status, "completed")
         self._dag.complete_goal(goal_id)
+        await self._record_status_event(goal_id, kind="goal_completed", status="completed")
         logger.info("Completed goal %s", goal_id)
 
     async def fail_goal(
@@ -383,6 +404,9 @@ class ContextEngine:
         error_msg = error or (evidence.narrative if evidence else "unknown error")
         _validate_transition(goal_id, goal.status, "failed")
         self._dag.fail_goal(goal_id, error_msg)
+        await self._record_status_event(
+            goal_id, kind="goal_failed", status="failed", detail={"error": error_msg}
+        )
         logger.info("Failed goal %s: %s", goal_id, error_msg)
 
     async def suspend_goal(self, goal_id: str, reason: str) -> None:
@@ -394,6 +418,9 @@ class ContextEngine:
             return  # idempotent
         _validate_transition(goal_id, goal.status, "suspended")
         self._dag.suspend_goal(goal_id, reason)
+        await self._record_status_event(
+            goal_id, kind="goal_suspended", status="suspended", detail={"reason": reason}
+        )
         logger.info("Suspended goal %s: %s", goal_id, reason)
 
     async def cancel_goal(self, goal_id: str, *, reason: str = "user_cancelled") -> None:
@@ -413,6 +440,9 @@ class ContextEngine:
             return  # idempotent
         _validate_transition(goal_id, goal.status, "cancelled")
         self._dag.cancel_goal(goal_id)
+        await self._record_status_event(
+            goal_id, kind="goal_cancelled", status="cancelled", detail={"reason": reason}
+        )
         logger.info("Cancelled goal %s: %s", goal_id, reason)
 
     def collect_subtree_ids(self, root_id: str) -> list[str]:
@@ -428,11 +458,13 @@ class ContextEngine:
             return  # idempotent
         _validate_transition(goal_id, goal.status, "blocked")
         self._dag.block_goal(goal_id)
+        await self._record_status_event(goal_id, kind="goal_blocked", status="blocked")
         logger.info("Blocked goal %s", goal_id)
 
     async def unblock_goal(self, goal_id: str) -> None:
         """Transition goal from blocked back to pending."""
         self._dag.unblock_goal(goal_id)
+        await self._record_status_event(goal_id, kind="goal_unblocked", status="pending")
         logger.info("Unblocked goal %s", goal_id)
 
     async def finalize_goal(self, goal_id: str, *, status: str = "completed") -> None:
@@ -458,6 +490,7 @@ class ContextEngine:
         # Duration/tokens already accumulated incrementally in complete_step/fail_step
         goal.status = status
         goal.updated_at = datetime.now(UTC)
+        await self._record_status_event(goal_id, kind="goal_finalized", status=status)
         logger.info("Finalized goal %s (status=%s)", goal_id, status)
 
     def record_action(self, goal_id: str, action: str) -> None:
@@ -591,7 +624,10 @@ class ContextEngine:
 
         Used by the daemon scheduler after peek_ready_goals selected a
         candidate and a loop was assigned. Re-checks conflicts at
-        claim time to prevent race conditions.
+        claim time to prevent race conditions. The transition is in-memory
+        authoritative; its status event and DAG persistence converge at the
+        next `save_if_dirty()` / `save()` boundary (the graph-node wrapper
+        flushes after every station).
 
         Args:
             goal_id: Goal to claim.
@@ -601,6 +637,11 @@ class ContextEngine:
             GoalNode if claimed, None if ineligible or conflict appeared.
         """
         goal = self._scheduler.claim_goal(goal_id, loop_id=loop_id)
+        if goal is not None:
+            self._append_status_event(
+                goal_id, kind="goal_claimed", status="active", detail={"loop_id": loop_id}
+            )
+            self.defer_save()
         return goal
 
     # ── RFC-204 report-commit / send-back methods ───────────────────────────
@@ -679,6 +720,7 @@ class ContextEngine:
         goal.status = "pending"
         goal.assigned_loop_id = None
         goal.updated_at = datetime.now(UTC)
+        await self._record_status_event(goal_id, kind="goal_sent_back", status="pending")
         logger.info(
             "Sent goal %s back for rework (send_back %d/%d): %s",
             goal_id,
@@ -739,6 +781,7 @@ class ContextEngine:
             goal.error = None
         goal.suspended_at = None
         goal.updated_at = datetime.now(UTC)
+        await self._record_status_event(goal_id, kind="goal_reactivated", status="pending")
         logger.info("Reactivated goal %s (was %s)", goal_id, old)
         return goal
 
@@ -925,12 +968,24 @@ class ContextEngine:
             # Idempotent re-park: refresh the pending payload in place.
             goal.pending_clarification = pending_clarification
             goal.updated_at = datetime.now(UTC)
+            await self._record_status_event(
+                goal_id,
+                kind="clarification_park_refreshed",
+                status="awaiting_clarification",
+                detail={"reason": reason},
+            )
             return goal
         _validate_transition(goal_id, goal.status, "awaiting_clarification")
         goal.status = "awaiting_clarification"
         goal.pending_clarification = pending_clarification
         goal.assigned_loop_id = None
         goal.updated_at = datetime.now(UTC)
+        await self._record_status_event(
+            goal_id,
+            kind="clarification_paused",
+            status="awaiting_clarification",
+            detail={"reason": reason},
+        )
         logger.info(
             "[ClarificationRelay] goal %s -> awaiting_clarification: %s",
             goal_id,
@@ -971,6 +1026,12 @@ class ContextEngine:
         _validate_transition(goal_id, goal.status, "pending")
         goal.status = "pending"
         goal.updated_at = datetime.now(UTC)
+        await self._record_status_event(
+            goal_id,
+            kind="clarification_resumed",
+            status="pending",
+            detail={"answer_count": len(answers)},
+        )
         logger.info(
             "[ClarificationRelay] goal %s clarification answered (%d answers)",
             goal_id,
@@ -1041,6 +1102,12 @@ class ContextEngine:
             msg = f"Goal {goal_id} not found"
             raise KeyError(msg)
         goal.steps.add_step(step)
+        await self._record_status_event(
+            goal_id,
+            kind="step_added",
+            status=step.status,
+            step_id=step.id,
+        )
 
     async def add_steps(
         self,
@@ -1056,6 +1123,12 @@ class ContextEngine:
         for step in steps:
             step.plan_iteration = plan_iteration
             goal.steps.add_step(step)
+            await self._record_status_event(
+                goal_id,
+                kind="step_added",
+                status=step.status,
+                step_id=step.id,
+            )
 
     async def activate_step(self, goal_id: str, step_id: str) -> None:
         """Mark a pending step as actively executing (live monitor / top)."""
@@ -1064,8 +1137,16 @@ class ContextEngine:
             return
         if step_id not in goal.steps.nodes:
             return
+        before = goal.steps.nodes[step_id].status
         goal.steps.mark_active(step_id)
         goal.updated_at = datetime.now(UTC)
+        if goal.steps.nodes[step_id].status != before:
+            await self._record_status_event(
+                goal_id,
+                kind="step_activated",
+                status="active",
+                step_id=step_id,
+            )
 
     async def complete_step(
         self,
@@ -1081,6 +1162,13 @@ class ContextEngine:
         goal.total_duration_ms += execution.duration_ms
         goal.total_tokens_used += execution.tokens_used
         goal.updated_at = datetime.now(UTC)
+        await self._record_status_event(
+            goal_id,
+            kind="step_completed",
+            status="completed",
+            step_id=step_id,
+            detail=_step_execution_detail(execution),
+        )
 
     async def fail_step(
         self,
@@ -1096,6 +1184,13 @@ class ContextEngine:
         goal.total_duration_ms += execution.duration_ms
         goal.total_tokens_used += execution.tokens_used
         goal.updated_at = datetime.now(UTC)
+        await self._record_status_event(
+            goal_id,
+            kind="step_failed",
+            status="failed",
+            step_id=step_id,
+            detail=_step_execution_detail(execution),
+        )
 
     async def skip_step(self, goal_id: str, step_id: str) -> None:
         """Skip a pending step."""
@@ -1104,6 +1199,9 @@ class ContextEngine:
             return
         goal.steps.mark_skipped(step_id)
         goal.updated_at = datetime.now(UTC)
+        await self._record_status_event(
+            goal_id, kind="step_skipped", status="skipped", step_id=step_id
+        )
         logger.info("Skipped step %s in goal %s", step_id, goal_id)
 
     # ── Ledger management ────────────────────────────────────────
@@ -1116,16 +1214,145 @@ class ContextEngine:
         """Return ledger messages, optionally filtered by phase."""
         return self._ledger.get_messages(phases)
 
+    # ── Status events ─────────────────────────────────────────────
+
+    def _append_status_event(
+        self,
+        goal_id: str,
+        *,
+        kind: str,
+        status: str,
+        step_id: str | None = None,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        """Append a bounded status event without awaiting persistence.
+
+        Synchronous status mutators call this and `defer_save()`; the event
+        converges at the next save boundary. The ring is bounded so long-running
+        goals do not grow the DAG without limit.
+        """
+        goal = self._dag.get_goal(goal_id)
+        if goal is None:
+            return
+        goal.status_events.append(
+            StepStatusEvent(
+                kind=kind,
+                status=status,
+                step_id=step_id,
+                detail=detail or {},
+            )
+        )
+        if len(goal.status_events) > _CE_STATUS_EVENT_CAP:
+            del goal.status_events[:-_CE_STATUS_EVENT_CAP]
+        goal.updated_at = datetime.now(UTC)
+
+    async def _record_status_event(
+        self,
+        goal_id: str,
+        *,
+        kind: str,
+        status: str,
+        step_id: str | None = None,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        """Append a status event to the goal and persist the DAG immediately.
+
+        Status mutations are in-memory authoritative; a persistence failure is
+        logged (non-fatal) and converges on the next `save_if_dirty()`. The event
+        ring is bounded so long-running goals do not grow the DAG without limit.
+        """
+        self._append_status_event(goal_id, kind=kind, status=status, step_id=step_id, detail=detail)
+        await self._persist_status_now()
+
+    async def _persist_status_now(self) -> None:
+        """Persist the DAG only; status events must not pay the ledger cost."""
+        try:
+            await self._persistence.save_dag(self._dag)
+            self._persist_fail_count = 0
+        except Exception:
+            self._persist_fail_count += 1
+            log = logger.error if self._persist_fail_count >= 3 else logger.warning
+            log(
+                "Status persistence failed (consecutive=%d)",
+                self._persist_fail_count,
+                exc_info=True,
+            )
+            self._save_dirty = True
+
+    async def record_status_event(
+        self,
+        goal_id: str,
+        *,
+        kind: str,
+        status: str,
+        step_id: str | None = None,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        """Record a status event for a mutation performed outside CE methods.
+
+        Callers that mutate a CE-owned `StepDAG` directly use this to project
+        the transition into the goal's event ring and persist the DAG before
+        returning. `status` is the step's post-mutation status.
+
+        Args:
+            goal_id: CE goal owning the mutated step.
+            kind: Stable event name, e.g. `step_decomposed` or `step_reset`.
+            status: Post-mutation status of the step (or goal).
+            step_id: Step whose status changed, when applicable.
+            detail: Small JSON-serializable diagnostic payload.
+        """
+        await self._record_status_event(
+            goal_id, kind=kind, status=status, step_id=step_id, detail=detail
+        )
+
+    async def record_step_progress(
+        self,
+        goal_id: str,
+        step_id: str,
+        *,
+        kind: str,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        """Record a fine-grained in-execution step event without changing status.
+
+        Used for retry notices, tool-budget exhaustion, and clarification pauses
+        that precede the terminal `complete_step` / `fail_step` transition. The
+        event's status is read from the current step node.
+
+        Args:
+            goal_id: CE goal owning the step.
+            step_id: Step whose status changed.
+            kind: Stable event name, e.g. `step_retry` or `tool_budget_exhausted`.
+            detail: Small JSON-serializable diagnostic payload.
+        """
+        goal = self._dag.get_goal(goal_id)
+        if goal is None or step_id not in goal.steps.nodes:
+            return
+        await self._record_status_event(
+            goal_id,
+            kind=kind,
+            status=goal.steps.nodes[step_id].status,
+            step_id=step_id,
+            detail=detail,
+        )
+
     # ── Persistence ──────────────────────────────────────────────
 
     def defer_save(self) -> None:
-        """Mark CE state dirty without writing to disk (coalesce until `save`)."""
+        """Mark CE state dirty so `save_if_dirty` can flush at a boundary."""
         self._save_dirty = True
 
     async def save(self) -> None:
         """Persist current DAG and ledger state with full message fidelity."""
         await self._persist_now()
         self._save_dirty = False
+
+    async def save_if_dirty(self) -> bool:
+        """Flush a deferred save; return True when a write was performed."""
+        if not self._save_dirty:
+            return False
+        await self.save()
+        return True
 
     def persistence_snapshot(self) -> tuple[Any, list[dict[str, Any]]]:
         """Return DAG and ledger payloads for unified goal-boundary persist.
@@ -1186,7 +1413,8 @@ class ContextEngine:
         """Reset goals stuck in 'active' to 'pending' after crash.
 
         Goals whose `attempts_after_crash` exceeds `max_retries` are
-        failed so host recovery can act.
+        failed so host recovery can act. Each reset emits a `goal_recovered`
+        event and persists the DAG immediately.
         """
         recovered = self._dag.recover_active_goals()
         failed: list[str] = []
@@ -1194,6 +1422,12 @@ class ContextEngine:
             goal = self._dag.get_goal(goal_id)
             if goal is None:
                 continue
+            await self._record_status_event(
+                goal_id,
+                kind="goal_recovered",
+                status=goal.status,
+                detail={"attempts_after_crash": goal.attempts_after_crash},
+            )
             if goal.attempts_after_crash > goal.max_retries:
                 await self.fail_goal(
                     goal_id,

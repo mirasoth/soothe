@@ -19,7 +19,6 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -2312,7 +2311,7 @@ class RailBuiltinExecutor:
 
         return DecomposeLoopConfig()
 
-    def _ensure_root_step(self, job_id: str, state: RailJobState) -> StepNode | None:
+    async def _ensure_root_step(self, job_id: str, state: RailJobState) -> StepNode | None:
         """Return the goal's root StepNode, creating one when the DAG is empty.
 
         Mirrors `sloop.stations.decompose.dispatch._ensure_root_step` but
@@ -2337,7 +2336,7 @@ class RailBuiltinExecutor:
             parent_step_id=None,
             plan_iteration=0,
         )
-        goal.steps.add_step(root)
+        await self._ce.add_step(job_id, root)
         logger.info("step_mode: created root step %s for goal %s", root_id, job_id)
         return root
 
@@ -2353,7 +2352,7 @@ class RailBuiltinExecutor:
         """
         del trigger_goal_id
         state = await self._require(job_id)
-        root = self._ensure_root_step(job_id, state)
+        root = await self._ensure_root_step(job_id, state)
         if root is None:
             return BuiltinResult(status="error", detail="goal root missing")
         plan = state.decompose_plan
@@ -2401,7 +2400,9 @@ class RailBuiltinExecutor:
         if goal is not None:
             for pid in parents:
                 goal.steps.mark_decomposed(pid)
-            goal.updated_at = datetime.now(UTC)
+                await self._ce.record_status_event(
+                    job_id, kind="step_decomposed", status="decomposed", step_id=pid
+                )
         await self._persist_job(state)
         logger.info(
             "decompose_parallel_steps job=%s root=%s committed=%d plan_id=%s",
@@ -2427,7 +2428,7 @@ class RailBuiltinExecutor:
         """
         del trigger_goal_id
         state = await self._require(job_id)
-        root = self._ensure_root_step(job_id, state)
+        root = await self._ensure_root_step(job_id, state)
         if root is None:
             return BuiltinResult(status="error", detail="goal root missing")
         goal = self._ce._dag.get_goal(job_id)
@@ -2444,6 +2445,9 @@ class RailBuiltinExecutor:
             if node.parent_step_id == root.id:
                 scout_step_ids.append(node.id)
                 goal.steps.mark_decomposed(node.id)
+                await self._ce.record_status_event(
+                    job_id, kind="step_decomposed", status="decomposed", step_id=node.id
+                )
         # Add implement step depending on scout steps.
         implement = StepNode(
             id=f"{allocate_plan_id()}-01",
@@ -2454,8 +2458,7 @@ class RailBuiltinExecutor:
             parent_step_id=root.id,
             plan_iteration=0,
         )
-        goal.steps.add_step(implement)
-        goal.updated_at = datetime.now(UTC)
+        await self._ce.add_step(job_id, implement)
         await self._persist_job(state)
         logger.info(
             "plan_and_implement_steps job=%s root=%s implement=%s scouts=%d",
@@ -2477,7 +2480,7 @@ class RailBuiltinExecutor:
         trigger step (or the latest completed action step).
         """
         state = await self._require(job_id)
-        root = self._ensure_root_step(job_id, state)
+        root = await self._ensure_root_step(job_id, state)
         if root is None:
             return BuiltinResult(status="error", detail="goal root missing")
         goal = self._ce._dag.get_goal(job_id)
@@ -2506,8 +2509,7 @@ class RailBuiltinExecutor:
             parent_step_id=root.id,
             plan_iteration=0,
         )
-        goal.steps.add_step(review)
-        goal.updated_at = datetime.now(UTC)
+        await self._ce.add_step(job_id, review)
         await self._persist_job(state)
         logger.info(
             "review_step job=%s root=%s review=%s deps=%s",
@@ -2531,7 +2533,7 @@ class RailBuiltinExecutor:
         trigger step (or the latest completed action step).
         """
         state = await self._require(job_id)
-        root = self._ensure_root_step(job_id, state)
+        root = await self._ensure_root_step(job_id, state)
         if root is None:
             return BuiltinResult(status="error", detail="goal root missing")
         goal = self._ce._dag.get_goal(job_id)
@@ -2559,8 +2561,7 @@ class RailBuiltinExecutor:
             parent_step_id=root.id,
             plan_iteration=0,
         )
-        goal.steps.add_step(qa)
-        goal.updated_at = datetime.now(UTC)
+        await self._ce.add_step(job_id, qa)
         await self._persist_job(state)
         logger.info(
             "qa_verify_step job=%s root=%s qa=%s deps=%s",
@@ -2589,7 +2590,7 @@ class RailBuiltinExecutor:
         goal = self._ce._dag.get_goal(job_id)
         if goal is None:
             return BuiltinResult(status="error", detail="goal root missing")
-        root = self._ensure_root_step(job_id, state)
+        root = await self._ensure_root_step(job_id, state)
         if root is None:
             return BuiltinResult(status="error", detail="root step missing")
         # Only complete when the action tree is green.
@@ -2602,8 +2603,7 @@ class RailBuiltinExecutor:
         # Mark root step completed with a synthetic execution record.
         if root.status not in TERMINAL_STATES:
             exec_record = StepExecution()
-            goal.steps.mark_completed(root.id, exec_record)
-        goal.updated_at = datetime.now(UTC)
+            await self._ce.complete_step(job_id, root.id, exec_record)
         state.completed = True
         state.suspended = False
         await self._persist_job(state)

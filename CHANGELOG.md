@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Record fine-grained goal and step status changes in the Context Engine as they happen, so step retries, tool-budget exhaustion and clarification pauses survive a restart.
+
 ### Fixed
 
 - Persist finished step outcomes when a wave parks for a clarification, so the resumed wave does not re-run completed siblings from scratch.

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from soothe.context.decomposition import DecompositionProposal, ProposedSubtask
@@ -298,7 +297,9 @@ async def reconcile_proposals_deterministic(
     for pid in parents:
         if pid in goal.steps.nodes:
             goal.steps.mark_decomposed(pid)
-    goal.updated_at = datetime.now(UTC)
+            await ce.record_status_event(
+                goal_id, kind="step_decomposed", status="decomposed", step_id=pid
+            )
 
     logger.info(
         "Reconcile committed %d steps for goal %s (parents=%s, rejected=%d)",

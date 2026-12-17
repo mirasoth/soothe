@@ -79,6 +79,7 @@ def _make_mock_ce(*, ledger_entries: list | None = None) -> Mock:
     mock_ce.create_goal = AsyncMock(return_value=mock_goal)
     mock_ce.activate_goal = AsyncMock()
     mock_ce.save = AsyncMock()
+    mock_ce.save_if_dirty = AsyncMock()
     mock_ce.complete_goal = AsyncMock()
     mock_ce.finalize_goal = AsyncMock()  # Called by goal_completion node
     mock_ce.get_all_goals = Mock(return_value=[])

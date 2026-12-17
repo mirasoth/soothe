@@ -97,44 +97,60 @@ def build_strange_loop_graph(ctx: LoopRuntimeContext):
     goal and the prior interrupt would dangle.
     """
 
+    async def _run_node(fn: Any, state: dict[str, Any]) -> dict[str, Any]:
+        """Run a station and flush any CE status it deferred."""
+        result = await fn(state)
+        if ctx.ce is not None:
+            await ctx.ce.save_if_dirty()
+        return result
+
     async def enter_loop(state: dict[str, Any]) -> dict[str, Any]:
         """Initialize or resume the loop from persisted checkpoint state."""
-        return await node_init_or_resume(ctx, state)
+        return await _run_node(lambda s: node_init_or_resume(ctx, s), state)
 
     async def delegate(state: dict[str, Any]) -> dict[str, Any]:
         """Invoke a wired intake-only subagent for delegated work."""
-        return await node_invoke_wired_subagent(ctx, state)
+        return await _run_node(lambda s: node_invoke_wired_subagent(ctx, s), state)
 
     async def finalize(state: dict[str, Any]) -> dict[str, Any]:
         """Synthesize goal completion output and emit terminal events."""
-        return await node_goal_completion(ctx, state)
+        return await _run_node(lambda s: node_goal_completion(ctx, s), state)
 
     async def execute(state: dict[str, Any]) -> dict[str, Any]:
         """Run the execute-step graph (reason → act → assess per step)."""
-        return await node_execute(ctx, state)
+        return await _run_node(lambda s: node_execute(ctx, s), state)
 
     async def record_progress(state: dict[str, Any]) -> dict[str, Any]:
         """Record iteration progress and emit rail events."""
-        return await node_record_iteration(ctx, state)
+        return await _run_node(lambda s: node_record_iteration(ctx, s), state)
 
     async def await_user(state: dict[str, Any]) -> dict[str, Any]:
         """Park the loop awaiting out-of-band clarification answers."""
-        return await node_await_clarification(ctx, state)
+        return await _run_node(lambda s: node_await_clarification(ctx, s), state)
 
     async def plan_review(state: dict[str, Any]) -> dict[str, Any]:
         """Review and refine a proposed plan in plan mode."""
         from soothe.sloop.plans.plan_mode_review import node_plan_review
 
-        return await node_plan_review(ctx, state)
+        return await _run_node(lambda s: node_plan_review(ctx, s), state)
+
+    async def dispatch(state: dict[str, Any]) -> dict[str, Any]:
+        return await _run_node(wrap_node(DISPATCH, dispatch_node, ctx), state)
+
+    async def reconcile(state: dict[str, Any]) -> dict[str, Any]:
+        return await _run_node(wrap_node(RECONCILE, reconcile_node, ctx), state)
+
+    async def root_eval(state: dict[str, Any]) -> dict[str, Any]:
+        return await _run_node(wrap_node(ROOT_EVAL, root_eval_node, ctx), state)
 
     graph = StateGraph(LoopGraphState)
     graph.add_node(ENTER_LOOP, enter_loop)
     graph.add_node(DELEGATE, delegate)
-    graph.add_node(DISPATCH, wrap_node(DISPATCH, dispatch_node, ctx))
+    graph.add_node(DISPATCH, dispatch)
     graph.add_node(EXECUTE, execute)
     graph.add_node(RECORD_PROGRESS, record_progress)
-    graph.add_node(RECONCILE, wrap_node(RECONCILE, reconcile_node, ctx))
-    graph.add_node(ROOT_EVAL, wrap_node(ROOT_EVAL, root_eval_node, ctx))
+    graph.add_node(RECONCILE, reconcile)
+    graph.add_node(ROOT_EVAL, root_eval)
     graph.add_node(FINALIZE, finalize)
     graph.add_node(AWAIT_USER, await_user)
     graph.add_node(PLAN_REVIEW, plan_review)
