@@ -64,7 +64,8 @@ def audit_signals(goal: Any) -> list[Any]:
     ]
 
 
-def _consume_signals(goal: Any, consumer: str, signals: list[Any]) -> None:
+def consume_signals(goal: Any, consumer: str, signals: list[Any]) -> None:
+    """Mark signals consumed by an audit consumer (root_eval / eval / finalize)."""
     for signal in signals:
         signal.consumed_by = consumer
 
@@ -82,6 +83,13 @@ def build_evidence(goal: Any, task_complexity: str | None = None) -> dict[str, A
 
     Every field is a count or boolean derived from structured step,
     close-report, and signal state — no content heuristics.
+
+    `early_exit_count` / `deferred_item_count` count only the close reports
+    of steps spawned by the LATEST Eval round (`plan_iteration >=` the newest
+    eval node's). Cumulative counts never decayed, so loop 9ed4's round-1
+    early exit hard-forced an audit at every later boundary and the
+    stagnation guard never fired. New early exits still hard-trigger; older
+    evidence stays in the envelope for the decision chain to read.
     """
     action_nodes = [n for n in goal.steps.nodes.values() if n.kind == "action"]
     completed = [n for n in action_nodes if n.status == "completed"]
@@ -90,6 +98,13 @@ def build_evidence(goal: Any, task_complexity: str | None = None) -> dict[str, A
     latest = signals[-1] if signals else None
     leaves = [
         n for n in completed if not any(child.parent_step_id == n.id for child in action_nodes)
+    ]
+    eval_iterations = [n.plan_iteration for n in goal.steps.nodes.values() if n.kind == "eval"]
+    window_iteration = max(eval_iterations) if eval_iterations else 0
+    windowed_reports = [
+        n.close_report
+        for n in completed
+        if n.close_report is not None and n.plan_iteration >= window_iteration
     ]
     return {
         "task_complexity": task_complexity,
@@ -100,8 +115,8 @@ def build_evidence(goal: Any, task_complexity: str | None = None) -> dict[str, A
         "close_report_count": len(close_reports),
         "goal_portion_complete_all": bool(close_reports)
         and all(r.goal_portion_complete for r in close_reports),
-        "early_exit_count": sum(1 for r in close_reports if r.early_exit),
-        "deferred_item_count": sum(len(r.deferred_items) for r in close_reports),
+        "early_exit_count": sum(1 for r in windowed_reports if r.early_exit),
+        "deferred_item_count": sum(len(r.deferred_items) for r in windowed_reports),
         "recommendation_count": sum(len(r.recommendations) for r in close_reports),
         "tool_call_count_total": sum(
             (n.execution.tool_call_count if n.execution else 0) for n in completed
@@ -111,7 +126,7 @@ def build_evidence(goal: Any, task_complexity: str | None = None) -> dict[str, A
         "latest_signal_kind": latest.kind if latest is not None else None,
         "latest_signal_confidence": latest.confidence if latest is not None else None,
         "audit_signal_count": len(audit_signals(goal)),
-        "eval_round_count": sum(1 for n in goal.steps.nodes.values() if n.kind == "eval"),
+        "eval_round_count": len(eval_iterations),
     }
 
 
@@ -190,7 +205,7 @@ async def decide_coverage_eval(
         return False
     if _clean_evidence(goal, evidence) and not human_directive_ids:
         logger.info("[coverage_gate] clean close reports + high-confidence completion; skip Eval")
-        _consume_signals(goal, "root_eval", signals)
+        consume_signals(goal, "root_eval", signals)
         ctx.ce.defer_save()
         return False
 
@@ -229,7 +244,7 @@ async def decide_coverage_eval(
         decision.reasoning,
     )
     if not decision.should_run_eval:
-        _consume_signals(goal, "root_eval", signals)
+        consume_signals(goal, "root_eval", signals)
         ctx.ce.defer_save()
         return False
     return True
@@ -238,6 +253,7 @@ async def decide_coverage_eval(
 __all__ = [
     "audit_signals",
     "build_evidence",
+    "consume_signals",
     "decide_coverage_eval",
     "evidence_fingerprint",
     "signal_lines",

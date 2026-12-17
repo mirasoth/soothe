@@ -141,6 +141,7 @@ class TestScratchProjectionRoundTrip:
                         "depends_on_local": None,
                         "in_scope": True,
                         "necessary_for_user_goal": True,
+                        "derived_from_step_ids": [],
                         "task_complexity": "simple",
                     }
                 ],

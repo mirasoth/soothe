@@ -8,7 +8,7 @@ import random
 import time
 import traceback
 from collections import deque
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolMessage
@@ -39,6 +39,7 @@ from soothe.config.constants import (
     DEFAULT_TOOL_OUTPUT_CHARS,
 )
 from soothe.sloop.clarification.detector import ClarificationDetector
+from soothe.sloop.clarification.directive_history import prior_answers_for_questions
 from soothe.sloop.clarification.gate_kinds import AskUserResumeMarker
 from soothe.sloop.clarification.interrupt_kinds import (
     is_clarification_interrupt_payload,
@@ -322,16 +323,21 @@ def _capture_interrupts(
     *,
     resume_ticket: ResumeTicket | None = None,
     step_id: str | None = None,
-) -> bool:
+    prior_history: Any = None,
+) -> tuple[bool, dict[str, Any]]:
     """Capture ask_user / tool_approval interrupts into the relay queue.
 
     Every interrupt enters the queue — none are dropped. The originating
-    step halts and resumes via `Command(resume=...)` when its entry
-    reaches the head.
+    step halts and resumes via `Command(resume=...)` when its entry reaches
+    the head. Exception: an execute-origin ask whose questions were already
+    answered in this goal run is not re-asked — the prior answer is returned
+    as an auto-resume payload (loop 9ed4: the operator answered the same
+    cleanse question twice with opposite choices).
 
-    Returns `True` if at least one interrupt was captured.
+    Returns `(captured, already_answered_resume)`.
     """
     captured = False
+    already_answered_resume: dict[str, Any] = {}
     for interrupt_obj in interrupts:
         value = interrupt_obj.value
         iid = getattr(interrupt_obj, "id", None) or str(id(interrupt_obj))
@@ -342,6 +348,18 @@ def _capture_interrupts(
             origin_node=origin_node,
         )
         if request is not None:
+            if request.origin_node == ORIGIN_EXECUTE:
+                prior_answers = prior_answers_for_questions(request.questions, prior_history)
+                if prior_answers is not None:
+                    logger.info(
+                        "[executor] execute-origin ask already answered; "
+                        "replaying prior answer(s) instead of re-asking "
+                        "(interrupt=%s, questions=%d)",
+                        iid,
+                        len(request.questions),
+                    )
+                    already_answered_resume[iid] = {"answers": prior_answers}
+                    continue
             if request.origin_node == ORIGIN_TOOL_APPROVAL:
                 logger.info("[executor] captured tool_approval interrupt id=%s", iid)
             ticket = resume_ticket or ResumeTicket()
@@ -356,7 +374,7 @@ def _capture_interrupts(
             # A recognized shape that failed to parse (e.g. empty questions) —
             # surface it the same way the prior per-shape branching did.
             logger.warning("[executor] uncapturable interrupt id=%s; stopping", iid)
-    return captured
+    return captured, already_answered_resume
 
 
 class Executor:
@@ -391,6 +409,8 @@ class Executor:
         clarification_mode: str | None = None,
         human_attached: bool = False,
         interaction_mode_provider: Callable[[], str | None] | None = None,
+        pause_executions_by_step: Mapping[str, Sequence[Any]] | None = None,
+        clarification_history_provider: Callable[[], list[Any] | None] | None = None,
     ) -> None:
         """Initialize the Execute phase.
 
@@ -424,6 +444,14 @@ class Executor:
                 set, each step thread reads the latest value (picking up
                 hot-swapped bypass/ask/plan mid-wave) instead of the static
                 snapshot captured at construction time.
+            pause_executions_by_step: Pause-segment `StepExecution`
+                snapshots keyed by step id, collected by the station from the
+                CE StepDAG. The close assessment merges them so a step that
+                paused on a clarification is judged on its accumulated work.
+            clarification_history_provider: Live-read callable returning the
+                clarification history channel. Execute-origin asks whose
+                questions a human already answered in this goal run are
+                answered from it instead of re-asking.
         """
         self.core_agent = core_agent
         self._checkpointer = checkpointer
@@ -456,6 +484,27 @@ class Executor:
         # checkpoint read and refreshed from the post-stream graph state; the
         # pre-stream checkpoint read only happens on a thread's first dispatch.
         self._thread_message_ids: dict[str, frozenset[str]] = {}
+        # IG-843: pause-segment snapshots per step id (station-collected from
+        # the CE StepDAG at construction time). The close assessment merges
+        # them so a clarification pause does not erase the paused segment's
+        # work from the report (loop 9ed4).
+        self._pause_executions_by_step: Mapping[str, Sequence[Any]] = (
+            dict(pause_executions_by_step) if pause_executions_by_step else {}
+        )
+        # IG-843: live clarification-history read for the execute-origin
+        # re-ask guard (the channel mutates during a wave via gate answers).
+        self._clarification_history_provider = clarification_history_provider
+
+    def _prior_clarification_history(self) -> list[Any] | None:
+        """Current clarification history, or `None` when unavailable."""
+        provider = self._clarification_history_provider
+        if provider is None:
+            return None
+        try:
+            return provider() or None
+        except Exception:
+            logger.debug("[executor] clarification history provider failed", exc_info=True)
+            return None
 
     def _execute_min_answer_chars(self) -> int:
         if self._config is None:
@@ -1130,6 +1179,7 @@ class Executor:
         interrupt_occurred = False
         captured_clarification = False
         uncapturable_ask_user = False
+        already_answered_resume: dict[str, Any] | None = None
         clarification_enabled = (
             detector is not None and capture is not None and loop_state_view is not None
         )
@@ -1176,7 +1226,7 @@ class Executor:
                     ticket.step_description = step_description
                 if step_start_perf is not None:
                     ticket.prior_duration_ms = int((time.perf_counter() - step_start_perf) * 1000)
-                _capture_interrupts(
+                _captured, _auto_resume = _capture_interrupts(
                     (interrupt_obj,),
                     detector,  # type: ignore[arg-type]
                     capture,  # type: ignore[arg-type]
@@ -1184,7 +1234,13 @@ class Executor:
                     origin_node,
                     resume_ticket=ticket,
                     step_id=step_id,
+                    prior_history=self._prior_clarification_history(),
                 )
+                if _auto_resume:
+                    if already_answered_resume is None:
+                        already_answered_resume = {}
+                    already_answered_resume.update(_auto_resume)
+                    continue
                 if capture.head is not None:
                     captured_clarification = True
                 else:
@@ -1197,6 +1253,7 @@ class Executor:
             interrupt_occurred=interrupt_occurred,
             captured_clarification=captured_clarification,
             uncapturable_ask_user=uncapturable_ask_user,
+            already_answered_resume=already_answered_resume,
         )
 
     async def _resumable_stream(
@@ -1287,6 +1344,7 @@ class Executor:
                 # `GraphInterrupt` mid-stream. The interrupt objects are on
                 # `exc.args[0]`, NOT in graph state. Capture them directly.
                 logger.info("[executor] GraphInterrupt during stream (step=%s)", step_id)
+                auto_resume: dict[str, Any] = {}
                 if clarification_enabled:
                     # Build the resume ticket before enqueuing so the queue
                     # entry carries the thread_id + step identity the resume
@@ -1303,7 +1361,7 @@ class Executor:
                         ticket.prior_duration_ms = int(
                             (time.perf_counter() - step_start_perf) * 1000
                         )
-                    _capture_interrupts(
+                    _captured, auto_resume = _capture_interrupts(
                         _extract_interrupts_from_graph_interrupt(exc),
                         detector,  # type: ignore[arg-type]
                         capture,  # type: ignore[arg-type]
@@ -1311,7 +1369,27 @@ class Executor:
                         origin_node,
                         resume_ticket=ticket,
                         step_id=step_id,
+                        prior_history=self._prior_clarification_history(),
                     )
+                # IG-843: an execute-origin ask already answered in this goal
+                # run replays the prior answer instead of halting for the
+                # relay — the step never parks and the user is not re-asked.
+                if auto_resume:
+                    interrupt_iterations += 1
+                    if interrupt_iterations > _MAX_INTERRUPT_ITERATIONS:
+                        logger.warning(
+                            "CoreAgent interrupt resume: exceeded iteration limit (%d); "
+                            "stopping stream",
+                            _MAX_INTERRUPT_ITERATIONS,
+                        )
+                        return
+                    current_input = Command(resume=auto_resume)
+                    if _is_ask_user_resume_payload(auto_resume):
+                        # The replayed gate must not re-run veritas: the
+                        # prior answer is already the resume value.
+                        configurable = graph_config.setdefault("configurable", {})
+                        configurable[SOOTHE_ASK_USER_RESUME_KEY] = AskUserResumeMarker()
+                    continue
                 # When the queue is non-empty, the step halts — the CoreAgent
                 # thread is checkpointed with the pending LangGraph interrupt.
                 # node_execute reads the queue and routes to await_clarification.
@@ -1335,6 +1413,22 @@ class Executor:
                 step_description=step_description,
                 step_start_perf=step_start_perf,
             )
+            if fetch.already_answered_resume:
+                # IG-843: replay the prior answer for an already-answered ask
+                # instead of halting for the relay.
+                interrupt_iterations += 1
+                if interrupt_iterations > _MAX_INTERRUPT_ITERATIONS:
+                    logger.warning(
+                        "CoreAgent interrupt resume: exceeded iteration limit (%d); "
+                        "stopping stream",
+                        _MAX_INTERRUPT_ITERATIONS,
+                    )
+                    return
+                current_input = Command(resume=fetch.already_answered_resume)
+                if _is_ask_user_resume_payload(fetch.already_answered_resume):
+                    configurable = graph_config.setdefault("configurable", {})
+                    configurable[SOOTHE_ASK_USER_RESUME_KEY] = AskUserResumeMarker()
+                continue
             if fetch.captured_clarification:
                 return
             if fetch.uncapturable_ask_user:
@@ -2749,7 +2843,10 @@ class Executor:
                             # re-dispatching it would replay the unanswered
                             # interrupt forever.
                             if res.paused_by_clarification:
-                                yield StepClarificationPause(step_id=sid)
+                                yield StepClarificationPause(
+                                    step_id=sid,
+                                    paused_result=res.step_result,
+                                )
                             else:
                                 yield res.step_result
                 else:
@@ -3629,8 +3726,20 @@ class Executor:
                 step_success and main_tool_call_count == 0 and subgraph_tool_call_count == 0
             )
             if step.kind == "action" and not captured_clarification and not toolless_success:
-                from soothe.sloop.eval.step_close_report import assess_step_close
+                from soothe.sloop.eval.step_close_report import (
+                    accumulate_segment_evidence,
+                    assess_step_close,
+                )
 
+                # IG-843: merge the pause-segment snapshots so a clarification
+                # pause does not erase the paused segment's work from the
+                # report (loop 9ed4: the resumed segment closed with only an
+                # answer echo and 263 prior tools vanished from the report).
+                segment_evidence = accumulate_segment_evidence(
+                    list(self._pause_executions_by_step.get(step.id, ())),
+                    current_tool_calls=main_tool_call_count,
+                    current_subgraph_tool_calls=subgraph_tool_call_count,
+                )
                 close_report = await assess_step_close(
                     fast_model=self._fast_model,
                     user_goal=resolve_user_request(loop_state) if loop_state is not None else "",
@@ -3639,6 +3748,7 @@ class Executor:
                     outcome_summary=primary_outcome,
                     soothe_config=self._config,
                     goal_trace=self._goal_trace,
+                    segment_evidence=segment_evidence,
                 )
                 primary_outcome["step_close_report"] = close_report.model_dump()
             step_error: str | None = None

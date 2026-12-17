@@ -6,6 +6,7 @@ import logging
 from dataclasses import replace
 from typing import Any
 
+from soothe.sloop.clarification.directive_history import append_history_entry
 from soothe.sloop.clarification.gate_kinds import (
     build_requested_payload,
     classify_gate,
@@ -270,23 +271,28 @@ async def node_await_clarification(
         ctx.clarification_resume_answers = None
         ctx.clarification_resume_text = None
 
-    # Append to clarification history so veritas can reference prior Q&A
-    # in subsequent clarifications for the same goal, and so the coverage
-    # audit sees the operator's answer as authoritative goal scope.
+    # IG-843: the graph channel is the durable history authority (Rule 15).
+    # `ctx.loop_state` is rebuilt per `run()` — including clarification-resume
+    # turns — so basing the append on it clobbered the persisted history and
+    # renumbered directives (loop 9ed4: H1 flipped from "Cleanse then commit"
+    # to "No, just verify" mid-goal). Append onto the channel value, falling
+    # back to the in-memory state only when the channel has nothing yet.
+    channel_history = state.get("clarification_history")
     loop_state = getattr(ctx, "loop_state", None)
-    if loop_state is not None:
+    if channel_history is not None:
+        history = list(channel_history)
+    else:
         history = list(getattr(loop_state, "clarification_history", []) or [])
-        history.append(
-            {
-                "questions": list(request.questions),
-                "answers": list(answer.answers),
-                "source": answer.source,
-                "confidence": answer.confidence,
-            }
-        )
-        # Cap at 20 entries to bound memory.
-        if len(history) > 20:
-            history = history[-20:]
+    append_history_entry(
+        history,
+        questions=list(request.questions),
+        answers=list(answer.answers),
+        source=answer.source,
+        confidence=answer.confidence,
+    )
+    # Cap at 20 entries to bound memory.
+    if len(history) > 20:
+        history = history[-20:]
 
     # Project the answers into relay_state so the relay owns the write path.
     # The origin node (execute / plan_review) consumes via
@@ -302,8 +308,14 @@ async def node_await_clarification(
                 scratch=ctx.scratch,
             )
         )
+    # Mirror onto the in-memory LoopState for same-turn readers (veritas view),
+    # then patch the channel with the appended history.
     if loop_state is not None:
-        result["clarification_history"] = history
+        try:
+            loop_state.clarification_history = list(history)
+        except AttributeError:
+            logger.debug("[await_clarification] cannot mirror history; loop state read-only")
+    result["clarification_history"] = history
     return result
 
 

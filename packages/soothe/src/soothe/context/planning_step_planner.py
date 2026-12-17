@@ -23,6 +23,30 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def step_execution_from_record(r: Any) -> StepExecution:
+    """Map one `StepExecutionRecord` to a CE `StepExecution`.
+
+    Single mapping for every persistence site (record_iteration, the park
+    path, and this subengine's `record_step_outcomes`).
+    """
+    return StepExecution(
+        duration_ms=r.duration_ms,
+        thread_id=r.thread_id,
+        error=r.error,
+        error_type=r.error_type,
+        outcome=r.outcome if r.outcome else None,
+        tool_call_count=r.tool_call_count,
+        subagent_task_completions=r.subagent_task_completions,
+        hit_subagent_cap=r.hit_subagent_cap,
+        hit_tool_budget=r.hit_tool_budget,
+        hit_identical_repeat=r.hit_identical_repeat,
+        retry_attempt=r.retry_attempt,
+        recovered_by_retry=r.recovered_by_retry,
+        prior_attempts_tool_calls=r.prior_attempts_tool_calls,
+        prior_attempts_duration_ms=r.prior_attempts_duration_ms,
+    )
+
+
 @dataclass
 class _DagStats:
     """Primitive DAG stats extracted from a goal's StepDAG for heuristic functions."""
@@ -138,22 +162,7 @@ class StepPlanningSubengine:
             return
 
         for r in step_results:
-            execution = StepExecution(
-                duration_ms=r.duration_ms,
-                thread_id=r.thread_id,
-                error=r.error,
-                error_type=r.error_type,
-                outcome=r.outcome if r.outcome else None,
-                tool_call_count=r.tool_call_count,
-                subagent_task_completions=r.subagent_task_completions,
-                hit_subagent_cap=r.hit_subagent_cap,
-                hit_tool_budget=r.hit_tool_budget,
-                hit_identical_repeat=r.hit_identical_repeat,
-                retry_attempt=r.retry_attempt,
-                recovered_by_retry=r.recovered_by_retry,
-                prior_attempts_tool_calls=r.prior_attempts_tool_calls,
-                prior_attempts_duration_ms=r.prior_attempts_duration_ms,
-            )
+            execution = step_execution_from_record(r)
             if r.success:
                 goal.steps.mark_completed(r.step_id, execution)
             else:

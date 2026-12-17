@@ -10,10 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Record fine-grained goal and step status changes in the Context Engine as they happen, so step retries, tool-budget exhaustion and clarification pauses survive a restart.
+- Snapshot each clarification-paused step segment as `StepNode.pause_executions` evidence, so the resumed segment's close assessment judges the accumulated work instead of only the answer echo (loop 9ed4: a 263-tool segment closed as "only an ask_user answer").
+- Assign stable stored directive ids to human clarification answers at write time, and keep the eval parent's `coverage_verdict` execution on the StepDAG across the `decomposed` transition, so audit rounds can see prior verdicts and what they spawned.
+- Let the coverage verdict declare `derived_from_step_ids` backlinks; commit them on continuation steps and render them in the audit envelope.
 
 ### Fixed
 
 - Persist finished step outcomes when a wave parks for a clarification, so the resumed wave does not re-run completed siblings from scratch.
+- Base the clarification-history append on the graph channel instead of the per-run loop state, so a clarification resume turn no longer clobbers prior answers and renumbers `H1` mid-goal (loop 9ed4: `H1` meant "Cleanse then commit" and later "No, just verify").
+- Replay the prior answer for an execute-origin `ask_user` whose questions a human already answered, instead of parking the step and re-asking (loop 9ed4: the operator answered the same cleanse question twice with opposite choices).
+- Dedup eval continuation proposals per subtask against existing non-failed action steps, so the same scope cannot re-enter under a reworded title (loop 9ed4: the same scope ran three times).
+- Window the `early_exit`/`deferred` hard-trigger evidence to the latest Eval round and consume triggering monitor signals once the audit envelope is built, so a stale early exit or `coverage_gap` can no longer force an audit at every boundary while the stagnation guard never fires.
+
+### Changed
+
+- Render eval-envelope step rows with bounded outcome previews instead of full outcome dicts, keeping close reports and verdict lineage full-fidelity (loop 9ed4: a one-tool verdict consumed 46.6k input tokens).
 
 ## [v1.5.0] - 2026-12-16
 

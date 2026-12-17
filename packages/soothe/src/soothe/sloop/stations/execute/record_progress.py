@@ -76,6 +76,48 @@ async def _emit_step_rail_events(
             )
 
 
+async def attach_decompose_parent_execution(
+    ce: Any,
+    goal_id: str | None,
+    record: Any,
+) -> None:
+    """Attach a decomposing parent's execution without the status flip.
+
+    RECONCILE owns the parent's `decomposed` transition, so the parent must
+    not be completed/failed here — but its `StepExecution` (an Eval parent's
+    carries the `coverage_verdict`) is durable audit evidence. Without this
+    attach, the verdict vanished from the StepDAG and the next Eval round
+    could not see what the previous round already decided (loop 9ed4).
+    Best-effort: failures log and never block the wave.
+    """
+    if ce is None or not goal_id:
+        return
+    try:
+        from soothe.context.models import StepCloseReport
+        from soothe.context.planning_step_planner import step_execution_from_record
+
+        goal = await ce.get_goal(goal_id)
+        node = goal.steps.nodes.get(record.step_id) if goal is not None else None
+        if node is None:
+            return
+        node.execution = step_execution_from_record(record)
+        if isinstance(record.outcome, dict):
+            close_data = record.outcome.get("step_close_report")
+            if close_data is not None:
+                node.close_report = StepCloseReport.model_validate(close_data)
+        ce.defer_save()
+        logger.info(
+            "[record_iteration] attached decomposing parent execution (step=%s)",
+            record.step_id,
+        )
+    except Exception:
+        logger.warning(
+            "[record_iteration] decomposing parent execution attach failed (step=%s)",
+            record.step_id,
+            exc_info=True,
+        )
+
+
 async def node_record_iteration(ctx: LoopRuntimeContext, _state: dict[str, Any]) -> dict[str, Any]:
     """Checkpoint persist + iteration_completed emission; advance iteration counter."""
     state = ctx.loop_state
@@ -111,7 +153,8 @@ async def node_record_iteration(ctx: LoopRuntimeContext, _state: dict[str, Any])
 
     if ctx.ce is not None:
         try:
-            from soothe.context.models import StepCloseReport, StepExecution
+            from soothe.context.models import StepCloseReport
+            from soothe.context.planning_step_planner import step_execution_from_record
 
             for r in step_results:
                 if r.step_id in decompose_parent_ids:
@@ -119,22 +162,11 @@ async def node_record_iteration(ctx: LoopRuntimeContext, _state: dict[str, Any])
                         "[record_iteration] skip CE complete for decomposing parent %s",
                         r.step_id,
                     )
+                    # IG-843: the verdict-bearing execution still lands on the
+                    # node (no status flip) so later rounds can read it.
+                    await attach_decompose_parent_execution(ctx.ce, ctx.ce_goal_id, r)
                     continue
-                execution = StepExecution(
-                    duration_ms=r.duration_ms,
-                    thread_id=r.thread_id,
-                    error=r.error,
-                    error_type=r.error_type,
-                    outcome=r.outcome if r.outcome else None,
-                    tool_call_count=r.tool_call_count,
-                    subagent_task_completions=r.subagent_task_completions,
-                    hit_subagent_cap=r.hit_subagent_cap,
-                    hit_tool_budget=r.hit_tool_budget,
-                    retry_attempt=r.retry_attempt,
-                    recovered_by_retry=r.recovered_by_retry,
-                    prior_attempts_tool_calls=r.prior_attempts_tool_calls,
-                    prior_attempts_duration_ms=r.prior_attempts_duration_ms,
-                )
+                execution = step_execution_from_record(r)
                 if ctx.ce_goal_id and isinstance(r.outcome, dict):
                     close_data = r.outcome.get("step_close_report")
                     if close_data is not None:

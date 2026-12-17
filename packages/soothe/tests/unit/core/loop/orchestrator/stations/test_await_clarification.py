@@ -805,3 +805,56 @@ async def test_answered_event_carries_the_answers_for_surface_cleanup() -> None:
     assert answered[0]["origin_node"] == "execute"
     assert answered[0]["gate"] == "auto_confirm"  # execute origin under a human
     assert answered[0]["source"] == "veritas"
+
+
+# ── IG-843: channel-authoritative history + stable directive ids ──────────
+
+
+def _prior_directive_entry() -> dict[str, Any]:
+    return {
+        "questions": ["Cleanse before committing?"],
+        "answers": ["Cleanse then commit"],
+        "source": "human",
+        "confidence": None,
+    }
+
+
+async def test_resume_turn_appends_to_channel_history_without_clobber() -> None:
+    """Loop 9ed4 regression: the resume turn must append to the channel
+    history, not rebuild from the fresh per-run in-memory state — otherwise
+    the first directive vanishes and H1 flips meaning mid-goal."""
+    from soothe.sloop.clarification.directive_history import human_directive_ids
+
+    policy = _InteractivePolicyStub(
+        ClarificationAnswer(answers=("No, just verify",), source="human")
+    )
+    ctx = _StubCtx(policy=policy, clarification_resume_answers=["No, just verify"])
+    state = _pending_state(questions=("Cleanse again before verifying?",))
+    state["clarification_history"] = [_prior_directive_entry()]
+
+    result = await node_await_clarification(ctx, state)
+
+    history = result["clarification_history"]
+    assert len(history) == 2
+    assert history[0]["answers"] == ["Cleanse then commit"]
+    assert history[1]["answers"] == ["No, just verify"]
+    # Stable ids: the prior answer keeps H1, the new answer gets H2.
+    assert human_directive_ids(history) == ["H1", "H2"]
+
+
+async def test_channel_missing_falls_back_to_in_memory_history() -> None:
+    """Without a channel value the in-memory state is still the base."""
+    from soothe.sloop.clarification.directive_history import human_directive_ids
+
+    policy = _InteractivePolicyStub(ClarificationAnswer(answers=("second answer",), source="human"))
+    ctx = _StubCtx(policy=policy)
+    ctx.loop_state = SimpleNamespace(clarification_history=[_prior_directive_entry()])
+    state = _pending_state()
+
+    result = await node_await_clarification(ctx, state)
+
+    history = result["clarification_history"]
+    assert len(history) == 2
+    assert human_directive_ids(history) == ["H1", "H2"]
+    # Same-turn readers see the mirror on the in-memory state.
+    assert len(ctx.loop_state.clarification_history) == 2

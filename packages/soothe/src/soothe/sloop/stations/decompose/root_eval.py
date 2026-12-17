@@ -5,6 +5,13 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from soothe.sloop.clarification.directive_history import (
+    RETRY_SENTINEL,
+    answer_directive_id,
+    human_directive_ids,
+    is_human_directive_answer,
+    normalize_directive_ids,
+)
 from soothe.sloop.eval.coverage_gate import signal_lines
 from soothe.sloop.orchestrator.node_base import (
     LoopNode,
@@ -198,7 +205,7 @@ async def _settle_pce_monitor(ctx: LoopRuntimeContext) -> None:
             await monitor.settle(timeout)
 
 
-_RETRY_SENTINEL = "(retry)"
+_RETRY_SENTINEL = RETRY_SENTINEL
 
 
 def _question_text(question: Any) -> str:
@@ -208,30 +215,15 @@ def _question_text(question: Any) -> str:
     return str(question)
 
 
-def _is_human_directive_answer(source: str, answer: str) -> bool:
-    """Whether a clarification Q&A pair is an authoritative human directive."""
-    return source == "human" and bool(answer) and answer not in (_RETRY_SENTINEL, "(no answer)")
-
-
 def _human_directive_ids(history: Any) -> list[str]:
-    """Structured identifiers of human-answered clarification Q&A pairs.
+    """Stored identifiers of human-answered clarification Q&A pairs.
 
-    Each real (non-retry) human answer gets a stable `H<n>` id in history
-    order. ROOT_EVAL uses these to check that a `complete=true` verdict
+    Ids are assigned at write time and stored on the entry, so a trimmed or
+    rewritten history never renumbers them (loop 9ed4 saw `H1` flip meaning
+    mid-goal). ROOT_EVAL uses these to check that a `complete=true` verdict
     explicitly accounted for every operator directive.
     """
-    ids: list[str] = []
-    for item in history or []:
-        if not isinstance(item, dict):
-            continue
-        source = item.get("source", "unknown")
-        questions = item.get("questions") or []
-        answers = item.get("answers") or []
-        for i in range(max(len(questions), len(answers))):
-            a = str(answers[i]) if i < len(answers) else ""
-            if _is_human_directive_answer(source, a):
-                ids.append(f"H{len(ids) + 1}")
-    return ids
+    return human_directive_ids(history)
 
 
 def _format_prior_clarifications(history: Any) -> str:
@@ -245,8 +237,9 @@ def _format_prior_clarifications(history: Any) -> str:
     """
     if not history:
         return ""
+    normalize_directive_ids(history)
     lines: list[str] = []
-    directive_no = 0
+    directive_ids: list[str] = []
     for item in history:
         if not isinstance(item, dict):
             continue
@@ -261,13 +254,14 @@ def _format_prior_clarifications(history: Any) -> str:
                 continue
             conf_str = f" (conf={confidence:.2f})" if confidence is not None else ""
             tag = ""
-            if _is_human_directive_answer(source, a):
-                directive_no += 1
-                tag = f" [H{directive_no}] HUMAN DIRECTIVE — in-scope goal extension"
+            if is_human_directive_answer(source, a):
+                directive_id = answer_directive_id(item, i)
+                if directive_id is not None:
+                    tag = f" [{directive_id}] HUMAN DIRECTIVE — in-scope goal extension"
+                    directive_ids.append(directive_id)
             lines.append(f"Q: {q}\nA: {a} [source={source}{conf_str}]{tag}")
     if not lines:
         return ""
-    directive_ids = [f"H{i + 1}" for i in range(directive_no)]
     ack_line = ""
     if directive_ids:
         ack_line = (
@@ -286,6 +280,70 @@ def _format_prior_clarifications(history: Any) -> str:
     )
 
 
+def _eval_lineage_lines(node: Any, nodes: list[Any]) -> str:
+    """Render one Eval node's recorded verdict and its spawned children.
+
+    The previous Eval rounds' verdicts and the steps they spawned are the
+    lineage the next audit must see: without them a reworded recommendation
+    from an old close report re-entered as new work (loop 9ed4 ran the same
+    scope three times under three titles).
+    """
+    if node.kind != "eval":
+        return ""
+    parts: list[str] = []
+    outcome = node.execution.outcome if node.execution is not None else None
+    verdict = outcome.get("coverage_verdict") if isinstance(outcome, dict) else None
+    if isinstance(verdict, dict):
+        reasoning = " ".join(str(verdict.get("reasoning") or "").split())[:240]
+        parts.append(f"  verdict=complete={verdict.get('complete')} reasoning={reasoning!r}")
+    children = [c for c in nodes if c.parent_step_id == node.id and c.kind != "eval"]
+    if children:
+        rendered = ", ".join(
+            f"{c.id}[{c.status}"
+            + (
+                f", goal_portion_complete={c.close_report.goal_portion_complete}"
+                if c.close_report is not None
+                else ""
+            )
+            + f"]: {c.description}"
+            for c in children
+        )
+        parts.append(f"  spawned={rendered}")
+    return "\n".join(parts)
+
+
+# IG-843: bound the outcome preview rendered per step row. The full outcome
+# (step envelope, prior-AI tails, metrics) rides the ledger; the audit prompt
+# needs only the structured tail (loop 9ed4: a one-tool verdict consumed
+# 46.6k input tokens largely re-reading full briefs).
+_OUTCOME_PREVIEW_CAP = 240
+
+
+def _compact_outcome(outcome: Any) -> str:
+    """Render one step's outcome as a bounded structured preview."""
+    if not isinstance(outcome, dict):
+        return "(none)"
+    parts: list[str] = []
+    tool = outcome.get("tool_name") or outcome.get("type") or "unknown"
+    parts.append(f"last_tool={tool}")
+    tools_completed = outcome.get("tools_completed")
+    if isinstance(tools_completed, int):
+        parts.append(f"tools_completed={tools_completed}")
+    summary = outcome.get("output_summary")
+    text = ""
+    if isinstance(summary, dict):
+        text = str(summary.get("first") or "")
+    elif summary is not None:
+        text = str(summary)
+    if text:
+        joined = " ".join(text.split())
+        parts.append(f"output_preview={joined[:_OUTCOME_PREVIEW_CAP]!r}")
+    error = outcome.get("error")
+    if error:
+        parts.append(f"error={str(error)[:200]!r}")
+    return "{" + ", ".join(parts) + "}"
+
+
 def _eval_envelope(
     goal_text: str,
     nodes: list[Any],
@@ -295,11 +353,18 @@ def _eval_envelope(
     for node in nodes:
         close = node.close_report.model_dump() if node.close_report is not None else None
         outcome = node.execution.outcome if node.execution is not None else None
+        derived = (
+            f"\n  derived_from={list(node.derived_from_step_ids)}"
+            if node.derived_from_step_ids
+            else ""
+        )
         rows.append(
             f"- {node.id} kind={node.kind} status={node.status}: {node.description}\n"
             f"  expected={node.expected_output or '(unspecified)'}\n"
             f"  close_report={close or '(none)'}\n"
-            f"  outcome={outcome or '(none)'}"
+            f"  outcome={_compact_outcome(outcome)}"
+            f"{derived}\n"
+            f"{_eval_lineage_lines(node, nodes)}".rstrip("\n")
         )
     history = "\n".join(rows)
     prior_section = _format_prior_clarifications(prior_clarifications)
@@ -620,6 +685,18 @@ class RootEvalNode(LoopNode):
                 if evaluation == "stagnated":
                     logger.warning("[root_eval] no new evidence since last Eval; finalize")
                     return NodeResult(payload={"root_eval_route": "finalize"})
+
+                # IG-843: the triggering signals have now reached the auditor
+                # (rendered in the envelope) — mark them consumed so a stale
+                # `coverage_gap` cannot re-trigger and re-feed every later
+                # boundary (loop 9ed4's signals stayed unconsumed forever).
+                from soothe.sloop.eval.coverage_gate import (
+                    audit_signals,
+                    consume_signals,
+                )
+
+                consume_signals(goal, "eval", audit_signals(goal))
+                ctx.ce.defer_save()
 
                 eval_cfg = getattr(ctx.strange_loop.config.agent.loop, "eval", None)
                 max_rounds = positive_config_int(

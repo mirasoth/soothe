@@ -29,6 +29,17 @@ class ProposedSubtask(BaseModel):
         default=True,
         description="Eval assertion that this child is necessary to complete the user goal.",
     )
+    # IG-843: structured backlink — the step ids whose close reports this
+    # subtask derives from. The Eval LLM declares the evidence basis so later
+    # rounds can see a scope was already attempted (loop 9ed4: the same scope
+    # ran three times under three titles).
+    derived_from_step_ids: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Step ids of the close reports or outcomes this subtask derives from; "
+            "empty for genuinely new work."
+        ),
+    )
     task_complexity: TaskComplexity = Field(
         default=TaskComplexity.SIMPLE,
         description=(

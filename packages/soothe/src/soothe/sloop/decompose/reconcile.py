@@ -148,24 +148,34 @@ def plan_commit_from_proposals(
             scoped = [sub for sub in subtasks if sub.in_scope and sub.necessary_for_user_goal]
             if not scoped:
                 continue
-            subtasks = scoped
-            proposed_fingerprint = tuple(
-                sorted(normalize_subtask_key(sub.description) for sub in subtasks)
-            )
-            prior_eval_fingerprints = {
-                tuple(
-                    sorted(
-                        normalize_subtask_key(child.description)
-                        for child in dag.nodes.values()
-                        if child.parent_step_id == prior.id and child.kind != "eval"
-                    )
-                )
-                for prior in dag.nodes.values()
-                if prior.kind == "eval" and prior.id != parent_id
+            # IG-843: per-subtask exact-description dedup. The old whole-set
+            # fingerprint let a reworded duplicate through (loop 9ed4: the
+            # same scope ran three times under three titles); a subtask whose
+            # normalized description matches an existing action node whose
+            # work actually ran and stood is dropped here. Failed steps (their
+            # retry is a legitimate re-proposal) and skipped/superseded steps
+            # (their work never ran) stay out of the base.
+            existing_action_keys = {
+                normalize_subtask_key(node.description)
+                for node in dag.nodes.values()
+                if node.kind != "eval" and node.status in ("completed", "decomposed")
             }
-            if proposed_fingerprint in prior_eval_fingerprints:
+            deduped = [
+                sub
+                for sub in scoped
+                if normalize_subtask_key(sub.description) not in existing_action_keys
+            ]
+            if len(deduped) < len(scoped):
+                logger.info(
+                    "Eval continuation dedup: parent=%s dropped=%d kept=%d",
+                    parent_id,
+                    len(scoped) - len(deduped),
+                    len(deduped),
+                )
+            if not deduped:
                 rejections.append(ReconcileRejection(parent_id, "identical_eval_continuation"))
                 continue
+            subtasks = deduped
         cap = _branch_cap(parent_id, dag, config)
         if len(subtasks) > cap:
             logger.info(
@@ -246,6 +256,9 @@ def plan_commit_from_proposals(
             secondary_parent_step_ids=list(secondaries),
             status="pending",
             task_complexity=sub.task_complexity.value if sub.task_complexity else None,
+            # IG-843: structured continuation backlink — the close reports the
+            # Eval derived this subtask from.
+            derived_from_step_ids=list(sub.derived_from_step_ids or []),
         )
         new_nodes.append(node)
 

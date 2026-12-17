@@ -22,6 +22,9 @@ Choose exactly one outcome:
    - Set `task_complexity` to `simple` or `complex`.
    - Use `depends_on_local` only for dependencies within this list,
      indexed from 0.
+   - Set `derived_from_step_ids` to the step ids whose close reports or
+     outcomes this subtask derives from; leave it empty for genuinely new
+     work.
    Do not invent speculative work or create subtasks to ask the user.
    If no concrete continuation step exists, do not fabricate one.
    Never put "ask the user" / "present the decision" / "confirm with the
@@ -46,6 +49,19 @@ RULES:
   A bare incomplete verdict forces re-audit instead of progress.
 - Ground every proposed gap in available execution evidence.
 - Acknowledge every human directive only when its work is evidenced.
+- Do NOT re-propose work a step already performed: check the step history
+  first — each eval row lists its recorded verdict and the steps it spawned.
+  When a prior wave's step covered a scope (its close report or evidence
+  shows the work done), do not emit the same scope under a reworded title —
+  cite the existing evidence in your reasoning instead, and mark complete
+  when nothing actionable remains.
+- A pure sequential chain gains nothing over finishing in one step: when
+  every subtask depends on the previous one, prefer a single subtask or
+  finishing the audit in-thread. Declare `depends_on_local` only for hard
+  ordering (a later step literally consumes the earlier step's output).
+- A green `./scripts/verify_finally.sh` on an unchanged tree (cached green)
+  satisfies the verification gate: do not emit a verification-only subtask
+  unless the tree changed or the previous verification failed.
 
 ARGS:
 complete: bool
@@ -53,7 +69,8 @@ reasoning: str
 acknowledged_human_directives: list[str] (default: [])
 remaining_subtasks: [{
   description, full_description, expected_output, execution_hint,
-  depends_on_local, in_scope, necessary_for_user_goal, task_complexity
+  depends_on_local, in_scope, necessary_for_user_goal, task_complexity,
+  derived_from_step_ids
 }]
 pending_clarification: {
   questions: [{

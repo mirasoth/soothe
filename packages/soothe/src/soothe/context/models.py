@@ -140,7 +140,7 @@ class CoverageSignal(BaseModel):
     confidence: float = 0.0
     evidence: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-    consumed_by: Literal["root_eval", "finalize"] | None = None
+    consumed_by: Literal["root_eval", "finalize", "eval"] | None = None
 
 
 class StepStatusEvent(BaseModel):
@@ -196,6 +196,15 @@ class StepNode(BaseModel):
     reasoning_trace: str | None = None
     execution: StepExecution | None = None
     prior_execution: StepExecution | None = None
+    # IG-843: snapshots of segments that paused on a clarification interrupt.
+    # Each pause appends the paused segment's execution so the resumed
+    # segment's close assessment sees the accumulated work (loop 9ed4: a
+    # 263-tool segment closed as "early exit with only an ask_user answer").
+    pause_executions: list[StepExecution] = Field(default_factory=list)
+    # IG-843: continuation backlink — the step ids whose close reports the
+    # Eval derived this subtask from. Structured LLM declaration, not
+    # content matching.
+    derived_from_step_ids: list[str] = Field(default_factory=list)
     parent_step_id: str | None = None
     secondary_parent_step_ids: list[str] = Field(default_factory=list)
     replacement_of: str | None = None

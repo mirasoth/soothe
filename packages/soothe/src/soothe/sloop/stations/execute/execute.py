@@ -6,12 +6,17 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from soothe.context.models import StepExecution
 from soothe.events import STRANGE_LOOP_CONTEXT_COMPACTED
 from soothe.sloop.clarification.approval_options import (
     is_approve_answer,
     is_remember_answer,
 )
 from soothe.sloop.clarification.detector import ClarificationDetector
+from soothe.sloop.clarification.directive_history import (
+    append_history_entry,
+    prior_answers_for_questions,
+)
 from soothe.sloop.clarification.dynamic_rules import remember_record
 from soothe.sloop.clarification.origins import (
     ORIGIN_COVERAGE_GATE,
@@ -31,6 +36,7 @@ from soothe.sloop.engine.execute.context_window_manager import ContextWindowMana
 from soothe.sloop.engine.execute.executor import Executor, StepWaveQueued, StepWaveStart
 from soothe.sloop.engine.execute.step_wave_types import (
     TOOL_BUDGET_EXHAUSTED,
+    StepClarificationPause,
     StepCompletionReport,
     StepRetryNotice,
 )
@@ -130,13 +136,20 @@ def _resolved_clarification_mode(ctx: LoopRuntimeContext) -> str | None:
     return None
 
 
-def _maybe_record_gate_answer(chunk: Any, state: Any) -> bool:
+def _maybe_record_gate_answer(
+    chunk: Any,
+    state: Any,
+    state_dict: dict[str, Any] | None = None,
+) -> bool:
     """Record an AskUserGate inline answer into clarification history.
 
     Returns True when the chunk is a `clarification_auto_answered` custom
     event (consumed here — not forwarded as a stream event). The entry shape
     matches `await_clarification`'s history append so later veritas calls
-    see prior gate Q&A.
+    see prior gate Q&A. Both writes are same-turn visibility: the in-memory
+    state serves veritas and the shared `state_dict` snapshot serves the
+    executor's re-ask guard within this wave. Durable history writes go
+    through `await_clarification` (the graph-channel patch).
     """
     if not (isinstance(chunk, tuple) and len(chunk) == _STREAM_CHUNK_LEN):
         return False
@@ -151,22 +164,29 @@ def _maybe_record_gate_answer(chunk: Any, state: Any) -> bool:
     answers = data.get("answers")
     if not (isinstance(questions, list) and isinstance(answers, list) and answers):
         return False
-    history = list(getattr(state, "clarification_history", []) or [])
-    history.append(
-        {
-            "questions": list(questions),
-            "answers": [str(a) for a in answers],
-            "source": str(data.get("source") or "veritas"),
-            "confidence": data.get("confidence"),
-        }
+    channel_history = (
+        state_dict.get("clarification_history") if isinstance(state_dict, dict) else None
+    )
+    history = (
+        list(channel_history)
+        if channel_history is not None
+        else list(getattr(state, "clarification_history", []) or [])
+    )
+    append_history_entry(
+        history,
+        questions=list(questions),
+        answers=[str(a) for a in answers],
+        source=str(data.get("source") or "veritas"),
+        confidence=data.get("confidence"),
     )
     if len(history) > 20:
         history = history[-20:]
     try:
-        state.clarification_history = history
+        state.clarification_history = list(history)
     except AttributeError:
         logger.debug("[execute] cannot record gate answer: loop state missing field")
-        return True
+    if isinstance(state_dict, dict):
+        state_dict["clarification_history"] = list(history)
     logger.info(
         "[execute] recorded ask_user gate answer into clarification history (%d question(s))",
         len(questions),
@@ -199,13 +219,6 @@ def _extract_prior_clarifications(state: Any) -> tuple[str, ...]:
     return tuple(entries)
 
 
-def _gate_question_text(question: Any) -> str:
-    """Render a gate question (QuestionSpec dict or plain string) as text."""
-    if isinstance(question, dict):
-        return str(question.get("question") or question.get("header") or "")
-    return str(question)
-
-
 def _coverage_gate_already_answered(
     gate_questions: list[Any],
     history: Any,
@@ -218,35 +231,12 @@ def _coverage_gate_already_answered(
     sentinel), the gate is skipped instead of re-queued to the relay. The
     eval envelope (``_eval_envelope``) includes the prior Q&A so the LLM
     can proceed to a coverage verdict or actionable subtasks instead of
-    re-asking.
+    re-asking. The matching lives in ``clarification.directive_history`` and
+    also backs the execute-origin re-ask guard.
 
     Returns ``True`` when ALL gate questions have a matching prior answer.
     """
-    if not history or not gate_questions:
-        return False
-
-    answered: dict[str, str] = {}
-    for item in history:
-        if not isinstance(item, dict):
-            continue
-        questions = item.get("questions") or []
-        answers = item.get("answers") or []
-        for i, q in enumerate(questions):
-            a = str(answers[i]) if i < len(answers) else ""
-            if not a or a == _RETRY_SENTINEL:
-                continue
-            key = _gate_question_text(q).strip().lower()
-            if key:
-                answered[key] = a
-
-    if not answered:
-        return False
-
-    for gq in gate_questions:
-        key = _gate_question_text(gq).strip().lower()
-        if key not in answered:
-            return False
-    return True
+    return prior_answers_for_questions(gate_questions, history) is not None
 
 
 def _is_rate_limit_error(error: str | None) -> bool:
@@ -559,6 +549,15 @@ async def _persist_wave_outcomes_on_park(
     """
     skipped = paused_step_ids | decompose_parent_ids
     persistable = [r for r in step_results if r.step_id not in skipped]
+    # IG-843: an eval parent parked in this wave still gets its verdict-bearing
+    # execution attached (no status flip — RECONCILE owns `decomposed`).
+    for r in step_results:
+        if r.step_id in decompose_parent_ids:
+            from soothe.sloop.stations.execute.record_progress import (
+                attach_decompose_parent_execution,
+            )
+
+            await attach_decompose_parent_execution(ctx.ce, ctx.ce_goal_id, r)
     if not persistable:
         return
 
@@ -574,24 +573,11 @@ async def _persist_wave_outcomes_on_park(
         return
 
     try:
-        from soothe.context.models import StepCloseReport, StepExecution
+        from soothe.context.models import StepCloseReport
+        from soothe.context.planning_step_planner import step_execution_from_record
 
         for r in persistable:
-            execution = StepExecution(
-                duration_ms=r.duration_ms,
-                thread_id=r.thread_id,
-                error=r.error,
-                error_type=r.error_type,
-                outcome=r.outcome if r.outcome else None,
-                tool_call_count=r.tool_call_count,
-                subagent_task_completions=r.subagent_task_completions,
-                hit_subagent_cap=r.hit_subagent_cap,
-                hit_tool_budget=r.hit_tool_budget,
-                retry_attempt=r.retry_attempt,
-                recovered_by_retry=r.recovered_by_retry,
-                prior_attempts_tool_calls=r.prior_attempts_tool_calls,
-                prior_attempts_duration_ms=r.prior_attempts_duration_ms,
-            )
+            execution = step_execution_from_record(r)
             if isinstance(r.outcome, dict):
                 close_data = r.outcome.get("step_close_report")
                 if close_data is not None:
@@ -626,6 +612,101 @@ async def _persist_wave_outcomes_on_park(
         )
     except Exception:
         logger.warning("[execute] CE step feedback failed on park", exc_info=True)
+
+
+# IG-843: pause-segment snapshots kept per step (bounded ring).
+_MAX_PAUSE_EXECUTIONS = 4
+# Outcome keys dropped from a pause snapshot: the full step envelope and the
+# long prior-AI tail stay in the ledger; the snapshot feeds only the compact
+# cross-segment work evidence for the close assessment.
+_PAUSE_OUTCOME_DROP_KEYS = ("step_input", "prior_ai_output")
+
+
+def _pause_snapshot_execution(record: StepExecutionRecord) -> StepExecution:
+    """Build the compact `StepExecution` snapshot for a paused segment."""
+    outcome = dict(record.outcome or {})
+    for key in _PAUSE_OUTCOME_DROP_KEYS:
+        outcome.pop(key, None)
+    return StepExecution(
+        duration_ms=record.duration_ms,
+        thread_id=record.thread_id,
+        error=record.error,
+        error_type=record.error_type,
+        outcome=outcome or None,
+        tool_call_count=record.tool_call_count,
+        subagent_task_completions=record.subagent_task_completions,
+        hit_subagent_cap=record.hit_subagent_cap,
+        hit_tool_budget=record.hit_tool_budget,
+        hit_identical_repeat=record.hit_identical_repeat,
+    )
+
+
+async def _persist_pause_snapshot(
+    ctx: LoopRuntimeContext,
+    pause: StepClarificationPause,
+) -> None:
+    """Persist the paused segment's execution onto the StepNode.
+
+    The resumed dispatch collects these snapshots so the close assessment
+    weighs the accumulated work instead of only the resumed segment's answer
+    echo. Best-effort: a persistence error must not strand the pause.
+    """
+    record = pause.paused_result
+    if record is None:
+        return
+    ce = ctx.ce
+    goal_id = ctx.ce_goal_id
+    if ce is None or not goal_id:
+        return
+    try:
+        goal = await _maybe_await(ce.get_goal(goal_id))
+        if goal is None:
+            return
+        node = goal.steps.nodes.get(pause.step_id)
+        if node is None:
+            return
+        node.pause_executions.append(_pause_snapshot_execution(record))
+        if len(node.pause_executions) > _MAX_PAUSE_EXECUTIONS:
+            del node.pause_executions[:-_MAX_PAUSE_EXECUTIONS]
+        ce.defer_save()
+        logger.info(
+            "[execute] persisted pause-segment snapshot for step %s "
+            "(paused tools=%d, snapshots=%d)",
+            pause.step_id,
+            record.tool_call_count,
+            len(node.pause_executions),
+        )
+    except Exception:
+        logger.warning(
+            "[execute] pause-segment snapshot persist failed (step=%s)",
+            pause.step_id,
+            exc_info=True,
+        )
+
+
+async def _collect_pause_executions(ctx: LoopRuntimeContext) -> dict[str, list[StepExecution]]:
+    """Snapshot per-step pause executions from the CE StepDAG for the Executor.
+
+    Read once per execute wave: pauses land on prior dispatches, so the
+    construction-time view is complete for the close assessments this wave
+    will run.
+    """
+    ce = ctx.ce
+    goal_id = ctx.ce_goal_id
+    if ce is None or not goal_id:
+        return {}
+    try:
+        goal = await _maybe_await(ce.get_goal(goal_id))
+    except Exception:
+        logger.warning("[execute] pause-execution collection failed", exc_info=True)
+        return {}
+    if goal is None:
+        return {}
+    return {
+        sid: list(node.pause_executions)
+        for sid, node in goal.steps.nodes.items()
+        if node.pause_executions
+    }
 
 
 async def _record_ce_step_progress(
@@ -1223,6 +1304,8 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
         clarification_mode=_resolved_clarification_mode(ctx),
         human_attached=relay is not None,
         interaction_mode_provider=lambda: getattr(ctx, "interaction_mode", None),
+        pause_executions_by_step=await _collect_pause_executions(ctx),
+        clarification_history_provider=lambda: state_dict.get("clarification_history"),
     )
     async for item in run_executor.execute(
         decision=decision,
@@ -1241,7 +1324,7 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
             # them into clarification_history (same entry shape as the
             # station's await_clarification) so later veritas calls see prior
             # gate Q&A; other chunks forward as stream events.
-            if _maybe_record_gate_answer(item, state):
+            if _maybe_record_gate_answer(item, state, state_dict):
                 continue
             await ctx.emit("stream_event", item)
         elif isinstance(item, StepCompletionReport):
@@ -1286,6 +1369,10 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
                     "prior_tool_calls": item.prior_tool_calls,
                 },
             )
+        elif isinstance(item, StepClarificationPause):
+            # IG-843: persist the paused segment's work snapshot so the
+            # resumed dispatch's close assessment sees the accumulated work.
+            await _persist_pause_snapshot(ctx, item)
         elif isinstance(item, StepExecutionRecord):
             step_results.append(item)
             await _record_and_emit_step_completed(

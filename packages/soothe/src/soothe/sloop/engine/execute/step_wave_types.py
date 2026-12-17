@@ -174,6 +174,9 @@ class _PendingInterruptFetch:
     captured_clarification: bool = False
     # Structured ask_user present but detector rejected it (empty questions, etc.).
     uncapturable_ask_user: bool = False
+    # IG-843: resume payload for an execute-origin ask whose questions were
+    # already answered — the prior answer is replayed instead of re-asking.
+    already_answered_resume: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,6 +197,11 @@ class StepClarificationPause:
     """
 
     step_id: str
+    # IG-843: the paused segment's execution record. The station persists it as
+    # a `StepNode.pause_executions` snapshot so the resumed segment's close
+    # assessment can weigh the accumulated work instead of only the answer
+    # echo (loop 9ed4: a 263-tool segment closed as "only an ask_user answer").
+    paused_result: StepExecutionRecord | None = None
 
 
 # Step completion reason code: the per-step tool call budget stopped the

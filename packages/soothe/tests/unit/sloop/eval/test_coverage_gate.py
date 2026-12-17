@@ -334,3 +334,117 @@ class TestRootEvalIntegration:
             result = await RootEvalNode()(ctx, {})
         assert result["root_eval_route"] == "finalize"
         assert model.await_args.kwargs["evidence"]["task_complexity"] == "complex"
+
+
+class TestEvidenceWindow:
+    """IG-843: hard-trigger evidence windows to the latest Eval round.
+
+    Loop 9ed4: a round-1 early exit accumulated forever, hard-forcing an
+    audit at every later boundary; the stagnation guard never fired.
+    """
+
+    @staticmethod
+    def _completed(
+        step_id: str,
+        *,
+        plan_iteration: int,
+        early_exit: bool = False,
+        deferred: int = 0,
+    ) -> StepNode:
+        return StepNode(
+            id=step_id,
+            description=f"work {step_id}",
+            status="completed",
+            plan_iteration=plan_iteration,
+            close_report=StepCloseReport(
+                goal_portion_complete=not early_exit,
+                early_exit=early_exit,
+                deferred_items=[
+                    {"description": f"deferred {i}", "claimed_in_scope": True}
+                    for i in range(deferred)
+                ],
+            ),
+            execution=StepExecution(tool_call_count=1),
+        )
+
+    def test_old_early_exit_not_counted_after_new_eval_round(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        goal.steps.nodes["R1"] = self._completed(
+            "R1", plan_iteration=1, early_exit=True, deferred=2
+        )
+        goal.steps.nodes["E2"] = StepNode(
+            id="E2", description="audit", kind="eval", status="decomposed", plan_iteration=2
+        )
+        goal.steps.nodes["R2"] = self._completed("R2", plan_iteration=2)
+
+        evidence = build_evidence(goal)
+        assert evidence["early_exit_count"] == 0
+        assert evidence["deferred_item_count"] == 0
+        # The cumulative fields the decision chain reads stay intact.
+        assert evidence["close_report_count"] == 2
+        assert evidence["goal_portion_complete_all"] is False
+
+    def test_new_early_exit_in_latest_round_still_hard_triggers(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        goal.steps.nodes["E2"] = StepNode(
+            id="E2", description="audit", kind="eval", status="decomposed", plan_iteration=2
+        )
+        goal.steps.nodes["R2"] = self._completed(
+            "R2", plan_iteration=2, early_exit=True, deferred=1
+        )
+
+        evidence = build_evidence(goal)
+        assert evidence["early_exit_count"] == 1
+        assert evidence["deferred_item_count"] == 1
+
+    def test_no_eval_round_counts_everything(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        goal.steps.nodes["R0"] = self._completed("R0", plan_iteration=0, early_exit=True)
+
+        evidence = build_evidence(goal)
+        assert evidence["early_exit_count"] == 1
+
+
+class TestEvalInsertionConsumesSignals:
+    """IG-843: a triggering signal's job ends when it reaches the auditor."""
+
+    @pytest.mark.asyncio
+    async def test_gap_signal_consumed_when_eval_inserted(self) -> None:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        signal = CoverageSignal(goal_id=goal.id, kind="coverage_gap", confidence=0.9)
+        goal.coverage_signals.append(signal)
+        ctx = _ctx_with_ce(ce, goal.id, task_complexity="complex")
+
+        with patch(_DECIDER, AsyncMock()) as model:
+            # The audit-requiring signal is hard evidence — no model call.
+            result = await RootEvalNode()(ctx, {})
+        model.assert_not_awaited()
+        assert result["root_eval_route"] == "dispatch"
+        refreshed = _goal_sync(ce, goal.id)
+        assert refreshed.coverage_signals[-1].consumed_by == "eval"
+
+    @pytest.mark.asyncio
+    async def test_non_trigger_signal_stays_as_evidence(self) -> None:
+        """`stalled` is evidence, not a trigger — the insert must not consume it."""
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        # Windowed hard evidence: an early exit with no eval round yet.
+        goal.steps.nodes["S1"].close_report = StepCloseReport(
+            goal_portion_complete=False, early_exit=True
+        )
+        stalled = CoverageSignal(goal_id=goal.id, kind="stalled", confidence=0.9)
+        goal.coverage_signals.append(stalled)
+        ctx = _ctx_with_ce(ce, goal.id, task_complexity="complex")
+
+        with patch(_DECIDER, AsyncMock()) as model:
+            result = await RootEvalNode()(ctx, {})
+        model.assert_not_awaited()
+        assert result["root_eval_route"] == "dispatch"
+        refreshed = _goal_sync(ce, goal.id)
+        assert refreshed.coverage_signals[-1].consumed_by is None
