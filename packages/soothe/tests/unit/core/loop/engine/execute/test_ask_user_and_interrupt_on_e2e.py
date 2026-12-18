@@ -759,7 +759,9 @@ class TestCapturedClarificationScoringCase:
         async def fake_stream_and_collect(
             _stream: Any, **_kwargs: Any
         ) -> AsyncIterator[_StreamCollectChunk]:
-            # Simulate the interrupt capture happening mid-stream.
+            # Simulate the interrupt capture happening mid-stream. IG-846:
+            # classify on this step's own entry — mirror `_capture_interrupts`,
+            # which enqueues with the capturing step's id.
             capture.enqueue(
                 ClarificationRequest(
                     questions=("What next?",),
@@ -768,6 +770,7 @@ class TestCapturedClarificationScoringCase:
                     loop_state=_view(),
                 ),
                 resume_ticket=ResumeTicket(),
+                step_id="step-ask",
             )
             yield _StreamCollectChunk.finalized(
                 output="I attempted to ask the user a follow-up question.",
@@ -854,7 +857,8 @@ class TestResumeStreamConfigCase:
     interrupted thread; the stream config must not inherit the parent graph's
     checkpoint namespace (covered by test_stream_config_checkpoint_ns.py at
     the merge level). Here: the resume payload reaches the CoreAgent as the
-    first stream input and is consumed one-shot."""
+    first stream input — scoped to the consumed ticket's owner step by the
+    caller (IG-846 owner-gating tests cover the scoping)."""
 
     @pytest.mark.asyncio
     async def test_ask_user_resume_payload_shape_forwarded(self) -> None:
@@ -863,21 +867,19 @@ class TestResumeStreamConfigCase:
         core = _StubCoreAgent()
         core.queue([])
         executor = _make_executor(core)
-        executor._clarification_resume_answer_payload = {"i1": {"answers": ["run tests"]}}
+        payload = {"i1": {"answers": ["run tests"]}}
 
         stream = executor._resumable_stream(
             {"messages": ["EXECUTION TASK envelope"]},
             {},
-            resume_answer_payload=executor._clarification_resume_answer_payload,
+            resume_answer_payload=payload,
         )
         _ = [c async for c in stream]
 
         assert len(core.calls) == 1
         first_input = core.calls[0]
         assert isinstance(first_input, Command)
-        assert first_input.resume == {"i1": {"answers": ["run tests"]}}
-        # One-shot: consumed, not reused by later steps sharing the Executor.
-        assert executor._clarification_resume_answer_payload is None
+        assert first_input.resume == payload
 
 
 # ---------------------------------------------------------------------------

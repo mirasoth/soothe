@@ -11,6 +11,7 @@ from langgraph.types import Command, Interrupt
 from soothe.sloop.clarification.detector import ClarificationDetector
 from soothe.sloop.clarification.protocol import LoopStateView
 from soothe.sloop.engine.execute.executor import Executor
+from soothe.sloop.engine.execute.step_wave_types import StepResumeRouting
 from soothe.sloop.relay.inbox import RelayInbox
 
 
@@ -155,7 +156,10 @@ async def test_empty_ask_user_does_not_auto_resume_spin() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resume_answer_payload_cleared_after_use() -> None:
+async def test_resumable_stream_does_not_mutate_routing() -> None:
+    """IG-846: the payload is owner-scoped by `_run_step` — the stream itself
+    never clears shared routing state (the old one-shot shared-attribute
+    clear is gone; scoping is covered by the step-scoped pause tests)."""
     core = _StubCoreAgent()
     core.queue([])
     capture = RelayInbox()
@@ -165,7 +169,7 @@ async def test_resume_answer_payload_cleared_after_use() -> None:
         clarification_detector=ClarificationDetector(),
         clarification_capture=capture,
         clarification_loop_state_view=_view(),
-        clarification_resume_answer_payload=payload,
+        resume_routing=StepResumeRouting(owner_step_id="s0", payload=payload),
     )
 
     stream = executor._resumable_stream(
@@ -179,7 +183,7 @@ async def test_resume_answer_payload_cleared_after_use() -> None:
     )
     _ = [c async for c in stream]
 
-    assert executor._clarification_resume_answer_payload is None
+    assert executor._resume_routing.payload == payload
 
 
 @pytest.mark.asyncio
@@ -224,7 +228,6 @@ async def test_resume_answer_payload_is_used_for_first_call() -> None:
         clarification_detector=ClarificationDetector(),
         clarification_capture=capture,
         clarification_loop_state_view=_view(),
-        clarification_resume_answer_payload=payload,
     )
 
     stream = executor._resumable_stream(

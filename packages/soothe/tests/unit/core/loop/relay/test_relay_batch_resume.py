@@ -98,8 +98,8 @@ def test_consume_batch_takes_answered_same_thread_prefix() -> None:
     consumed = relay.consume_answer_batch(state)
 
     assert consumed is not None
-    assert [req.origin_interrupt_id for req, _, _ in consumed] == ["i1", "i2"]
-    assert all(ticket.thread_id == "t1" for _, _, ticket in consumed)
+    assert [c.request.origin_interrupt_id for c in consumed] == ["i1", "i2"]
+    assert all(c.resume_ticket.thread_id == "t1" for c in consumed)
     # Remaining: i3 (same thread, unanswered) then i4 (other thread).
     assert [e.request.origin_interrupt_id for e in relay.inbox] == ["i3", "i4"]
 
@@ -115,7 +115,7 @@ def test_consume_batch_stops_at_unanswered_same_thread_entry() -> None:
     state = _answers_state(("i1", _answered()), ("i3", _answered()))
     consumed = relay.consume_answer_batch(state)
 
-    assert [req.origin_interrupt_id for req, _, _ in consumed] == ["i1"]
+    assert [c.request.origin_interrupt_id for c in consumed] == ["i1"]
     assert [e.request.origin_interrupt_id for e in relay.inbox] == ["i2", "i3"]
 
 
@@ -127,7 +127,7 @@ def test_consume_batch_threadless_head_consumes_only_head() -> None:
     state = _answers_state(("planner-ask:ASK-01", _answered()), ("i2", _answered()))
     consumed = relay.consume_answer_batch(state)
 
-    assert [req.origin_interrupt_id for req, _, _ in consumed] == ["planner-ask:ASK-01"]
+    assert [c.request.origin_interrupt_id for c in consumed] == ["planner-ask:ASK-01"]
     assert [e.request.origin_interrupt_id for e in relay.inbox] == ["i2"]
 
 
@@ -139,3 +139,33 @@ def test_clear_answers_empties_records() -> None:
 
     cleared = relay.clear_answers(scratch=LoopPhaseScratch())
     assert recorded_answers(cleared["relay_state"]) == []
+
+
+def test_rollback_consume_preserves_entry_fields() -> None:
+    """A rollback re-enqueues the FULL entry — `step_id` / `goal_id` live on
+    the entry, not on the ticket (planner-ask tickets are threadless and
+    step-less by design), and must survive byte-for-byte or the next
+    goal-filtered hydration silently drops the entry."""
+    async def _noop_emit(_name: str, _payload: Any) -> None:
+        pass
+
+    relay = LoopRelay(loop_id="loop-1", emit=_noop_emit)
+    relay.inbox.enqueue(
+        _request("planner-ask:ASK-01"),
+        resume_ticket=ResumeTicket(),  # threadless planner-ask ticket
+        step_id="ASK-01",
+        goal_id="g-1",
+    )
+    state = _answers_state(("planner-ask:ASK-01", _answered()))
+
+    consumed = relay.consume_answer_batch(state)
+    assert consumed is not None
+    assert consumed[0].step_id == "ASK-01"
+    assert consumed[0].goal_id == "g-1"
+
+    relay.rollback_consume(consumed)
+    restored = relay.inbox.peek()
+    assert restored is not None
+    assert restored.step_id == "ASK-01"
+    assert restored.goal_id == "g-1"
+    assert restored.request.origin_interrupt_id == "planner-ask:ASK-01"

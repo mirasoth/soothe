@@ -21,14 +21,48 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 
+from soothe.display.paused_step import (
+    PAUSED_STEP_PHASE,
+    PAUSED_STEP_SUMMARY,
+    STEP_PAUSE_EVENT_TYPE,
+    paused_step_id_from_event,
+)
 from soothe.display.text_extract import (
     extract_ai_text_for_display,
     extract_user_text_for_display,
     normalize_stream_message,
 )
 from soothe.display.transcript_types import MessageData, MessageType, ToolStatus
+from soothe.events.catalog import (
+    COGNITION_INTENT_CLASSIFIED,
+    STRANGE_LOOP_COMPLETED,
+    STRANGE_LOOP_REASONED,
+    STRANGE_LOOP_STARTED,
+    STRANGE_LOOP_STEP_COMPLETED,
+    STRANGE_LOOP_STEP_RETRY,
+    STRANGE_LOOP_STEP_STARTED,
+)
 
 logger = logging.getLogger(__name__)
+
+# Wire event types this binder turns into (or deliberately consumes) cards.
+# Single source for the daemon's card-ingest whitelist: a type listed here is
+# ingested into the bind buffers; anything else never reaches them (the
+# binder would drop it anyway — the whitelist just skips the copy). Adding a
+# card-bearing event means touching this set and the conversion branch in
+# this file, nothing else.
+CARD_EVENT_TYPES: frozenset[str] = frozenset(
+    {
+        STRANGE_LOOP_COMPLETED,
+        COGNITION_INTENT_CLASSIFIED,
+        STRANGE_LOOP_REASONED,
+        STRANGE_LOOP_STARTED,
+        STRANGE_LOOP_STEP_STARTED,
+        STRANGE_LOOP_STEP_COMPLETED,
+        STRANGE_LOOP_STEP_RETRY,
+        STEP_PAUSE_EVENT_TYPE,
+    }
+)
 
 # Phases persisted on loop checkpoint messages that the live TUI aggregates into
 # cognition cards (plan / step / task rows) rather than standalone assistant
@@ -400,12 +434,12 @@ def convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
 
         if isinstance(event_data, dict):
             event_type = str(event_data.get("type") or "").strip()
-            if event_type == "soothe.cognition.strange_loop.completed":
+            if event_type == STRANGE_LOOP_COMPLETED:
                 # Live UX consumes this event as a status transition (loop →
                 # "completed") not as a chat card; elapsed time belongs on the
                 # thinking row above the input box, not in the final answer body.
                 return None
-            if event_type == "soothe.cognition.intent.classified":
+            if event_type == COGNITION_INTENT_CLASSIFIED:
                 reasoning = str(event_data.get("reasoning") or "").strip()
                 if not reasoning:
                     return None
@@ -419,7 +453,7 @@ def convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
                     cognition_plan_assessment="",
                     cognition_plan_strategy=reasoning,
                 )
-            if event_type == "soothe.cognition.strange_loop.reasoned":
+            if event_type == STRANGE_LOOP_REASONED:
                 assessment = str(event_data.get("assessment_reasoning") or "").strip()
                 plan_reasoning = str(event_data.get("plan_reasoning") or "").strip()
                 last_agent_message = str(event_data.get("last_agent_message") or "").strip()
@@ -438,13 +472,13 @@ def convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
                     cognition_plan_strategy=plan_reasoning,
                     cognition_plan_last_message=last_agent_message or None,
                 )
-            if event_type == "soothe.cognition.strange_loop.started":
+            if event_type == STRANGE_LOOP_STARTED:
                 # The goal-tree pin (📍 goal · iter<=N) is suppressed on
                 # history replay: it only adds value while the loop is
                 # actively planning. Replayed transcripts already show the
                 # user prompt, step cards, and the completion summary.
                 return None
-            if event_type == "soothe.cognition.strange_loop.step.started":
+            if event_type == STRANGE_LOOP_STEP_STARTED:
                 step_id = str(event_data.get("step_id") or "").strip()
                 if not step_id:
                     return None
@@ -456,7 +490,7 @@ def convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
                     step_progress_description=str(event_data.get("description") or "(step)"),
                     step_progress_phase="running",
                 )
-            if event_type == "soothe.cognition.strange_loop.step.completed":
+            if event_type == STRANGE_LOOP_STEP_COMPLETED:
                 step_id = str(event_data.get("step_id") or "").strip()
                 if not step_id:
                     return None
@@ -490,7 +524,7 @@ def convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
                     step_context_pct=_event_context_pct(event_data),
                     step_reason=reason or None,
                 )
-            if event_type == "soothe.cognition.strange_loop.step.retry":
+            if event_type == STRANGE_LOOP_STEP_RETRY:
                 # Live in-execution retry — the card stays `running`; the retry
                 # meta is merged onto the existing card by step_progress_id.
                 step_id = str(event_data.get("step_id") or "").strip()
@@ -511,6 +545,21 @@ def convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
                     step_prior_tool_calls=int(event_data.get("prior_tool_calls") or 0) or None,
                     step_prior_duration_ms=int(event_data.get("prior_duration_ms") or 0) or None,
                     step_context_pct=_event_context_pct(event_data),
+                )
+            paused_step_id = paused_step_id_from_event(event_type, event_data)
+            if paused_step_id is not None:
+                # IG-846: a step-origin pending question flips the existing step
+                # card to the paused phase (merged onto the running card by
+                # `step_progress_id`); non-step origins (plan review) carry no
+                # step card and stay on their own card path.
+                return MessageData(
+                    type=MessageType.STEP_PROGRESS,
+                    content="",
+                    timestamp=event_timestamp,
+                    step_progress_id=paused_step_id,
+                    step_progress_description="(step)",
+                    step_progress_phase=PAUSED_STEP_PHASE,
+                    step_summary=PAUSED_STEP_SUMMARY,
                 )
 
         # Unrecognized event type — drop it (matches live UX which silently
@@ -694,10 +743,7 @@ def _has_cognition_step_events(events: list[dict[str, Any]]) -> bool:
         if not isinstance(data, dict):
             continue
         event_type = str(data.get("type") or "").strip()
-        if event_type in (
-            "soothe.cognition.strange_loop.step.started",
-            "soothe.cognition.strange_loop.step.completed",
-        ):
+        if event_type in (STRANGE_LOOP_STEP_STARTED, STRANGE_LOOP_STEP_COMPLETED):
             return True
     return False
 

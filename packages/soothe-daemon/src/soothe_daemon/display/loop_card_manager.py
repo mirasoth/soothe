@@ -13,6 +13,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from soothe.display import card_binder
+from soothe.display.card_binder import CARD_EVENT_TYPES
 from soothe.display.card_ledger import (
     align_cards_preserving_ids,
     cards_to_mutations,
@@ -363,7 +364,11 @@ class LoopCardManager:
                 # (no activity-log ``kind``). Normalize so the binder can project
                 # intent / plan / step cognition cards onto the ledger.
                 event_type = self._custom_event_type(data)
-                if isinstance(event_type, str) and event_type.startswith("soothe.cognition."):
+                if isinstance(event_type, str) and event_type in CARD_EVENT_TYPES:
+                    # Single source: the binder's registry decides which wire
+                    # events can become (or be consumed by) cards — a
+                    # step-origin clarification request flips the owning step
+                    # card to the paused phase (binder handles it).
                     state.log_events.append({"kind": "event", "data": dict(data)})
                     changed = True
         if changed:
@@ -649,13 +654,7 @@ class LoopCardManager:
             follow_on_id=follow_on_id,
         )
         await ledger.append(marker)
-        # Straggler buffer entries belong to the finished goal; drop them so
-        # the next segment starts clean (the marker text already guarantees
-        # the report).
-        state = self._buffers.get(loop_id)
-        if state is not None:
-            state.messages.clear()
-            state.log_events.clear()
+        self._clear_boundary_buffers(loop_id)
         logger.info(
             "Committed goal boundary loop=%s goal_index=%d cards=%d status=%s",
             loop_id[:16],
@@ -663,6 +662,85 @@ class LoopCardManager:
             ledger.card_count(),
             status,
         )
+
+    async def close_parked_boundary(
+        self,
+        loop_id: str,
+        *,
+        goal_completion: str,
+        status: str = "completed",
+        goal_id: str | None = None,
+        completed_at: str | None = None,
+        duration_ms: int = 0,
+        tokens_used: int = 0,
+        pending_follow_on: dict[str, Any] | None = None,
+        follow_on_id: str | None = None,
+    ) -> bool:
+        """Close the trailing clarification-parked boundary in place.
+
+        A clarification-resume turn answers a pending question for the SAME
+        goal — it must not open a ghost boundary whose goal text is the
+        user's answer. Instead the parked ``awaiting_clarification`` marker
+        is rewritten: original goal text kept, the resumed turn's completion
+        folded onto it, durations and tokens summed, and the two card
+        segments merged (one boundary per real goal).
+
+        Returns True when the parked boundary was closed, False when the
+        loop is not parked (no trailing boundary, or one that is not
+        ``awaiting_clarification``) — the caller falls back to the append
+        path (orphan answers are converted to continuation goals upstream
+        and never reach this call).
+        """
+        from datetime import UTC, datetime
+
+        from soothe.display.card_ledger import build_goal_boundary_mutation
+
+        await self._drain_ingest(loop_id)
+        ledger = await self.ensure_for_loop(loop_id)
+        boundaries = ledger.boundaries
+        if not boundaries:
+            return False
+        last = boundaries[-1]
+        last_data = last.data if isinstance(last.data, dict) else {}
+        if str(last_data.get("status") or "") != "awaiting_clarification":
+            return False
+
+        marker = build_goal_boundary_mutation(
+            seq=0,  # rewrite_last_boundary resequences
+            goal_index=int(last_data.get("goal_index") or (len(boundaries) - 1)),
+            goal_id=str(last_data.get("goal_id") or "") or (goal_id or ""),
+            goal_text=str(last_data.get("goal_text") or "").strip(),
+            status=status,
+            goal_completion_text=goal_completion,
+            started_at=str(last_data.get("started_at") or "").strip(),
+            completed_at=completed_at or datetime.now(UTC).isoformat(),
+            duration_ms=int(last_data.get("duration_ms") or 0) + duration_ms,
+            tokens_used=int(last_data.get("tokens_used") or 0) + tokens_used,
+            pending_follow_on=pending_follow_on,
+            follow_on_id=follow_on_id,
+        )
+        await ledger.rewrite_last_boundary(marker)
+        self._clear_boundary_buffers(loop_id)
+        logger.info(
+            "Closed parked goal boundary loop=%s goal_index=%d cards=%d status=%s "
+            "(clarification resume)",
+            loop_id[:16],
+            marker.data.get("goal_index") or 0,
+            ledger.card_count(),
+            status,
+        )
+        return True
+
+    def _clear_boundary_buffers(self, loop_id: str) -> None:
+        """Drop straggler buffer entries after a boundary commit.
+
+        They belong to the finished goal; the boundary marker's completion
+        text already guarantees the report, so the next segment starts clean.
+        """
+        state = self._buffers.get(loop_id)
+        if state is not None:
+            state.messages.clear()
+            state.log_events.clear()
 
     async def _drain_ingest(self, loop_id: str, *, timeout_s: float = 2.0) -> None:
         """Best-effort quiesce of the card ingest pipeline before a boundary.

@@ -14,6 +14,7 @@ from soothe.context.store_sqlite import SqliteContextPersistence
 from soothe.sloop.clarification.protocol import ClarificationRequest, LoopStateView
 from soothe.sloop.engine.execute.step_wave_types import (
     TOOL_BUDGET_EXHAUSTED,
+    StepClarificationPause,
     StepCompletionReport,
     StepRetryNotice,
     StepWaveQueued,
@@ -132,6 +133,11 @@ async def _run_wave(
         for record in records or []:
             yield record
         if paused_step_id:
+            # Faithful to the real executor: a step whose interrupt it captured
+            # yields a StepClarificationPause before the wave parks (IG-846:
+            # the station derives the paused set from these events, never from
+            # an inbox scan).
+            yield StepClarificationPause(step_id=paused_step_id)
             ticket = ResumeTicket(thread_id="t-paused", step_id=paused_step_id)
             ctx.relay.inbox.enqueue(
                 ClarificationRequest(

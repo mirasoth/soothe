@@ -9,6 +9,7 @@ from typing import Any
 from soothe.config.constants import DEFAULT_CLARIFICATION_HISTORY_CAP
 from soothe.context.models import StepExecution
 from soothe.events import STRANGE_LOOP_CONTEXT_COMPACTED
+from soothe.events.catalog import CLARIFICATION_REQUESTED
 from soothe.sloop.clarification.approval_options import (
     is_approve_answer,
     is_remember_answer,
@@ -40,6 +41,7 @@ from soothe.sloop.engine.execute.step_wave_types import (
     TOOL_BUDGET_EXHAUSTED,
     StepClarificationPause,
     StepCompletionReport,
+    StepResumeRouting,
     StepRetryNotice,
 )
 from soothe.sloop.orchestrator.node_base import _maybe_await
@@ -47,6 +49,7 @@ from soothe.sloop.orchestrator.runtime_context import LoopRuntimeContext
 from soothe.sloop.relay.inbox import RelayInbox
 from soothe.sloop.relay.outbox import build_clarification_resume_payload
 from soothe.sloop.relay.reconcile import reconcile_inbox_with_checkpoints
+from soothe.sloop.relay.relay import ConsumedAnswer
 from soothe.sloop.relay.ticket import ResumeTicket
 from soothe.sloop.state.schemas import (
     AgentDecision,
@@ -624,15 +627,23 @@ _PAUSE_OUTCOME_DROP_KEYS = ("step_input", "prior_ai_output")
 
 
 def _pause_snapshot_execution(record: StepExecutionRecord) -> StepExecution:
-    """Build the compact `StepExecution` snapshot for a paused segment."""
+    """Build the compact `StepExecution` snapshot for a paused segment.
+
+    A pause is progress, not a failure — the snapshot's segment-local
+    `duration_ms` carries the paused segment's active work, and any tool
+    error from the interrupted segment stays in the outcome's
+    recoverable-error list, never on the persisted `error` field. Consumers
+    that need failure state must check `paused` rather than `error`.
+    """
     outcome = dict(record.outcome or {})
     for key in _PAUSE_OUTCOME_DROP_KEYS:
         outcome.pop(key, None)
     return StepExecution(
         duration_ms=record.duration_ms,
         thread_id=record.thread_id,
-        error=record.error,
-        error_type=record.error_type,
+        error=None,
+        error_type=None,
+        paused=True,
         outcome=outcome or None,
         tool_call_count=record.tool_call_count,
         subagent_task_completions=record.subagent_task_completions,
@@ -811,17 +822,18 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
     pending_request_states: list[dict[str, Any]] = []
     consumed_tickets: list[ResumeTicket] = []
     consumed_ticket: ResumeTicket | None = None
-    consumed_batch: list[tuple[Any, Any, ResumeTicket]] | None = None
+    consumed_batch: list[ConsumedAnswer] | None = None
     # The relay owns the answer records; consume the batch (pops the head plus
     # its answered same-thread prefix, reading the answers projected by
-    # await_user).
+    # await_user). The full entries travel — a rollback re-enqueues them
+    # byte-for-byte.
     if relay is not None and isinstance(relay_state_in, dict):
         consumed_batch = relay.consume_answer_batch(relay_state_in)
         if consumed_batch:
-            for req, ans, ticket in consumed_batch:
-                pending_request_states.append(request_to_state(req))
-                pending_answer_states.append(answer_to_state(ans))
-                consumed_tickets.append(ticket)
+            for consumed_answer in consumed_batch:
+                pending_request_states.append(request_to_state(consumed_answer.request))
+                pending_answer_states.append(answer_to_state(consumed_answer.answer))
+                consumed_tickets.append(consumed_answer.resume_ticket)
             consumed_ticket = consumed_tickets[0]
     if pending_answer_states and pending_request_states:
         try:
@@ -950,6 +962,34 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
             state.resume_ticket = consumed_ticket
         if decision is not None and state.current_decision is None:
             state.current_decision = decision
+
+    # IG-846: the resume payload belongs to the consumed ticket's owner step;
+    # steps whose own ticket is still unanswered stay out of this wave so a
+    # re-dispatch cannot stack a duplicate interrupt behind the pending one.
+    # One routing object carries the contract into the executor.
+    resume_owner_step_id = consumed_ticket.step_id if consumed_ticket is not None else None
+    blocked_step_ids: frozenset[str] = (
+        relay.inbox.pending_step_ids(exclude=resume_owner_step_id)
+        if relay is not None
+        else frozenset()
+    )
+    resume_routing = StepResumeRouting(
+        owner_step_id=resume_owner_step_id if resume_answer_payload is not None else None,
+        payload=resume_answer_payload,
+        blocked_step_ids=frozenset(blocked_step_ids),
+    )
+    if (
+        resume_answer_payload is not None
+        and resume_owner_step_id
+        and decision is not None
+        and decision.steps
+        and resume_owner_step_id not in {s.id for s in decision.steps}
+    ):
+        logger.warning(
+            "[execute] resume ticket owner %s is absent from the resume wave "
+            "steps; the rebuild path will synthesize its root step",
+            resume_owner_step_id,
+        )
 
     # The relay inbox owns the FIFO; consume_answer already dequeued the head.
 
@@ -1173,6 +1213,9 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
             )
 
     step_results: list[StepExecutionRecord] = []
+    # IG-846: steps this wave parked on a clarification (single source: the
+    # executor's `StepClarificationPause` events, never an inbox-head scan).
+    wave_paused_step_ids: set[str] = set()
     step_desc = {s.id: s.description for s in decision.steps}
 
     # Branch 1 continued: synthesize a successful StepExecutionRecord for the
@@ -1250,7 +1293,7 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
             # _record_and_emit_step_completed will fire when the answer lands.
             await _emit_step_started_for_steps([ask_step])
             await ctx.emit(
-                "clarification_requested",
+                CLARIFICATION_REQUESTED,
                 {
                     "questions": list(ask_step.questions),
                     "origin_node": ORIGIN_EXECUTE,
@@ -1295,7 +1338,7 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
         clarification_detector=clarification_detector,
         clarification_capture=clarification_capture,
         clarification_loop_state_view=clarification_view,
-        clarification_resume_answer_payload=resume_answer_payload,
+        resume_routing=resume_routing,
         context_engine=ctx.ce,  # RFC-624 Phase 4
         step_brief_hydrator=step_brief_hydrator,
         checkpoint=checkpoint,
@@ -1373,6 +1416,9 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
         elif isinstance(item, StepClarificationPause):
             # IG-843: persist the paused segment's work snapshot so the
             # resumed dispatch's close assessment sees the accumulated work.
+            # IG-846: the pause events are the single source for which steps
+            # this wave parked (the park routing below consumes the set).
+            wave_paused_step_ids.add(item.step_id)
             await _persist_pause_snapshot(ctx, item)
         elif isinstance(item, StepExecutionRecord):
             step_results.append(item)
@@ -1561,11 +1607,10 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
         # await_clarification: record_iteration never runs for this wave, so
         # without this write the finished siblings stay `active` in CE and
         # the resumed wave re-dispatches them from scratch (loop 3c5c).
-        paused_step_ids = {
-            e.resume_ticket.step_id
-            for e in clarification_capture
-            if getattr(e.resume_ticket, "step_id", None)
-        }
+        # IG-846: the paused set comes from this wave's pause events, not an
+        # inbox scan — steps parked in earlier waves keep their queued entry
+        # but are not re-announced/re-recorded on every park.
+        paused_step_ids = set(wave_paused_step_ids)
         decompose_parent_ids = {
             getattr(p, "parent_step_id", None) for p in (ctx.scratch.decompose_proposals or [])
         }
@@ -1614,7 +1659,7 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
         # unanswered auto request announces `auto` (the station re-announces
         # once veritas has answered or deferred).
         await ctx.emit(
-            "clarification_requested",
+            CLARIFICATION_REQUESTED,
             build_requested_payload(
                 getattr(ctx, "clarification_policy", None),
                 head_request,

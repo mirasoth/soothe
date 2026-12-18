@@ -1959,17 +1959,39 @@ class QueryEngine:
                                         clarification_park,
                                         clarification_inflight,
                                     )
-                                await card_manager.commit_goal_boundary(
-                                    effective_loop_id,
-                                    goal_text=effective_text,
-                                    goal_completion=goal_completion_text,
-                                    status=boundary_status,
-                                    started_at=turn_started_at_iso,
-                                    duration_ms=int((monotonic() - turn_started_monotonic) * 1000),
-                                    tokens_used=turn_total_tokens[0],
-                                    pending_follow_on=parked_handoff,
-                                    follow_on_id=follow_on_id,
-                                )
+                                # IG-846: an in-place clarification answer closes
+                                # the parked boundary (original goal text, merged
+                                # card segments) instead of opening a ghost goal
+                                # segment whose goal text is the answer; only a
+                                # non-parked loop falls through to the append.
+                                boundary_closed = False
+                                if clarification_answer:
+                                    boundary_closed = await card_manager.close_parked_boundary(
+                                        effective_loop_id,
+                                        goal_completion=goal_completion_text,
+                                        status=boundary_status,
+                                        completed_at=None,
+                                        duration_ms=int(
+                                            (monotonic() - turn_started_monotonic) * 1000
+                                        ),
+                                        tokens_used=turn_total_tokens[0],
+                                        pending_follow_on=parked_handoff,
+                                        follow_on_id=follow_on_id,
+                                    )
+                                if not boundary_closed:
+                                    await card_manager.commit_goal_boundary(
+                                        effective_loop_id,
+                                        goal_text=effective_text,
+                                        goal_completion=goal_completion_text,
+                                        status=boundary_status,
+                                        started_at=turn_started_at_iso,
+                                        duration_ms=int(
+                                            (monotonic() - turn_started_monotonic) * 1000
+                                        ),
+                                        tokens_used=turn_total_tokens[0],
+                                        pending_follow_on=parked_handoff,
+                                        follow_on_id=follow_on_id,
+                                    )
                             except Exception:
                                 logger.warning(
                                     "Goal boundary commit failed for loop %s",

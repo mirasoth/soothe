@@ -67,19 +67,16 @@ async def test_distinct_threads_each_read_once() -> None:
 
 @pytest.mark.asyncio
 async def test_clarification_resume_invalidates_cached_ids() -> None:
-    """A resume payload forces a fresh read even on a cached thread."""
+    """The resume owner's dispatch forces a fresh read even on a cached thread."""
     executor, reads = _make_executor()
 
     await executor._checkpoint_message_ids_for_dispatch("t-1")
     assert reads == ["t-1"]
 
-    executor._clarification_resume_answer_payload = {"answer": "approved"}
-    await executor._checkpoint_message_ids_for_dispatch("t-1")
+    await executor._checkpoint_message_ids_for_dispatch("t-1", resume_invalidation=True)
     assert reads == ["t-1", "t-1"]
 
-    # After the resumed turn ends (payload cleared), the read re-seeded the
-    # cache and the next dispatch hits it again.
-    executor._clarification_resume_answer_payload = None
+    # A non-owner dispatch re-seeds nothing and hits the cache again.
     await executor._checkpoint_message_ids_for_dispatch("t-1")
     assert reads == ["t-1", "t-1"]
 

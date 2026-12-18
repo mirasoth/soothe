@@ -7,6 +7,12 @@ from dataclasses import replace
 from typing import Any
 
 from soothe.config.constants import DEFAULT_CLARIFICATION_HISTORY_CAP
+from soothe.events.catalog import (
+    CLARIFICATION_ANSWERED,
+    CLARIFICATION_DEFERRED,
+    CLARIFICATION_REQUESTED,
+    GOAL_UNBLOCKED,
+)
 from soothe.sloop.clarification.directive_history import append_history_entry, cap_history
 from soothe.sloop.clarification.gate_kinds import (
     build_requested_payload,
@@ -42,10 +48,10 @@ async def _snapshot_goal_step_ids(ctx: LoopRuntimeContext) -> frozenset[str]:
     return frozenset(goal.steps.nodes)
 
 
-_EVT_CLARIFICATION_REQUESTED = "clarification_requested"
-_EVT_CLARIFICATION_ANSWERED = "clarification_answered"
-_EVT_CLARIFICATION_DEFERRED = "clarification_deferred"
-_EVT_GOAL_UNBLOCKED = "goal_unblocked"
+_EVT_CLARIFICATION_REQUESTED = CLARIFICATION_REQUESTED
+_EVT_CLARIFICATION_ANSWERED = CLARIFICATION_ANSWERED
+_EVT_CLARIFICATION_DEFERRED = CLARIFICATION_DEFERRED
+_EVT_GOAL_UNBLOCKED = GOAL_UNBLOCKED
 _QUESTION_SUMMARY_CHARS = 240
 
 
@@ -116,11 +122,7 @@ async def node_await_clarification(
     if resume_ticket is None:
         resume_ticket = getattr(getattr(ctx, "loop_state", None), "resume_ticket", None)
     if resume_ticket is not None:
-        rt_step_id = (
-            resume_ticket.get("step_id")
-            if isinstance(resume_ticket, dict)
-            else getattr(resume_ticket, "step_id", None)
-        )
+        rt_step_id = resume_ticket.step_id
         if rt_step_id:
             requested_payload["step_id"] = str(rt_step_id)
             request = replace(request, metadata={**request.metadata, "step_id": str(rt_step_id)})

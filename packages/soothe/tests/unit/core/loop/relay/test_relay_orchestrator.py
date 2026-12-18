@@ -259,10 +259,10 @@ class TestAnswerLifecycle:
 
         consumed = relay.consume_answer_batch(update["relay_state"])
         assert consumed is not None
-        req, ans, ticket = consumed[0]
-        assert req.origin_interrupt_id == "iAU1"
-        assert ans.answers == ("do X",)
-        assert ticket.thread_id == "loop-1__a3f7c"
+        first = consumed[0]
+        assert first.request.origin_interrupt_id == "iAU1"
+        assert first.answer.answers == ("do X",)
+        assert first.resume_ticket.thread_id == "loop-1__a3f7c"
         assert len(relay.inbox) == 0
 
     @pytest.mark.asyncio

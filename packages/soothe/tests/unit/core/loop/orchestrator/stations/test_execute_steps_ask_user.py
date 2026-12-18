@@ -299,8 +299,8 @@ async def test_branch1_synthesizes_step_result_from_planner_ask_answer(
     assert clarification["source"] == "veritas"
     assert clarification["confidence"] == pytest.approx(0.9)
 
-    # Executor was invoked with resume_answer_payload=None (no fake interrupt key).
-    assert captured_executor_kwargs.get("clarification_resume_answer_payload") is None
+    # Executor was invoked with no resume payload (no fake interrupt key).
+    assert captured_executor_kwargs.get("resume_routing").payload is None
     assert executor_called is True
 
     # Must not re-route to await_clarification for the step we just answered.
@@ -824,7 +824,7 @@ async def test_ask_user_answer_resume_uses_command_resume(
 
     # The Executor re-ran the step with the Command(resume) answer payload.
     assert len(executor_ctor_calls) == 1
-    payload = executor_ctor_calls[0]["clarification_resume_answer_payload"]
+    payload = executor_ctor_calls[0]["resume_routing"].payload
     assert payload == {"real-interrupt-1": {"answers": ["run tests"]}}
     # Decision was rebuilt for the executor path on the original step.
     assert ctx.scratch.decision is not None
@@ -931,5 +931,5 @@ async def test_clarification_resume_syncs_ticket_when_decision_hydrated(
     assert loop_state.current_decision is decision
     # Executor still receives the Command(resume) payload.
     assert len(executor_ctor_calls) == 1
-    payload = executor_ctor_calls[0]["clarification_resume_answer_payload"]
+    payload = executor_ctor_calls[0]["resume_routing"].payload
     assert payload is not None

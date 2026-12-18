@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from soothe.sloop.relay.channel import (
     build_relay_state_update,
+    checkpoint_inbox_iids,
     hydrate_inbox,
     hydrate_scratch_from_relay_state,
 )
@@ -57,6 +58,7 @@ if TYPE_CHECKING:
         LoopStateView,
     )
     from soothe.sloop.orchestrator.runtime_context import LoopPhaseScratch
+    from soothe.sloop.relay.inbox import RelayInboxEntry
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +105,37 @@ class RelaySnapshot:
     audit_len: int
 
 
+@dataclass(frozen=True, slots=True)
+class ConsumedAnswer:
+    """One consumed inbox entry with its parsed answer (batch resume).
+
+    Carries the full `RelayInboxEntry` — not a `(request, answer, ticket)`
+    triple — so `rollback_consume` can re-enqueue the entry byte-for-byte:
+    `step_id` / `goal_id` live on the entry, not on the ticket (planner-ask
+    tickets are threadless and step-less by design), and a rollback that
+    rebuilt from the triple alone would drop them.
+    """
+
+    entry: RelayInboxEntry
+    answer: ClarificationAnswer
+
+    @property
+    def request(self) -> ClarificationRequest:
+        return self.entry.request
+
+    @property
+    def resume_ticket(self) -> ResumeTicket:
+        return self.entry.resume_ticket
+
+    @property
+    def step_id(self) -> str | None:
+        return self.entry.step_id
+
+    @property
+    def goal_id(self) -> str | None:
+        return self.entry.goal_id
+
+
 def _extract_interrupts_from_graph_interrupt(exc: GraphInterrupt) -> dict[str, Any]:
     """Extract the `{interrupt_id: payload}` mapping from a `GraphInterrupt`.
 
@@ -126,39 +159,6 @@ def _extract_interrupts_from_graph_interrupt(exc: GraphInterrupt) -> dict[str, A
     return result
 
 
-def _checkpoint_inbox_iids(
-    relay_state: Mapping[str, Any] | None,
-    current_goal_id: str | None,
-) -> list[str] | None:
-    """Interrupt-ids that ``hydrate_inbox`` would produce for the checkpoint.
-
-    Replicates the goal-filter applied by ``hydrate_inbox`` so the idempotency
-    guard compares against the post-filter sequence. Returns ``None`` when the
-    ``relay_state`` is absent or malformed (caller falls back to a rebuild).
-    """
-    if not isinstance(relay_state, Mapping):
-        return None
-    raw = relay_state.get("inbox")
-    if not isinstance(raw, list):
-        return None
-    iids: list[str] = []
-    for entry in raw:
-        if not isinstance(entry, Mapping):
-            continue
-        request = entry.get("request")
-        if not isinstance(request, Mapping):
-            continue
-        entry_goal_id = entry.get("goal_id")
-        if (
-            current_goal_id is not None
-            and entry_goal_id is not None
-            and entry_goal_id != current_goal_id
-        ):
-            continue
-        iids.append(str(request.get("origin_interrupt_id", "")))
-    return iids
-
-
 def _inbox_matches_checkpoint(
     relay_state: Mapping[str, Any] | None,
     inbox: RelayInbox,
@@ -166,12 +166,13 @@ def _inbox_matches_checkpoint(
 ) -> bool:
     """True when the in-memory inbox already reflects the checkpoint.
 
-    Compares the interrupt-id sequence (post goal-filter) so a resume turn's
-    repeated node entries don't rebuild — and re-enqueue — the same parked
-    interrupt. Returns ``False`` when a rebuild is needed (fresh worker,
-    stale-goal entries, or a changed checkpoint).
+    Compares against `checkpoint_inbox_iids` — the exact filter + parse the
+    hydration walks — so a resume turn's repeated node entries don't rebuild
+    — and re-enqueue — the same parked interrupt, and the guard can never
+    drift from the rebuild it mirrors. Returns ``False`` when a rebuild is
+    needed (fresh worker, stale-goal entries, or a changed checkpoint).
     """
-    ckpt_iids = _checkpoint_inbox_iids(relay_state, current_goal_id)
+    ckpt_iids = checkpoint_inbox_iids(relay_state, current_goal_id=current_goal_id)
     if ckpt_iids is None:
         return len(inbox) == 0
     current_iids = [entry.request.origin_interrupt_id for entry in inbox]
@@ -226,10 +227,45 @@ class LoopRelay:
 
     @property
     def active_origin(self) -> str | None:
-        """Origin of the current head, or `None` when the inbox is empty."""
+        """Origin of the current head, or the last captured origin when empty.
+
+        The queued head is the authority while any entry waits; the
+        remembered `_active_origin` (set at capture, restored on hydrate)
+        only answers once the queue drains — it is the "last known origin",
+        not a parallel source of truth.
+        """
         if self._inbox.head is not None:
             return self._inbox.head.origin_node
         return self._active_origin
+
+    def _project(
+        self,
+        scratch: LoopPhaseScratch | None = None,
+        *,
+        answers: list[dict[str, Any]] | None = None,
+        mark_parked_head: bool = False,
+        origin: str | None = None,
+    ) -> dict[str, Any]:
+        """Project inbox + scratch (± answer records) to the `relay_state` channel.
+
+        Single projection shape for every projecting site — capture, answer
+        recording, answer clearing, and the pre-park projection. `origin`
+        overrides the `active_origin` property for one write (capture passes
+        the just-captured origin; every other site reads head-first).
+        """
+        update = build_relay_state_update(
+            inbox=self._inbox,
+            scratch=scratch,
+            active_origin=self.active_origin if origin is None else origin,
+            answers=answers,
+            audit=self._audit,
+            goal_id=self._current_goal_id,
+        )
+        if mark_parked_head:
+            head = self._inbox.peek()
+            self._parked_head_ticket_id = head.resume_ticket.thread_id if head else None
+            update["relay_state"]["parked_head_ticket_id"] = self._parked_head_ticket_id
+        return update
 
     # ------------------------------------------------------------------
     # Capture (CoreAgent → StrangeLoop)
@@ -291,14 +327,7 @@ class LoopRelay:
         self._active_origin = captured.origin_node
         self._audit.append(self._audit_entry("captured", captured.origin_node, ticket))
 
-        channel_update = build_relay_state_update(
-            inbox=self._inbox,
-            scratch=scratch,
-            active_origin=self._active_origin,
-            answers=None,
-            audit=self._audit,
-            goal_id=self._current_goal_id,
-        )
+        channel_update = self._project(scratch, origin=self._active_origin)
         await self._emit(
             RELAY_CAPTURED,
             {
@@ -508,27 +537,21 @@ class LoopRelay:
                     ticket_by_iid.get(request.origin_interrupt_id),
                 )
             )
-        return build_relay_state_update(
-            inbox=self._inbox,
-            scratch=scratch,
-            active_origin=self.active_origin,
-            answers=answers,
-            audit=self._audit,
-            goal_id=self._current_goal_id,
-        )
+        return self._project(scratch, answers=answers)
 
     def consume_answer_batch(
         self,
         relay_state: Mapping[str, Any] | None,
-    ) -> list[tuple[ClarificationRequest, ClarificationAnswer, ResumeTicket]] | None:
+    ) -> list[ConsumedAnswer] | None:
         """Pop the head plus its answered same-thread prefix for a batch resume.
 
         Called by the origin node (`execute` / `plan_review`) after the policy
         answered. Dequeues the maximal consecutive prefix of entries that
         share the head's `resume_ticket.thread_id` and have a recorded answer;
         a same-thread entry without an answer stops the batch (it stays queued
-        for its own turn — FIFO fairness). Returns the `(request, answer,
-        ticket)` triples, or `None` when the inbox/answers are empty.
+        for its own turn — FIFO fairness). Returns the consumed entries with
+        their parsed answers (see `ConsumedAnswer` — the full entry travels so
+        a rollback is lossless), or `None` when the inbox/answers are empty.
         """
         from soothe.sloop.clarification.protocol import answer_from_state
         from soothe.sloop.relay.channel import recorded_answers
@@ -553,7 +576,7 @@ class LoopRelay:
         else:
             entries = list(self._inbox)
 
-        consumed: list[tuple[ClarificationRequest, ClarificationAnswer, ResumeTicket]] = []
+        consumed: list[ConsumedAnswer] = []
         for entry in entries:
             if entry.resume_ticket.thread_id != head_thread:
                 break
@@ -565,45 +588,38 @@ class LoopRelay:
             except ValueError:
                 logger.exception("[relay] malformed answer state on consume")
                 break
-            request = entry.request
-            ticket = entry.resume_ticket
             self._inbox.dequeue()
-            self._audit.append(self._audit_entry("consumed", request.origin_node, ticket))
-            consumed.append((request, answer, ticket))
+            self._audit.append(
+                self._audit_entry("consumed", entry.request.origin_node, entry.resume_ticket)
+            )
+            consumed.append(ConsumedAnswer(entry=entry, answer=answer))
         return consumed or None
 
     def rollback_consume(
         self,
-        consumed: list[tuple[ClarificationRequest, ClarificationAnswer, ResumeTicket]],
+        consumed: list[ConsumedAnswer],
     ) -> None:
         """Re-enqueue entries dequeued by ``consume_answer_batch`` (parse failure).
 
-        Inserts entries at the inbox head in original order so a downstream
-        ``ValueError`` / ``TypeError`` during state parsing in the caller
-        does not permanently lose the user's answer.
+        Inserts the FULL entries at the inbox head in original order so a
+        downstream ``ValueError`` / ``TypeError`` during state parsing in the
+        caller does not permanently lose the user's answer. `ConsumedAnswer`
+        carries the entry itself — `step_id` / `goal_id` live on the entry,
+        not on the ticket, and must survive the rollback byte-for-byte.
         """
-        for _req, _ans, ticket in reversed(consumed):
-            from soothe.sloop.relay.inbox import RelayInboxEntry
-
-            entry = RelayInboxEntry(
-                request=_req,
-                resume_ticket=ticket,
-                step_id=ticket.step_id,
-                goal_id=getattr(ticket, "goal_id", None),
+        for consumed_answer in reversed(consumed):
+            self._inbox.re_enqueue(consumed_answer.entry)
+            self._audit.append(
+                self._audit_entry(
+                    "rollback",
+                    consumed_answer.request.origin_node,
+                    consumed_answer.resume_ticket,
+                )
             )
-            self._inbox.re_enqueue(entry)
-            self._audit.append(self._audit_entry("rollback", _req.origin_node, ticket))
 
     def clear_answers(self, *, scratch: LoopPhaseScratch | None = None) -> dict[str, Any]:
         """Clear the answer records and project the dequeued inbox (origin node, post-resume)."""
-        return build_relay_state_update(
-            inbox=self._inbox,
-            scratch=scratch,
-            active_origin=self.active_origin,
-            answers=None,
-            audit=self._audit,
-            goal_id=self._current_goal_id,
-        )
+        return self._project(scratch)
 
     # ------------------------------------------------------------------
     # Reentrancy — project to channels before park, hydrate on resume
@@ -621,19 +637,7 @@ class LoopRelay:
         pause), stashes the head ticket id so a stale resume is detectable
         after a worker crash + re-dispatch.
         """
-        update = build_relay_state_update(
-            inbox=self._inbox,
-            scratch=scratch,
-            active_origin=self.active_origin,
-            answers=None,
-            audit=self._audit,
-            goal_id=self._current_goal_id,
-        )
-        if mark_parked_head:
-            head = self._inbox.peek()
-            self._parked_head_ticket_id = head.resume_ticket.thread_id if head else None
-            update["relay_state"]["parked_head_ticket_id"] = self._parked_head_ticket_id
-        return update
+        return self._project(scratch, mark_parked_head=mark_parked_head)
 
     def hydrate_from_channels(
         self,
@@ -723,6 +727,7 @@ class LoopRelay:
 
 __all__ = [
     "CaptureOutcome",
+    "ConsumedAnswer",
     "LoopRelay",
     "RelaySnapshot",
     "RouteDecision",

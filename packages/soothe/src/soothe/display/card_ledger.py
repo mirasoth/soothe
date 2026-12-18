@@ -468,6 +468,58 @@ def align_cards_preserving_ids(
     return aligned, False
 
 
+def rewrite_boundary_tail(
+    pre_cards: list[MessageData], tail: list[CardMutation]
+) -> list[CardMutation]:
+    """Merge a resumed segment's card mutations onto the pre-boundary cards.
+
+    Companion to ``align_cards_preserving_ids`` for the boundary-close path:
+    removing a parked ``goal_boundary`` merges its two segments, and the
+    resumed turn's cards must fold onto the pre-park ones instead of stacking
+    duplicates:
+
+    * a step-card ``create`` whose stable key (``step:{step_id}``) matches a
+      pre-boundary step card becomes an ``update`` carrying the changed
+      updatable fields — the pre-boundary card keeps its id, so the step
+      renders as one card across the park/answer cycle;
+    * later mutations on a rewritten card id are remapped onto the
+      pre-boundary id so the merged fold stays consistent;
+    * cards with no pre-boundary counterpart (new user answer cards, new
+      steps) and non-step card types fold verbatim (kept as creates).
+
+    Pure function — no I/O, no resequencing; the caller persists and reseqs.
+    """
+    pre_by_key: dict[str, MessageData] = {}
+    for key, card in zip(assign_card_stable_keys(pre_cards), pre_cards, strict=True):
+        pre_by_key.setdefault(key, card)
+
+    id_map: dict[str, str] = {}
+    rewritten: list[CardMutation] = []
+    for m in tail:
+        if m.op == "create":
+            card = card_from_wire_dict(m.data)
+            # Step cards merge onto the pre-park card; other card types keep
+            # their own segment-local identity semantics.
+            key = card_stable_key(card, ordinal=1) if card.step_progress_id else None
+            prior = pre_by_key.get(key) if key is not None else None
+            if prior is not None and prior.id != m.card_id:
+                diff = _updatable_field_diff(prior, card)
+                id_map[m.card_id] = prior.id
+                if diff:
+                    rewritten.append(
+                        dataclasses.replace(m, op="update", card_id=prior.id, data=diff)
+                    )
+                continue
+            rewritten.append(m)
+            continue
+        mapped = id_map.get(m.card_id)
+        if mapped is not None:
+            rewritten.append(dataclasses.replace(m, card_id=mapped))
+        else:
+            rewritten.append(m)
+    return rewritten
+
+
 def _updatable_field_diff(prior: MessageData, current: MessageData) -> dict[str, Any]:
     """Return changed ``UPDATABLE_FIELDS`` between two cards with the same id."""
     patch: dict[str, Any] = {}
@@ -535,6 +587,7 @@ __all__ = [
     "CardOp",
     "InMemoryCardLedger",
     "align_cards_preserving_ids",
+    "rewrite_boundary_tail",
     "assign_card_stable_keys",
     "build_goal_boundary_mutation",
     "build_header_mutation",

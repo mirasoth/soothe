@@ -70,6 +70,11 @@ class StepExecution(BaseModel):
     duration_ms: int = 0
     error: str | None = None
     error_type: str | None = None
+    # IG-846: a clarification pause is progress, not a failure — a paused
+    # segment snapshot sets `paused=True` with `error=None` so consumers
+    # classify it structurally instead of sniffing error text.
+    paused: bool = False
+    pause_interrupt_id: str | None = None
     thread_id: str | None = None
     outcome: dict[str, Any] | None = None
     tool_call_count: int = 0

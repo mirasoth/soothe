@@ -4,11 +4,15 @@ Provides `RelayInbox` and `RelayInboxEntry`. Never drops interrupts: every
 `ask_user` / `tool_approval` interrupt from every step enters via `enqueue`.
 The originating step halts (its CoreAgent thread is checkpointed with the
 pending LangGraph interrupt) and resumes via `Command(resume=...)` when its
-entry reaches the head and is answered.
+entry reaches the head and is answered. One exception: an unanswered
+duplicate for the same step with the same structural question signature is
+suppressed at enqueue so a re-dispatched step cannot stack a second ticket
+for a question already queued (loop 7e4b: `a904` stacked behind `33cb`).
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -18,6 +22,30 @@ if TYPE_CHECKING:
     from soothe.sloop.relay.ticket import ResumeTicket
 
 logger = logging.getLogger(__name__)
+
+
+def _question_signature(request: ClarificationRequest) -> tuple | None:
+    """Structural signature for duplicate suppression.
+
+    Compares origin, whitespace-normalized question texts, and the
+    tool-approval action requests (name + args) — no keyword heuristics.
+    Returns `None` when there is nothing to compare (no questions).
+    """
+    questions = tuple(" ".join(str(q).split()) for q in (request.questions or ()))
+    if not questions:
+        return None
+    actions: tuple[tuple[str, str], ...] = ()
+    metadata = getattr(request, "metadata", None)
+    if isinstance(metadata, dict):
+        requests = [ar for ar in (metadata.get("action_requests") or []) if isinstance(ar, dict)]
+        actions = tuple(
+            (
+                str(ar.get("name") or ""),
+                json.dumps(ar.get("args") or {}, sort_keys=True, ensure_ascii=False),
+            )
+            for ar in requests
+        )
+    return (str(request.origin_node or ""), questions, actions)
 
 
 @dataclass
@@ -46,7 +74,24 @@ class RelayInbox:
         step_id: str | None = None,
         goal_id: str | None = None,
     ) -> None:
-        """Add a clarification request to the back of the queue."""
+        """Add a clarification request to the back of the queue.
+
+        Suppress an unanswered duplicate for the same step with the same
+        structural question signature — a re-dispatched step must not
+        stack a second ticket for a question already queued. The step still
+        parks on its existing entry; a genuinely new question (different
+        text / options / action args) enqueues FIFO as before.
+        """
+        if step_id and self._has_same_question_queued(request, step_id=step_id):
+            logger.info(
+                "[RelayInbox] duplicate suppressed interrupt_id=%s step_id=%s "
+                "goal_id=%s queue_len=%d (identical question already queued)",
+                request.origin_interrupt_id[:16],
+                step_id,
+                (goal_id or "")[:16],
+                len(self._entries),
+            )
+            return
         self._entries.append(
             RelayInboxEntry(
                 request=request,
@@ -62,6 +107,46 @@ class RelayInbox:
             (goal_id or "")[:16],
             len(self._entries),
         )
+
+    def _has_same_question_queued(
+        self,
+        request: ClarificationRequest,
+        *,
+        step_id: str,
+    ) -> bool:
+        """True when an entry for `step_id` with the same question signature waits."""
+        signature = _question_signature(request)
+        if signature is None:
+            return False
+        for entry in self._entries:
+            if entry.step_id != step_id:
+                continue
+            if _question_signature(entry.request) == signature:
+                return True
+        return False
+
+    @staticmethod
+    def _entry_owner(entry: RelayInboxEntry) -> str | None:
+        """Owning step of an entry: the queue-level id, else the ticket's."""
+        return entry.step_id or getattr(entry.resume_ticket, "step_id", None)
+
+    def has_pending_ticket(self, step_id: str | None) -> bool:
+        """True when `step_id` still has an unanswered entry queued."""
+        if not step_id:
+            return False
+        return any(self._entry_owner(entry) == step_id for entry in self._entries)
+
+    def pending_step_ids(self, *, exclude: str | None = None) -> set[str]:
+        """Steps with an unanswered entry, minus `exclude` (the consumed owner).
+
+        Single source for the pause/resume routing: the station derives its
+        wave's blocked set and the executor's defense-in-depth fallback from
+        this, never from the shared head.
+        """
+        owners = {owner for owner in (self._entry_owner(entry) for entry in self._entries) if owner}
+        if exclude is not None:
+            owners.discard(exclude)
+        return owners
 
     def peek(self) -> RelayInboxEntry | None:
         """Return the head entry without removing it."""
@@ -88,6 +173,16 @@ class RelayInbox:
         remaining entries.
         """
         self._entries.insert(0, entry)
+
+    def append_hydrated(self, entry: RelayInboxEntry) -> None:
+        """Append a checkpoint-restored entry verbatim (faithful rebuild).
+
+        Bypasses the new-capture duplicate suppression in `enqueue`: channel
+        hydration reconstructs what the checkpoint says was queued, it does
+        not decide whether a queued duplicate was legitimate — a pre-guard
+        checkpoint may hold a pair that must survive the rebuild byte-for-byte.
+        """
+        self._entries.append(entry)
         logger.info(
             "[RelayInbox] re-enqueued interrupt_id=%s queue_len=%d",
             entry.request.origin_interrupt_id[:16],

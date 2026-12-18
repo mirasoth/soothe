@@ -28,6 +28,11 @@ from soothe.events import (
     WiredSubagentStartedEvent,
     custom_event,
 )
+from soothe.events.catalog import (
+    CLARIFICATION_ANSWERED,
+    CLARIFICATION_DEFERRED,
+    CLARIFICATION_REQUESTED,
+)
 from soothe.events.visibility import is_custom_stream_payload_client_visible
 from soothe.runner._runner_shared import StreamChunk
 from soothe.sloop.clarification.events import (
@@ -928,7 +933,7 @@ class StrangeLoopMixin:
                         ).to_dict()
                     )
 
-                elif event_type == "clarification_requested":
+                elif event_type == CLARIFICATION_REQUESTED:
                     # RFC-622 / RFC-623: surface the pending question to the TUI so it
                     # can suppress the stream-end "Stream ended unexpectedly" safety net.
                     # RFC-633: forward plan_path / plan_markdown for the planner review card.
@@ -946,7 +951,7 @@ class StrangeLoopMixin:
                         ).to_dict()
                     )
 
-                elif event_type == "clarification_answered":
+                elif event_type == CLARIFICATION_ANSWERED:
                     payload = event_data if isinstance(event_data, dict) else {}
                     source = payload.get("source")
                     if source not in ("human", "veritas", "fallback"):
@@ -962,7 +967,7 @@ class StrangeLoopMixin:
                         ).to_dict()
                     )
 
-                elif event_type == "clarification_deferred":
+                elif event_type == CLARIFICATION_DEFERRED:
                     payload = event_data if isinstance(event_data, dict) else {}
                     questions_raw = payload.get("questions") or []
                     questions = (

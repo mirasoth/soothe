@@ -29,8 +29,10 @@ def _view() -> LoopStateView:
 
 
 def _entry(iid: str, thread_id: str | None) -> Any:
+    # IG-846: distinct interrupts carry distinct question texts — the inbox
+    # suppresses an unanswered duplicate for the same step otherwise.
     request = ClarificationRequest(
-        questions=("Q?",),
+        questions=(f"Q {iid}?",),
         origin_node="execute",
         origin_interrupt_id=iid,
         loop_state=_view(),

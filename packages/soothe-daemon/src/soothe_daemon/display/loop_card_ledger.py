@@ -19,6 +19,7 @@ from soothe.display.card_ledger import (
     InMemoryCardLedger,
     build_header_mutation,
     card_to_wire_dict,
+    rewrite_boundary_tail,
     utc_now_iso,
 )
 
@@ -178,15 +179,65 @@ class LoopCardLedger:
             await self.ensure_loaded()
         async with self._lock:
             prefix = self._mutations[: self._live_segment_start()]
-            seq = max((mutation.seq for mutation in prefix), default=0)
-            resequenced: list[CardMutation] = []
-            for mutation in items:
-                seq += 1
-                resequenced.append(dataclasses.replace(mutation, seq=seq))
+            resequenced = self._resequenced(prefix, items)
             all_mutations = [*prefix, *resequenced]
             await asyncio.to_thread(self._store.replace_mutations, self._loop_id, all_mutations)
             self._recompute_segments(all_mutations, drop_inconsistent=False)
             self._loaded = True
+
+    @staticmethod
+    def _resequenced(
+        prefix: list[CardMutation],
+        items: list[CardMutation],
+        *,
+        marker: CardMutation | None = None,
+    ) -> list[CardMutation]:
+        """Resequence `items` (plus an optional trailing marker) after `prefix`.
+
+        Shared by `replace_with` and `rewrite_last_boundary` so both rewrite
+        paths assign sequence numbers the same way.
+        """
+        seq = max((mutation.seq for mutation in prefix), default=0)
+        resequenced: list[CardMutation] = []
+        for mutation in items:
+            seq += 1
+            resequenced.append(dataclasses.replace(mutation, seq=seq))
+        if marker is not None:
+            seq += 1
+            resequenced.append(dataclasses.replace(marker, seq=seq))
+        return resequenced
+
+    async def rewrite_last_boundary(self, mutation: CardMutation) -> None:
+        """Replace the trailing `goal_boundary`, merging its two segments.
+
+        A clarification-resume turn closes the parked boundary instead of
+        appending a new one, so one real goal keeps exactly one boundary.
+        The parked boundary divided the pre-park cards from the resumed
+        turn's cards; removing it merges them into one segment, terminated
+        by ``mutation`` — `rewrite_boundary_tail` does the card merging
+        (duplicate step-card creates become updates of the pre-park card;
+        see that function for the full contract).
+        """
+        if not self._loaded:
+            await self.ensure_loaded()
+        async with self._lock:
+            idx: int | None = None
+            for i in range(len(self._mutations) - 1, -1, -1):
+                if self._mutations[i].op == "goal_boundary":
+                    idx = i
+                    break
+            if idx is None:
+                msg = "rewrite_last_boundary: no trailing goal_boundary to replace"
+                raise ValueError(msg)
+            prefix = self._mutations[:idx]
+            tail = self._mutations[idx + 1 :]
+
+            pre_ledger = InMemoryCardLedger.from_mutations(prefix, loop_id=self._loop_id)
+            rewritten = rewrite_boundary_tail(pre_ledger.snapshot(), tail)
+
+            all_mutations = [*prefix, *self._resequenced(prefix, rewritten, marker=mutation)]
+            await asyncio.to_thread(self._store.replace_mutations, self._loop_id, all_mutations)
+            self._recompute_segments(all_mutations, drop_inconsistent=False)
 
     def _live_segment_start(self) -> int:
         """Index where the live segment begins in the persisted mutation log."""

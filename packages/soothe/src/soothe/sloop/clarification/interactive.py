@@ -8,6 +8,7 @@ from typing import Any
 
 from langgraph.types import interrupt
 
+from soothe.events.catalog import CLARIFICATION_REQUESTED
 from soothe.sloop.clarification.gate_kinds import (
     METADATA_AUTO_ANSWER,
     MODE_AUTO_CONFIRM,
@@ -125,7 +126,7 @@ class InteractiveClarificationPolicy:
                 if auto_confidence is not None:
                     payload["confidence"] = auto_confidence
                 payload["confirm_timeout_s"] = confirm_timeout_s
-            await self._emit("clarification_requested", payload)
+            await self._emit(CLARIFICATION_REQUESTED, payload)
 
         interrupt_payload: dict[str, Any] = {
             "type": INTERRUPT_TYPE_CLARIFICATION,

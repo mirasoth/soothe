@@ -17,6 +17,7 @@ from soothe.sloop.clarification.protocol import (
     request_from_state,
     request_to_state,
 )
+from soothe.sloop.relay.inbox import RelayInbox, RelayInboxEntry
 from soothe.sloop.relay.ticket import (
     ticket_from_state,
     ticket_to_state,
@@ -24,7 +25,6 @@ from soothe.sloop.relay.ticket import (
 
 if TYPE_CHECKING:
     from soothe.sloop.orchestrator.runtime_context import LoopPhaseScratch
-    from soothe.sloop.relay.inbox import RelayInbox
 
 logger = logging.getLogger(__name__)
 
@@ -148,38 +148,31 @@ def hydrate_scratch(scratch: LoopPhaseScratch, projection: ScratchProjection) ->
     """Restore serializable fields onto scratch from a projection.
 
     Idempotent: skips a field when the live scratch already has a non-empty
-    value so re-hydration does not clobber fresh state.
+    value so re-hydration does not clobber fresh state. Three field kinds,
+    each with its own non-clobber guard: whole models (None-guard), text
+    fields (blank-guard), and the plan-rejected flag.
     """
-    if projection.plan_result is not None and getattr(scratch, "plan_result", None) is None:
-        from soothe.sloop.state.schemas import PlanResult
+    from soothe.context.decomposition import DecompositionProposal
+    from soothe.sloop.state.schemas import AgentDecision, FollowOn, PlanResult
 
-        scratch.plan_result = _deserialize_model(projection.plan_result, PlanResult)
-    if projection.decision is not None and getattr(scratch, "decision", None) is None:
-        from soothe.sloop.state.schemas import AgentDecision
+    for name, model_cls in (
+        ("plan_result", PlanResult),
+        ("decision", AgentDecision),
+        ("follow_on", FollowOn),
+    ):
+        value = getattr(projection, name)
+        if value is not None and getattr(scratch, name, None) is None:
+            setattr(scratch, name, _deserialize_model(value, model_cls))
 
-        scratch.decision = _deserialize_model(projection.decision, AgentDecision)
-    if projection.plan_draft_path and not (getattr(scratch, "plan_draft_path", None) or "").strip():
-        scratch.plan_draft_path = projection.plan_draft_path
-    if (
-        projection.plan_draft_markdown
-        and not (getattr(scratch, "plan_draft_markdown", None) or "").strip()
-    ):
-        scratch.plan_draft_markdown = projection.plan_draft_markdown
-    if (
-        projection.plan_review_comments
-        and not (getattr(scratch, "plan_review_comments", None) or "").strip()
-    ):
-        scratch.plan_review_comments = projection.plan_review_comments
+    for name in ("plan_draft_path", "plan_draft_markdown", "plan_review_comments"):
+        value = getattr(projection, name)
+        if value and not (getattr(scratch, name, None) or "").strip():
+            setattr(scratch, name, value)
+
     if projection.decompose_proposals and not getattr(scratch, "decompose_proposals", None):
-        from soothe.context.decomposition import DecompositionProposal
-
         scratch.decompose_proposals = _hydrate_model_list(
             projection.decompose_proposals, DecompositionProposal
         )
-    if projection.follow_on is not None and getattr(scratch, "follow_on", None) is None:
-        from soothe.sloop.state.schemas import FollowOn
-
-        scratch.follow_on = _deserialize_model(projection.follow_on, FollowOn)
     if projection.plan_rejected and not getattr(scratch, "plan_rejected", False):
         scratch.plan_rejected = True
 
@@ -210,48 +203,53 @@ def project_inbox(inbox: RelayInbox) -> list[dict[str, Any]]:
     return entries
 
 
-def hydrate_inbox(
+def _parse_inbox_entry(raw: Mapping[str, Any]) -> RelayInboxEntry | None:
+    """Parse one projected inbox entry; `None` skips malformed entries."""
+    request_state = raw.get("request")
+    if not isinstance(request_state, Mapping):
+        return None
+    try:
+        request = request_from_state(request_state)
+    except (ValueError, TypeError):
+        logger.debug("[channel] skipping malformed inbox entry on hydrate", exc_info=True)
+        return None
+    ticket = ticket_from_state(raw.get("resume_ticket"))
+    if ticket is None:
+        return None
+    return RelayInboxEntry(
+        request=request,
+        resume_ticket=ticket,
+        step_id=raw.get("step_id"),
+        goal_id=raw.get("goal_id"),
+    )
+
+
+def _goal_filtered_raw_entries(
     relay_state: Mapping[str, Any] | None,
     *,
     current_goal_id: str | None = None,
-) -> RelayInbox:
-    """Rebuild a `RelayInbox` from the `relay_state` channel.
+) -> list[Mapping[str, Any]] | None:
+    """Raw inbox entries the goal filter keeps, or `None` when malformed.
 
-    Returns an empty inbox when the channel is absent or malformed (defensive
-    against a partial checkpoint).
+    Single source for the goal filter. When ``current_goal_id`` is set,
+    entries belonging to a *different* goal are dropped — stale
+    clarification interrupts from a cancelled prior goal must not leak into
+    the newly submitted goal — including untagged entries that cannot be
+    attributed to it (dequeueing one risks resuming the wrong goal).
 
-    When ``current_goal_id`` is provided, entries belonging to a *different*
-    goal are silently dropped. This prevents stale clarification interrupts
-    from a cancelled prior goal from leaking into the newly submitted goal.
-    Entries without a ``goal_id`` are also dropped when ``current_goal_id``
-    is set: an untagged interrupt cannot be attributed to the new goal, and
-    dequeuing it risks resuming the wrong one.
+    Returns `None` when the channel is absent or malformed (the caller falls
+    back to a rebuild).
     """
-    from soothe.sloop.relay.inbox import RelayInbox
-
-    inbox = RelayInbox()
     if not isinstance(relay_state, Mapping):
-        return inbox
+        return None
     raw_entries = relay_state.get("inbox")
     if not isinstance(raw_entries, list):
-        return inbox
+        return None
+    kept: list[Mapping[str, Any]] = []
     for raw in raw_entries:
         if not isinstance(raw, Mapping):
             continue
-        request_state = raw.get("request")
-        if not isinstance(request_state, Mapping):
-            continue
-        try:
-            request = request_from_state(request_state)
-        except (ValueError, TypeError):
-            logger.debug("[channel] skipping malformed inbox entry on hydrate", exc_info=True)
-            continue
-        ticket = ticket_from_state(raw.get("resume_ticket"))
-        if ticket is None:
-            continue
         entry_goal_id = raw.get("goal_id")
-        # Filter stale entries from a different (cancelled) goal. An untagged
-        # entry cannot be attributed to the current goal either.
         if (
             isinstance(current_goal_id, str)
             and current_goal_id
@@ -262,16 +260,59 @@ def hydrate_inbox(
                 "entry_goal=%s current_goal=%s interrupt_id=%s",
                 str(entry_goal_id)[:16],
                 current_goal_id[:16],
-                str(getattr(request, "origin_interrupt_id", ""))[:16],
+                str(getattr(raw.get("request"), "origin_interrupt_id", ""))[:16]
+                if isinstance(raw.get("request"), Mapping)
+                else "",
             )
             continue
-        inbox.enqueue(
-            request,
-            resume_ticket=ticket,
-            step_id=raw.get("step_id"),
-            goal_id=entry_goal_id if entry_goal_id is not None else None,
-        )
+        kept.append(raw)
+    return kept
+
+
+def hydrate_inbox(
+    relay_state: Mapping[str, Any] | None,
+    *,
+    current_goal_id: str | None = None,
+) -> RelayInbox:
+    """Rebuild a `RelayInbox` from the `relay_state` channel.
+
+    Returns an empty inbox when the channel is absent or malformed (defensive
+    against a partial checkpoint). Entries are appended verbatim via
+    `append_hydrated` — the rebuild is faithful to the checkpoint, not a
+    new capture (see that method for the duplicate-suppression exception).
+    """
+    inbox = RelayInbox()
+    raw_entries = _goal_filtered_raw_entries(relay_state, current_goal_id=current_goal_id)
+    if raw_entries is None:
+        return inbox
+    for raw in raw_entries:
+        entry = _parse_inbox_entry(raw)
+        if entry is not None:
+            inbox.append_hydrated(entry)
     return inbox
+
+
+def checkpoint_inbox_iids(
+    relay_state: Mapping[str, Any] | None,
+    *,
+    current_goal_id: str | None = None,
+) -> list[str] | None:
+    """Interrupt-id sequence `hydrate_inbox` would rebuild (post goal filter).
+
+    Single source for the relay's hydration-idempotency guard: it walks the
+    exact same filter + parse as the rebuild, so the guard can never compare
+    against a drifted replica of either. `None` when the channel is absent
+    or malformed (caller falls back to a rebuild).
+    """
+    raw_entries = _goal_filtered_raw_entries(relay_state, current_goal_id=current_goal_id)
+    if raw_entries is None:
+        return None
+    iids: list[str] = []
+    for raw in raw_entries:
+        entry = _parse_inbox_entry(raw)
+        if entry is not None:
+            iids.append(entry.request.origin_interrupt_id)
+    return iids
 
 
 def build_relay_state_update(
@@ -377,6 +418,7 @@ def recorded_answers(relay_state: Mapping[str, Any] | None) -> list[dict[str, An
 __all__ = [
     "ScratchProjection",
     "build_relay_state_update",
+    "checkpoint_inbox_iids",
     "hydrate_inbox",
     "hydrate_scratch",
     "hydrate_scratch_from_relay_state",

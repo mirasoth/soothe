@@ -29,6 +29,32 @@ _TUPLE_LEN = 3
 StreamEvent = tuple[tuple[str, ...], str, Any]  # (namespace, mode, data)
 
 
+@dataclass(frozen=True, slots=True)
+class StepResumeRouting:
+    """Clarification-resume routing for one execute wave (station → executor).
+
+    The consumed answer belongs to exactly one step — the ticket's owner —
+    and every step with a still-unanswered ticket stays out of the wave so a
+    re-dispatch cannot park on its own stale entry. Carrying the trio as one
+    object keeps the contract explicit (loop 7e4b: the shared payload was
+    consumed by whichever step streamed first, and siblings inherited another
+    step's resume ticket duration).
+
+    Attributes:
+        owner_step_id: Consumed ticket's owning step; the only step that
+            receives `Command(resume=payload)`, the ask_user marker, and the
+            interrupted-thread reuse.
+        payload: Merged id-keyed resume payload built from the consumed batch
+            (only meaningful together with a non-None `owner_step_id`).
+        blocked_step_ids: Steps with an unanswered ticket (owner excluded) —
+            excluded from dispatch in both execution modes.
+    """
+
+    owner_step_id: str | None = None
+    payload: dict[str, Any] | None = None
+    blocked_step_ids: frozenset[str] = frozenset()
+
+
 @dataclass
 class _ExecuteStepResult:
     """Collected result from execute-step stream.
@@ -177,6 +203,22 @@ class _PendingInterruptFetch:
     # IG-843: resume payload for an execute-origin ask whose questions were
     # already answered — the prior answer is replayed instead of re-asking.
     already_answered_resume: dict[str, Any] | None = None
+
+
+@dataclass(slots=True)
+class _StepCaptureState:
+    """Per-step clarification capture flags for one `_run_step`.
+
+    ``captured_for_step`` is set only when *this* step's stream captured a
+    clarification interrupt for its own `step_id` — never merely because a
+    sibling parked a ticket at the shared wave inbox head. All four shared-head
+    gates (deliverable break, `GraphInterrupt` early return, post-stream
+    classification, pause-result emission) read this flag instead of
+    `RelayInbox.head`, so a sibling's pending question can no longer park a
+    completed step as a zombie (loop 7e4b).
+    """
+
+    captured_for_step: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,10 +400,12 @@ __all__ = [
     "TOOL_BUDGET_EXHAUSTED",
     "no_tool_succeeded",
     "_PendingInterruptFetch",
+    "_StepCaptureState",
     "_ParallelStepDone",
     "_ParallelLiveQueueItem",
     "_TUPLE_LEN",
     "StreamEvent",
+    "StepResumeRouting",
     "StepCompletionReport",
     "StepClarificationPause",
     "StepRetryNotice",

@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Record fine-grained goal and step status changes in the Context Engine as they happen, so step retries, tool-budget exhaustion and clarification pauses survive a restart.
-- Snapshot each clarification-paused step segment as `StepNode.pause_executions` evidence, so the resumed segment's close assessment judges the accumulated work instead of only the answer echo (loop 9ed4: a 263-tool segment closed as "only an ask_user answer").
+- Give steps parked behind a clarification an explicit paused presentation: `StepExecution` carries `paused`/`pause_interrupt_id`, the display binder flips a step-origin pending question onto the step card as a `paused` phase, and the daemon reconciler maps parked running cards to paused while the clarification is pending.
+- Support closing a clarification-parked goal boundary in place on the answer turn (`LoopCardLedger.rewrite_last_boundary` merges the two card segments with per-step id remapping), so one real goal keeps exactly one boundary.
 - Assign stable stored directive ids to human clarification answers at write time, and keep the eval parent's `coverage_verdict` execution on the StepDAG across the `decomposed` transition, so audit rounds can see prior verdicts and what they spawned.
 - Let the coverage verdict declare `derived_from_step_ids` backlinks; commit them on continuation steps and render them in the audit envelope.
 - Run Soothe from environment variables alone: `SOOTHE_MODEL` / `SOOTHE_MODEL_*` role models, `SOOTHE_EMBEDDING_MODEL` + `SOOTHE_EMBEDDING_DIMENSIONS`, `SOOTHE_PROVIDER_<NAME>__*` providers, and an explicitly enabled `TYPESAFE_*` classifier backend are synthesized when no YAML config supplies them. YAML still wins — an env key is ignored, and logged, when the YAML defines the matching block.
@@ -18,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preserve a consumed inbox entry's `step_id` / `goal_id` across a consume rollback: the batch now carries full entries (`ConsumedAnswer`) so a parse-failure rollback no longer rebuilds planner-ask tickets without their entry fields — which the next goal-filtered hydration would silently drop, permanently losing the answer's dispatch target.
+- Rebuild a checkpointed inbox verbatim on hydration (`append_hydrated`) instead of routing restored entries through the new-capture duplicate suppression, so a pre-guard checkpoint's queued pair survives the restore.
+- Classify a step's clarification pause from its own captured interrupt or own queued ticket instead of the shared relay inbox head, so a sibling's pending question no longer parks completed steps as zombie `active` steps (loop 7e4b: `VKV-01` logged "completed" four times yet stayed active and re-dispatched).
+- Scope the clarification resume payload, ask_user resume marker, interrupted-thread reuse and prior duration to the consumed ticket's owner step, and exclude steps with a still-unanswered ticket from wave dispatch (loop 7e4b: `VKV-03` completed with `VKV-04`'s ticket duration; a second ticket `a904` stacked behind the unanswered `33cb`).
+- Suppress an unanswered duplicate clarification ticket for the same step and identical structural question signature (origin + normalized questions + action args) at enqueue.
+- Persist pause-segment snapshots as progress, not failure: `paused=True` with `error=None`, an explicit paused log line, `had_recoverable_tool_errors=False`, and segment-local durations so a step's prior segments sum exactly once instead of inheriting a shared resume ticket's prior duration.
+- Close the clarification-parked goal boundary on the answer turn with the original goal text and merged card segments, so a resumed turn no longer commits a ghost boundary whose goal text is the user's answer and step cards no longer duplicate per resume wave (loop 7e4b: goal_index 1–3 carried answer texts as goals).
 - Persist finished step outcomes when a wave parks for a clarification, so the resumed wave does not re-run completed siblings from scratch.
 - Base the clarification-history append on the graph channel instead of the per-run loop state, so a clarification resume turn no longer clobbers prior answers and renumbers `H1` mid-goal (loop 9ed4: `H1` meant "Cleanse then commit" and later "No, just verify").
 - Retain the human directive high-water mark when clarification history is trimmed, so a retired `Hn` id is never reused for a later directive.

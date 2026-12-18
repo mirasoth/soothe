@@ -94,6 +94,7 @@ from soothe.sloop.engine.execute.step_wave_types import (
     TOOL_BUDGET_EXHAUSTED,
     StepClarificationPause,
     StepCompletionReport,
+    StepResumeRouting,
     StepRetryNotice,
     StepWaveQueued,
     StepWaveStart,
@@ -105,6 +106,7 @@ from soothe.sloop.engine.execute.step_wave_types import (
     _ParallelLiveQueueItem,
     _ParallelStepDone,
     _PendingInterruptFetch,
+    _StepCaptureState,
     _StreamCollectChunk,
     gather_failed,
     gather_slot,
@@ -245,6 +247,33 @@ def _arm_ask_user_resume_marker(
     if payload is not None and _is_ask_user_resume_payload(payload):
         configurable[SOOTHE_ASK_USER_RESUME_KEY] = AskUserResumeMarker()
     return configurable
+
+
+def _build_resume_ticket(
+    graph_config: dict[str, Any],
+    *,
+    step_id: str | None,
+    step_description: str | None,
+    step_start_perf: float | None,
+) -> ResumeTicket:
+    """Build the ticket a captured interrupt enqueues with.
+
+    The queue entry must carry the thread_id + step identity the resume path
+    needs to re-enter the CoreAgent on the same fork, plus the pre-interrupt
+    elapsed time as owner metadata. One shape for every capture site —
+    mid-stream `GraphInterrupt` and post-stream pending interrupts.
+    """
+    ticket = ResumeTicket()
+    cfg_tid = graph_config.get("configurable", {}).get("thread_id", "")
+    if cfg_tid:
+        ticket.thread_id = cfg_tid
+    if step_id:
+        ticket.step_id = step_id
+    if step_description:
+        ticket.step_description = step_description
+    if step_start_perf is not None:
+        ticket.prior_duration_ms = int((time.perf_counter() - step_start_perf) * 1000)
+    return ticket
 
 
 def _log_residual_steps(
@@ -419,7 +448,10 @@ class Executor:
         clarification_detector: ClarificationDetector | None = None,
         clarification_capture: RelayInbox | None = None,
         clarification_loop_state_view: LoopStateView | None = None,
-        clarification_resume_answer_payload: dict[str, Any] | None = None,
+        # IG-846: one routing object instead of three parallel resume params —
+        # the consumed answer belongs to its ticket's owner step only, and
+        # steps with an unanswered ticket stay out of dispatch.
+        resume_routing: StepResumeRouting | None = None,
         context_engine: Any | None = None,  # RFC-624 Phase 4
         step_brief_hydrator: Any | None = None,
         checkpoint: Any | None = None,
@@ -445,8 +477,11 @@ class Executor:
             clarification_capture: Per-loop FIFO queue for `ask_user`/
                 `tool_approval` requests.
             clarification_loop_state_view: Read-only loop state snapshot.
-            clarification_resume_answer_payload: LangGraph resume payload
-                injected as the first `Command(resume=...)`.
+            resume_routing: Clarification-resume routing for the wave: the
+                consumed answer's owner step (the only step that receives
+                `Command(resume=...)`, the ask_user marker, and the
+                interrupted-thread reuse) plus the dispatch-blocked step ids
+                whose own ticket is still unanswered.
             context_engine: ContextEngine for dual-write ledger recording.
             step_brief_hydrator: `StepBriefHydrator` for between-wave
                 dependent step brief expansion.
@@ -482,7 +517,7 @@ class Executor:
         self._clarification_detector = clarification_detector
         self._clarification_capture = clarification_capture
         self._clarification_loop_state_view = clarification_loop_state_view
-        self._clarification_resume_answer_payload = clarification_resume_answer_payload
+        self._resume_routing = resume_routing or StepResumeRouting()
         self._context_engine = context_engine
         self._step_brief_hydrator = step_brief_hydrator
         self._checkpoint = checkpoint
@@ -525,6 +560,49 @@ class Executor:
         except Exception:
             logger.debug("[executor] clarification history provider failed", exc_info=True)
             return None
+
+    def _capture_for_stream(
+        self,
+        interrupts: tuple[Interrupt, ...],
+        *,
+        detector: ClarificationDetector,
+        capture: RelayInbox,
+        loop_state_view: LoopStateView,
+        origin_node: ClarificationOrigin,
+        ticket: ResumeTicket,
+        step_id: str | None,
+    ) -> tuple[bool, dict[str, Any]]:
+        """Capture one stream's interrupts into the relay (single call shape).
+
+        Thin wrapper over `_capture_interrupts` that injects the live
+        clarification history, so the mid-stream and post-stream capture
+        sites stay byte-identical in behavior.
+        """
+        return _capture_interrupts(
+            interrupts,
+            detector,
+            capture,
+            loop_state_view,
+            origin_node,
+            resume_ticket=ticket,
+            step_id=step_id,
+            prior_history=self._prior_clarification_history(),
+        )
+
+    def _step_has_pending_ticket(self, step_id: str | None) -> bool:
+        """This step's own unanswered entry is queued in the inbox.
+
+        Strictly per-step: only an entry owned by this step counts — a
+        sibling's ticket at the shared head never does (loop 7e4b: sibling
+        tickets parked completed steps as zombies). This is the
+        defense-in-depth behind the station's `blocked_step_ids` filter: a
+        re-dispatched step whose own ticket is still queued parks on it
+        instead of completing/failing.
+        """
+        capture = self._clarification_capture
+        if capture is None:
+            return False
+        return capture.has_pending_ticket(step_id)
 
     def _execute_min_answer_chars(self) -> int:
         if self._config is None:
@@ -712,15 +790,18 @@ class Executor:
         self._thread_message_ids[fork_thread_id] = ids
         return ids
 
-    async def _checkpoint_message_ids_for_dispatch(self, fork_thread_id: str) -> frozenset[str]:
+    async def _checkpoint_message_ids_for_dispatch(
+        self, fork_thread_id: str, *, resume_invalidation: bool = False
+    ) -> frozenset[str]:
         """Read checkpoint ids for one dispatch, honoring resume invalidation.
 
         Clarification resume re-enters a checkpoint that the graph runtime
         may have mutated externally (`Command(resume=...)` writes the
         answer message); the cached id set is dropped first so the read
-        reflects the current state.
+        reflects the current state. Only the resume owner's dispatch passes
+        `resume_invalidation=True`.
         """
-        if self._clarification_resume_answer_payload is not None:
+        if resume_invalidation:
             self._thread_message_ids.pop(fork_thread_id, None)
         return await self._thread_checkpoint_ids(fork_thread_id)
 
@@ -1288,35 +1369,33 @@ class Executor:
         for interrupt_obj in interrupts:
             value = interrupt_obj.value
             if clarification_enabled and is_clarification_interrupt_payload(value):
-                # Build the resume ticket before enqueuing so the queue
-                # entry carries the thread_id + step identity the resume
-                # path needs to re-enter the CoreAgent on the same thread.
-                cfg_tid = graph_config.get("configurable", {}).get("thread_id", "")
-                ticket = ResumeTicket()
-                if cfg_tid:
-                    ticket.thread_id = cfg_tid
-                if step_id:
-                    ticket.step_id = step_id
-                if step_description:
-                    ticket.step_description = step_description
-                if step_start_perf is not None:
-                    ticket.prior_duration_ms = int((time.perf_counter() - step_start_perf) * 1000)
-                _captured, _auto_resume = _capture_interrupts(
-                    (interrupt_obj,),
-                    detector,  # type: ignore[arg-type]
-                    capture,  # type: ignore[arg-type]
-                    loop_state_view,  # type: ignore[arg-type]
-                    origin_node,
-                    resume_ticket=ticket,
+                # One ticket shape for every capture site; the entry carries
+                # the thread_id + step identity the resume path re-enters on.
+                ticket = _build_resume_ticket(
+                    graph_config,
                     step_id=step_id,
-                    prior_history=self._prior_clarification_history(),
+                    step_description=step_description,
+                    step_start_perf=step_start_perf,
+                )
+                _captured, _auto_resume = self._capture_for_stream(
+                    (interrupt_obj,),
+                    detector=detector,  # type: ignore[arg-type]
+                    capture=capture,  # type: ignore[arg-type]
+                    loop_state_view=loop_state_view,  # type: ignore[arg-type]
+                    origin_node=origin_node,
+                    ticket=ticket,
+                    step_id=step_id,
                 )
                 if _auto_resume:
                     if already_answered_resume is None:
                         already_answered_resume = {}
                     already_answered_resume.update(_auto_resume)
                     continue
-                if capture.head is not None:
+                # IG-846: classify on THIS stream's capture result — a
+                # sibling's ticket at the shared inbox head must not pause
+                # this step (loop 7e4b: completed siblings turned into zombie
+                # `active` steps because the head belonged to another step).
+                if _captured:
                     captured_clarification = True
                 else:
                     uncapturable_ask_user = True
@@ -1345,6 +1424,7 @@ class Executor:
         step_description: str | None = None,  # captured for resume identity
         step_start_perf: float | None = None,  # perf_counter baseline for prior_duration_ms
         dispatch_attempt: int = 0,  # 0-based retry index for progressive backoff
+        capture_state: _StepCaptureState | None = None,
     ) -> AsyncGenerator[Any, None]:
         """Run `CoreAgent.astream` with interrupt capture and resume.
 
@@ -1355,7 +1435,10 @@ class Executor:
         clarification was answered.  Yields heartbeat sentinels during long
         waits.  `step_start_perf` accumulates pre-interrupt elapsed time onto
         `resume_ticket.prior_duration_ms`.  `dispatch_attempt` drives
-        progressive idle-deadline backoff across retries.
+        progressive idle-deadline backoff across retries.  `capture_state`
+        records whether THIS stream captured a clarification for its own
+        step — the caller classifies the step on it, never on the shared
+        inbox head.
         """
         interrupt_iterations = 0
         current_input: dict[str, Any] | Command = (
@@ -1366,10 +1449,10 @@ class Executor:
         # The step's `configurable` is shared across resume streams, so the
         # marker is replaced before each stream and cleared on exit — a stale
         # marker would auto-answer a later, genuinely new question on the step.
+        # (The payload itself is owner-scoped by the caller: `_run_step` passes
+        # it only for the consumed ticket's owner step, so no one-shot clear of
+        # a shared Executor attribute is needed.)
         configurable = _arm_ask_user_resume_marker(graph_config, resume_answer_payload)
-        if resume_answer_payload is not None:
-            # One-shot: do not reuse across later steps sharing this Executor.
-            self._clarification_resume_answer_payload = None
         clarification_enabled = (
             detector is not None and capture is not None and loop_state_view is not None
         )
@@ -1420,31 +1503,26 @@ class Executor:
                     # `exc.args[0]`, NOT in graph state. Capture them directly.
                     logger.info("[executor] GraphInterrupt during stream (step=%s)", step_id)
                     auto_resume: dict[str, Any] = {}
+                    _captured = False
+                    ticket: ResumeTicket | None = None
                     if clarification_enabled:
-                        # Build the resume ticket before enqueuing so the queue
-                        # entry carries the thread_id + step identity the resume
-                        # path needs to re-enter the CoreAgent on the same thread.
-                        cfg_tid = graph_config.get("configurable", {}).get("thread_id", "")
-                        ticket = ResumeTicket()
-                        if cfg_tid:
-                            ticket.thread_id = cfg_tid
-                        if step_id:
-                            ticket.step_id = step_id
-                        if step_description:
-                            ticket.step_description = step_description
-                        if step_start_perf is not None:
-                            ticket.prior_duration_ms = int(
-                                (time.perf_counter() - step_start_perf) * 1000
-                            )
-                        _captured, auto_resume = _capture_interrupts(
-                            _extract_interrupts_from_graph_interrupt(exc),
-                            detector,  # type: ignore[arg-type]
-                            capture,  # type: ignore[arg-type]
-                            loop_state_view,  # type: ignore[arg-type]
-                            origin_node,
-                            resume_ticket=ticket,
+                        # One ticket shape for every capture site; the entry
+                        # carries the thread_id + step identity the resume
+                        # path re-enters on.
+                        ticket = _build_resume_ticket(
+                            graph_config,
                             step_id=step_id,
-                            prior_history=self._prior_clarification_history(),
+                            step_description=step_description,
+                            step_start_perf=step_start_perf,
+                        )
+                        _captured, auto_resume = self._capture_for_stream(
+                            _extract_interrupts_from_graph_interrupt(exc),
+                            detector=detector,  # type: ignore[arg-type]
+                            capture=capture,  # type: ignore[arg-type]
+                            loop_state_view=loop_state_view,  # type: ignore[arg-type]
+                            origin_node=origin_node,
+                            ticket=ticket,
+                            step_id=step_id,
                         )
                     # IG-843: an execute-origin ask already answered in this goal
                     # run replays the prior answer instead of halting for the
@@ -1461,13 +1539,15 @@ class Executor:
                         current_input = Command(resume=auto_resume)
                         _arm_ask_user_resume_marker(graph_config, auto_resume)
                         continue
-                    # When the queue is non-empty, the step halts — the CoreAgent
-                    # thread is checkpointed with the pending LangGraph interrupt.
-                    # node_execute reads the queue and routes to await_clarification.
-                    if capture.head is not None:
+                    # IG-846: the step halts only when THIS stream captured a
+                    # clarification for its own step — a sibling's ticket at
+                    # the shared inbox head must not halt this stream.
+                    if _captured:
+                        if capture_state is not None:
+                            capture_state.captured_for_step = True
                         logger.info(
                             "[executor] stored resume thread_id=%s for step %s",
-                            capture.head_ticket.thread_id[:24] if capture.head_ticket else "?",
+                            (ticket.thread_id or "?")[:24] if ticket is not None else "?",
                             step_id,
                         )
                         return
@@ -1499,6 +1579,10 @@ class Executor:
                     _arm_ask_user_resume_marker(graph_config, fetch.already_answered_resume)
                     continue
                 if fetch.captured_clarification:
+                    # IG-846: per-step capture — this stream captured a
+                    # clarification for its own step id.
+                    if capture_state is not None:
+                        capture_state.captured_for_step = True
                     return
                 if fetch.uncapturable_ask_user:
                     logger.error(
@@ -1916,6 +2000,24 @@ class Executor:
             StreamEvent during execution, then StepExecutionRecord for each step.
         """
         ready_steps = decision.get_ready_steps(state.dependency_completion_ids())
+
+        # IG-846: steps with a still-unanswered clarification ticket stay out
+        # of dispatch — their ticket would immediately re-park the wave and
+        # stack duplicate interrupts (loop 7e4b: `a904` queued behind `33cb`).
+        # The consumed head owner is exempt (it resumes on its answered entry).
+        if self._resume_routing.blocked_step_ids:
+            blocked = sorted(
+                s.id for s in ready_steps if s.id in self._resume_routing.blocked_step_ids
+            )
+            if blocked:
+                logger.info(
+                    "[Execute] skipping %d step(s) with pending clarification ticket(s): %s",
+                    len(blocked),
+                    blocked,
+                )
+            ready_steps = [
+                s for s in ready_steps if s.id not in self._resume_routing.blocked_step_ids
+            ]
 
         if not ready_steps:
             logger.warning("No ready steps to execute (all completed or blocked)")
@@ -3011,7 +3113,12 @@ class Executor:
 
         while True:
             ready_all = decision.get_ready_steps(local_done)
-            ready = [s for s in ready_all if s.id not in failed_sticky]
+            # IG-846: never re-dispatch a step whose clarification ticket is
+            # still unanswered (it waits for its own ticket to reach head).
+            blocked_step_ids = self._resume_routing.blocked_step_ids
+            ready = [
+                s for s in ready_all if s.id not in failed_sticky and s.id not in blocked_step_ids
+            ]
             if not ready:
                 break
             tripped = self._trip_redispatch_breaker(ready, state)
@@ -3036,7 +3143,12 @@ class Executor:
                     thread_id=state.thread_id,
                 )
                 yield result
-            ready = [s for s in ready_all if s.id not in failed_sticky]
+            # Re-derive from `ready_all` for the dispatch chunk, keeping BOTH
+            # exclusion sets — the blocked filter must survive the breaker
+            # pass (it previously re-admitted blocked steps here).
+            ready = [
+                s for s in ready_all if s.id not in failed_sticky and s.id not in blocked_step_ids
+            ]
             if not ready:
                 break
             w = self._wave_size(len(ready))
@@ -3084,13 +3196,35 @@ class Executor:
         upstream immediately and not duplicated on `result.events`.
         """
         start = time.perf_counter()
-        # Accumulate pre-interrupt elapsed time (carried on resume_ticket)
-        # into the final duration_ms so step time spans the full execution.
-        prior_duration_ms = 0
-        if loop_state is not None and self._clarification_resume_answer_payload is not None:
-            resume_ticket = getattr(loop_state, "resume_ticket", None)
-            if resume_ticket is not None:
-                prior_duration_ms = int(getattr(resume_ticket, "prior_duration_ms", 0) or 0)
+        # IG-846: per-step capture flags — the shared wave inbox head never
+        # classifies this step (loop 7e4b: sibling tickets parked completed
+        # steps as zombies).
+        capture_state = _StepCaptureState()
+        # IG-846: the resume payload belongs to the consumed ticket's owner
+        # step; siblings never inherit the payload, the ask_user marker, the
+        # interrupted-thread reuse, or another step's prior duration.
+        routing = self._resume_routing
+        resume_payload_for_step = (
+            routing.payload
+            if routing.payload is not None and step.id == routing.owner_step_id
+            else None
+        )
+
+        def _step_paused() -> bool:
+            """This step paused on a clarification: its own capture flag or
+            its own queued ticket — never a sibling's (single source for the
+            deliverable gate, duration, and pause classification)."""
+
+            return capture_state.captured_for_step or self._step_has_pending_ticket(step.id)
+
+        # IG-846: prior segments come from this step's own pause snapshots
+        # (segment-local active time, persisted by the station at each pause).
+        # The shared `loop_state.resume_ticket` is owner metadata only and
+        # never enters this step's duration.
+        prior_segments_ms = sum(
+            int(getattr(e, "duration_ms", 0) or 0)
+            for e in self._pause_executions_by_step.get(step.id, ())
+        )
         events: list[StreamEvent] = []
         output = ""
         # Dispatch-time step envelope; composed before the stream and read
@@ -3147,7 +3281,7 @@ class Executor:
                     main_thread_id=thread_id,
                     decision=loop_state.current_decision,
                     loop_state=loop_state,
-                    is_clarification_resume=self._clarification_resume_answer_payload is not None,
+                    is_clarification_resume=resume_payload_for_step is not None,
                     reuse_prior_thread=reuse,
                 )
                 loop_state.step_thread_ids[step.id] = fork_thread_id
@@ -3268,7 +3402,9 @@ class Executor:
             # runtime may have mutated externally (`Command(resume=...)`
             # writes the answer message); drop the cached id set so the
             # read below reflects the current state.
-            checkpoint_message_ids = await self._checkpoint_message_ids_for_dispatch(fork_thread_id)
+            checkpoint_message_ids = await self._checkpoint_message_ids_for_dispatch(
+                fork_thread_id, resume_invalidation=resume_payload_for_step is not None
+            )
 
             # Build graph input: preamble + Slice A (cross-goal) + Slice B (intra-goal deps) + envelope.
             graph_input_messages: list[BaseMessage] = []
@@ -3380,11 +3516,12 @@ class Executor:
                         capture=self._clarification_capture,
                         loop_state_view=self._clarification_loop_state_view,
                         origin_node=ORIGIN_EXECUTE,
-                        resume_answer_payload=self._clarification_resume_answer_payload,
+                        resume_answer_payload=resume_payload_for_step,
                         step_id=step.id,  # for heartbeat correlation + capture
                         step_description=step.full_description or step.description,
                         step_start_perf=start,
                         dispatch_attempt=dispatch_retries_done,
+                        capture_state=capture_state,
                     )
 
                     pass_output = ""
@@ -3525,11 +3662,12 @@ class Executor:
                             capture=self._clarification_capture,
                             loop_state_view=self._clarification_loop_state_view,
                             origin_node=ORIGIN_EXECUTE,
-                            resume_answer_payload=self._clarification_resume_answer_payload,
+                            resume_answer_payload=resume_payload_for_step,
                             step_id=step.id,
                             step_description=step.full_description or step.description,
                             step_start_perf=start,
                             dispatch_attempt=dispatch_retries_done,
+                            capture_state=capture_state,
                         )
 
                     # Merge accumulated continuation results into the pass
@@ -3615,10 +3753,9 @@ class Executor:
                 # step — it resumes after the user answers. Skip the deliverable
                 # gate LLM assess and retry loop: the step is not complete yet,
                 # so any completion LLM call now is wasted cost on stale input.
-                if (
-                    self._clarification_capture is not None
-                    and self._clarification_capture.head is not None
-                ):
+                # IG-846: per-step capture — a sibling's ticket at the shared
+                # inbox head does not pause this step's deliverable assessment.
+                if _step_paused():
                     break
 
                 pass_final_ai = self._final_hop_text(pass_messages)
@@ -3669,8 +3806,15 @@ class Executor:
                     )
                 ]
 
-            duration_ms = int((time.perf_counter() - start) * 1000) + prior_duration_ms
-
+            # IG-846: duration is step-scoped. A paused segment records its own
+            # active time only (the snapshot must stay segment-local so merged
+            # segment evidence never double-counts); a completed step adds its
+            # persisted pause segments once. Park waiting time never counts.
+            step_paused = _step_paused()
+            segment_active_ms = int((time.perf_counter() - start) * 1000)
+            duration_ms = (
+                segment_active_ms if step_paused else segment_active_ms + prior_segments_ms
+            )
             human_core_agent_message_id: str | None = envelope_human_id
             ai_core_agent_message_id: str | None = None
             from soothe.sloop.utils.ledger_message_dedup import (
@@ -3769,10 +3913,10 @@ class Executor:
             # LLM call below and the step-success logic. A captured clarification
             # (tool_approval / ask_user) pauses the step; completion-assessment LLM
             # calls are skipped because the step resumes after the user answers.
-            captured_clarification = (
-                self._clarification_capture is not None
-                and self._clarification_capture.head is not None
-            )
+            # IG-846: per-step capture — a sibling's pending ticket at the
+            # shared inbox head no longer classifies this step as paused;
+            # this step's own capture (flag) or own pending entry does.
+            captured_clarification = step_paused
 
             # Step success: fail when every tool call errored OR the step produced
             # no meaningful output (model failure / blocked API key → empty stream).
@@ -3881,10 +4025,22 @@ class Executor:
                     len(stream_outcomes),
                     duration_ms,
                 )
-            elif has_tool_error:
+            elif has_tool_error and not captured_clarification:
                 step_error = _first_tool_error(stream_outcomes)
                 logger.warning(
                     "Step %s completed with recoverable tool errors in %dms "
+                    "(main_tools=%d, subgraph_tools=%d)",
+                    step.id,
+                    duration_ms,
+                    main_tool_call_count,
+                    subgraph_tool_call_count,
+                )
+            elif captured_clarification:
+                # IG-846: a pause is progress, not a failure — tool errors
+                # stay in the outcome's recoverable-error list and the
+                # guided-retry signature, never on the persisted error field.
+                logger.info(
+                    "Step %s paused awaiting clarification in %dms "
                     "(main_tools=%d, subgraph_tools=%d)",
                     step.id,
                     duration_ms,
@@ -4079,7 +4235,9 @@ class Executor:
                     hit_subagent_cap=budget.hit_subagent_cap,
                     hit_tool_budget=budget.hit_tool_budget,
                     hit_identical_repeat=budget.hit_identical_repeat,
-                    had_recoverable_tool_errors=bool(has_tool_error and step_success),
+                    had_recoverable_tool_errors=bool(
+                        has_tool_error and step_success and not captured_clarification
+                    ),
                     context_occupancy_tokens=step_occupancy_tokens,
                     context_percentage_consumed=step_context_pct,
                 ),
@@ -4094,7 +4252,10 @@ class Executor:
             )
 
         except asyncio.CancelledError:
-            duration_ms = int((time.perf_counter() - start) * 1000) + prior_duration_ms
+            segment_active_ms = int((time.perf_counter() - start) * 1000)
+            duration_ms = (
+                segment_active_ms if _step_paused() else segment_active_ms + prior_segments_ms
+            )
             logger.info(
                 "Step %s cancelled after %dms",
                 step.id,
@@ -4106,7 +4267,10 @@ class Executor:
             # runtime, not be recorded as a failed step.
             raise
         except Exception as e:
-            duration_ms = int((time.perf_counter() - start) * 1000) + prior_duration_ms
+            segment_active_ms = int((time.perf_counter() - start) * 1000)
+            duration_ms = (
+                segment_active_ms if _step_paused() else segment_active_ms + prior_segments_ms
+            )
             if isinstance(e, GraphRecursionError):
                 warning_text = _graph_recursion_warning_text(e)
                 logger.warning(

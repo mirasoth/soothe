@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from soothe.display.paused_step import PAUSED_STEP_PHASE, PAUSED_STEP_SUMMARY
 from soothe.display.transcript_types import MessageData, MessageType
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,9 @@ class StepOutcome:
     recovered_by_retry: bool = False
     prior_attempts_tool_calls: int = 0
     prior_attempts_duration_ms: int = 0
+    # IG-846: the CE node is `active` with persisted pause snapshots — the
+    # step is parked behind an unanswered clarification, not still running.
+    paused: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +60,15 @@ class StepStatusContext:
     def step_may_run(self) -> bool:
         """True when a non-terminal step can still be executing."""
         return self.runner_active or self.clarification_pending
+
+    @property
+    def park_pending(self) -> bool:
+        """True while the loop sits parked behind an unanswered clarification.
+
+        The clarification probe only runs when the runner is idle, so a
+        pending probe with no runner is exactly the park state.
+        """
+        return self.clarification_pending and not self.runner_active
 
 
 def has_running_step_cards(cards: Iterable[MessageData]) -> bool:
@@ -132,6 +145,17 @@ def reconcile_step_cards(
             continue
         step_id = str(card.step_progress_id or "").strip()
         outcome = context.outcomes.get(step_id) if step_id else None
+        # IG-846: a step parked behind an unanswered clarification reads as
+        # paused, not stale-running, while the park is pending.
+        if outcome is not None and outcome.paused and allow_running and context.park_pending:
+            result.append(
+                replace(
+                    card,
+                    step_progress_phase=PAUSED_STEP_PHASE,
+                    step_summary=PAUSED_STEP_SUMMARY,
+                )
+            )
+            continue
         fields = _terminal_fields(outcome) if outcome is not None else None
         if fields is None:
             if allow_running and context.step_may_run:
@@ -188,6 +212,10 @@ async def _load_step_outcomes(daemon: Any, loop_id: str) -> dict[str, StepOutcom
                 ),
                 prior_attempts_duration_ms=int(
                     getattr(execution, "prior_attempts_duration_ms", 0) or 0
+                ),
+                paused=(
+                    str(getattr(node, "status", "") or "") == "active"
+                    and bool(getattr(node, "pause_executions", None) or ())
                 ),
             )
     return outcomes
