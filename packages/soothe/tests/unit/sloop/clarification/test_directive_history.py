@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from soothe.sloop.clarification.directive_history import (
     DIRECTIVE_HIGH_WATER_KEY,
+    VERITAS_NO_ANSWER_SENTINEL,
+    VERITAS_RETRY_SENTINEL,
     answer_directive_id,
     append_history_entry,
     cap_history,
@@ -21,8 +23,8 @@ from soothe.sloop.clarification.directive_history import (
 def test_human_answer_is_a_directive() -> None:
     assert is_human_directive_answer("human", "Cleanse then commit")
     assert not is_human_directive_answer("human", "")
-    assert not is_human_directive_answer("human", "(retry)")
-    assert not is_human_directive_answer("human", "(no answer)")
+    assert not is_human_directive_answer("human", VERITAS_RETRY_SENTINEL)
+    assert not is_human_directive_answer("human", VERITAS_NO_ANSWER_SENTINEL)
     assert not is_human_directive_answer("veritas", "some answer")
 
 
@@ -63,31 +65,24 @@ def test_veritas_entries_do_not_consume_ids() -> None:
 def test_retry_sentinels_do_not_consume_ids() -> None:
     history: list[dict] = []
     append_history_entry(
-        history, questions=["Q1"], answers=["(retry)"], source="human", confidence=None
+        history,
+        questions=["Q1"],
+        answers=[VERITAS_RETRY_SENTINEL],
+        source="human",
+        confidence=None,
     )
     append_history_entry(
-        history, questions=["Q2"], answers=["(no answer)"], source="human", confidence=None
+        history,
+        questions=["Q2"],
+        answers=[VERITAS_NO_ANSWER_SENTINEL],
+        source="human",
+        confidence=None,
     )
     append_history_entry(
         history, questions=["Q3"], answers=["real"], source="human", confidence=None
     )
 
     assert human_directive_ids(history) == ["H1"]
-
-
-def test_legacy_entries_are_backfilled_in_place() -> None:
-    """Entries written before `directive_ids` get ids on first read."""
-    history = [
-        {
-            "questions": ["Cleanse before committing?"],
-            "answers": ["Cleanse then commit"],
-            "source": "human",
-            "confidence": None,
-        }
-    ]
-    assert human_directive_ids(history) == ["H1"]
-    # The backfill is persisted on the entry, not recomputed.
-    assert history[0]["directive_ids"] == ["H1"]
 
 
 def test_trimmed_history_does_not_renumber() -> None:

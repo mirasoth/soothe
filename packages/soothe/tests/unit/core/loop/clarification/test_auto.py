@@ -593,7 +593,7 @@ async def test_resume_replay_skips_veritas_and_consumes_human_answer() -> None:
     fallback = _AnnounceFallback()
     policy = AutoClarificationPolicy(_veritas, interactive_fallback=fallback)
     request = _request(origin_node=ORIGIN_EXECUTE)
-    request = replace(request, metadata={**request.metadata, "resume_turn": True})
+    request = replace(request, resume_turn=True)
 
     ans = await policy.answer(request)
 
@@ -620,7 +620,7 @@ async def test_resume_replay_without_fallback_still_runs_veritas() -> None:
 
     policy = AutoClarificationPolicy(_veritas)
     request = _request(origin_node=ORIGIN_EXECUTE)
-    request = replace(request, metadata={**request.metadata, "resume_turn": True})
+    request = replace(request, resume_turn=True)
 
     ans = await policy.answer(request)
 
@@ -799,7 +799,7 @@ async def test_tool_approval_resume_replay_skips_veritas() -> None:
     fallback = _AnnounceFallback()
     policy = AutoClarificationPolicy(_veritas, interactive_fallback=fallback)
     request = replace(
-        _structured_tool_approval_request(), metadata={"resume_turn": True, **_APPROVAL_META}
+        _structured_tool_approval_request(), metadata=_APPROVAL_META, resume_turn=True
     )
     ans = await policy.answer(request)
     assert fallback.upgrade_announces == [False]
@@ -846,7 +846,7 @@ async def test_tool_approval_resume_turn_skips_reannounce() -> None:
 
     policy = AutoClarificationPolicy(_veritas, interactive_fallback=fallback)
     base = _tool_approval_request("cd repo && rm -rf temp-x")
-    request = replace(base, metadata={**base.metadata, "resume_turn": True})
+    request = replace(base, resume_turn=True)
     ans = await policy.answer(request)
     assert ans is fallback._answer  # noqa: SLF001
     assert fallback.upgrade_announces == [False]
@@ -873,8 +873,8 @@ async def test_gate_deferred_resume_turn_skips_reannounce() -> None:
             **base.metadata,
             "gate_deferred": True,
             "gate_deferred_kind": "explicit",
-            "resume_turn": True,
         },
+        resume_turn=True,
     )
     ans = await policy.answer(request)
     assert ans is fallback._answer  # noqa: SLF001

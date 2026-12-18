@@ -215,7 +215,7 @@ def test_build_clarification_resume_payload_instructive_reject() -> None:
     ans = answer_from_state(
         {
             "answers": ["reject"],
-            "source": "static",
+            "source": "human",
             "confidence": 1.0,
             "defer": False,
             "audit": {

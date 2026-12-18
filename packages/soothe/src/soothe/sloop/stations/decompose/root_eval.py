@@ -10,7 +10,6 @@ from soothe.sloop.clarification.directive_history import (
     human_directive_ids,
     is_human_directive_answer,
     is_real_answer,
-    normalize_directive_ids,
     question_text,
 )
 from soothe.sloop.eval.coverage_gate import signal_lines
@@ -238,7 +237,6 @@ def _format_prior_clarifications(history: Any) -> str:
     """
     if not history:
         return ""
-    normalize_directive_ids(history)
     lines: list[str] = []
     directive_ids: list[str] = []
     for item in history:

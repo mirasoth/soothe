@@ -116,10 +116,6 @@ STRANGE_LOOP_REASONED = "soothe.cognition.strange_loop.reasoned"
 STRANGE_LOOP_CONTEXT_COMPACTED = "soothe.cognition.strange_loop.context.compacted"  # RFC-224
 STRANGE_LOOP_BREAKPOINT_PAUSED = "soothe.cognition.strange_loop.breakpoint.paused"
 
-# Legacy wire type kept for persisted-log replay — no longer emitted, but the
-# display binders must keep consuming it so older transcripts still render.
-COGNITION_INTENT_CLASSIFIED = "soothe.cognition.intent.classified"
-
 # Internal relay-boundary event names (sloop emits these short names via
 # `ctx.emit`; the runner maps them onto the typed wire events above).
 # Single source — emitters (await_user / execute / interactive policy) and

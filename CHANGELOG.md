@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Bound eval-envelope step rows to outcome previews so a one-tool verdict no longer consumes tens of thousands of input tokens.
 
+### Removed
+
+- Drop backward-compatibility for pre-upgrade checkpoints: a parked clarification written by an older build no longer resumes cleanly (resume flag, defer kind, sentinel spellings, unnumbered directive history, and the retired `static`/`fallback` answer sources are no longer translated).
+- Drop the retired `soothe.cognition.intent.classified` wire event from the display pipeline; persisted logs from before its retirement no longer render an intent card.
+
 ## [v1.5.0] - 2026-12-16
 
 ### Fixed

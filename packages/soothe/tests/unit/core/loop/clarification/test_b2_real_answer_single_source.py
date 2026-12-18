@@ -1,18 +1,14 @@
 """B2 fixes: sentinel single-source and real-answer classification.
 
-The veritas-failure long sentinels previously lived as private copies in
-three writer files while every prior-answer filter recognized only the
-legacy short spellings — a `source="retry"` entry could be replayed as a
-real prior answer (and skip a coverage gate on it). All writers and filters
-now import the same constants, and "is this a real answer" has one owner:
-`directive_history.is_real_answer`.
+The veritas-failure sentinels live in `directive_history` (single source for
+writers and filters), and "is this a real answer" has one owner:
+`directive_history.is_real_answer`. A `source="retry"` entry and any
+sentinel-valued answer never replay as a real prior answer.
 """
 
 from __future__ import annotations
 
 from soothe.sloop.clarification.directive_history import (
-    NO_ANSWER_SENTINEL,
-    RETRY_SENTINEL,
     VERITAS_NO_ANSWER_SENTINEL,
     VERITAS_RETRY_SENTINEL,
     answered_question_map,
@@ -39,19 +35,13 @@ class TestIsRealAnswer:
         assert is_real_answer("bypass", "proceed") is False
 
     def test_all_sentinel_spellings_are_not_real(self) -> None:
-        for sentinel in (
-            RETRY_SENTINEL,
-            NO_ANSWER_SENTINEL,
-            VERITAS_RETRY_SENTINEL,
-            VERITAS_NO_ANSWER_SENTINEL,
-        ):
+        for sentinel in (VERITAS_RETRY_SENTINEL, VERITAS_NO_ANSWER_SENTINEL):
             assert is_real_answer("human", sentinel) is False
             assert is_real_answer("veritas", sentinel) is False
 
     def test_human_directive_requires_real_answer(self) -> None:
         assert is_human_directive_answer("human", "Cleanse then commit") is True
-        # A human entry whose answer text is the long sentinel is not a
-        # directive (previously only the short spellings were excluded).
+        # A human entry whose answer text is a sentinel is not a directive.
         assert is_human_directive_answer("human", VERITAS_RETRY_SENTINEL) is False
 
 

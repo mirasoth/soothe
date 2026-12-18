@@ -112,9 +112,9 @@ def outcome_landed_evidence(outcome: Any) -> dict[str, Any]:
 
     Shape: ``{"file_writes": int, "files_changed": [str], "verification":
     {"tool_name": str, "exit_code": int | None, "has_error": bool} | None}``.
-    Empty dict when no structural evidence exists. Falls back to the primary
-    outcome's own metadata for legacy records that predate the aggregated
-    ``landed_evidence`` field.
+    Empty dict when no structural evidence exists. When the aggregated
+    ``landed_evidence`` field is absent, derives from the last action tool the
+    executor recorded on the outcome.
     """
     if not isinstance(outcome, dict):
         return {}
@@ -138,11 +138,10 @@ def outcome_landed_evidence(outcome: Any) -> dict[str, Any]:
                 "has_error": bool(raw_verification.get("has_error")),
             }
     if not files and not file_writes and verification is None:
-        derived = _derive_landed_evidence(outcome)
-        if not derived.get("files_changed") and not derived.get("verification"):
-            action = outcome.get("last_action_tool")
-            if isinstance(action, dict):
-                derived = _derive_landed_evidence(action)
+        derived: dict[str, Any] = {}
+        action = outcome.get("last_action_tool")
+        if isinstance(action, dict):
+            derived = _derive_landed_evidence(action)
         files = derived.get("files_changed") or []
         file_writes = int(derived.get("file_writes") or 0)
         verification = derived.get("verification")

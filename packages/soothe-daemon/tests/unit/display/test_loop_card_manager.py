@@ -175,7 +175,7 @@ async def test_replay_to_client_reads_persisted_cards() -> None:
 
 @pytest.mark.asyncio
 async def test_live_cognition_custom_events_bind_to_ledger(isolated_display_db) -> None:
-    """Flat live ``soothe.cognition.*`` customs must project intent/plan cards."""
+    """Flat live ``soothe.cognition.*`` customs must project plan cards."""
     manager = LoopCardManager(
         SimpleNamespace(_runner=MagicMock()),
         flush_debounce_ms=0,
@@ -185,9 +185,12 @@ async def test_live_cognition_custom_events_bind_to_ledger(isolated_display_db) 
         (),
         "custom",
         {
-            "type": "soothe.cognition.intent.classified",
-            "reasoning": "I'll map the repository layout first.",
-            "intent_type": "agentic",
+            "type": "soothe.cognition.strange_loop.reasoned",
+            "status": "continue",
+            "iteration": 1,
+            "plan_action": "keep",
+            "assessment_reasoning": "Need structure discovery.",
+            "plan_reasoning": "Map the repository layout first.",
         },
     )
     await manager.ingest_stream_tuple(
@@ -197,7 +200,7 @@ async def test_live_cognition_custom_events_bind_to_ledger(isolated_display_db) 
         {
             "type": "soothe.cognition.strange_loop.reasoned",
             "status": "continue",
-            "iteration": 1,
+            "iteration": 2,
             "plan_action": "new",
             "assessment_reasoning": "Need structure discovery.",
             "plan_reasoning": "Scan packages and config, then summarize architecture.",
@@ -212,7 +215,8 @@ async def test_live_cognition_custom_events_bind_to_ledger(isolated_display_db) 
         f"{c.cognition_plan_strategy or ''} {c.cognition_plan_assessment or ''}"
         for c in reason_cards
     )
-    assert "map the repository" in texts
+    assert "Map the repository" in texts
+    assert "Need structure discovery" in texts
     assert "Scan packages" in texts or "structure discovery" in texts
     await manager.stop_for_loop("loop_cognition")
 

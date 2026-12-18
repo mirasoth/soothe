@@ -34,7 +34,6 @@ from soothe.display.text_extract import (
 )
 from soothe.display.transcript_types import MessageData, MessageType, ToolStatus
 from soothe.events.catalog import (
-    COGNITION_INTENT_CLASSIFIED,
     STRANGE_LOOP_COMPLETED,
     STRANGE_LOOP_REASONED,
     STRANGE_LOOP_STARTED,
@@ -54,7 +53,6 @@ logger = logging.getLogger(__name__)
 CARD_EVENT_TYPES: frozenset[str] = frozenset(
     {
         STRANGE_LOOP_COMPLETED,
-        COGNITION_INTENT_CLASSIFIED,
         STRANGE_LOOP_REASONED,
         STRANGE_LOOP_STARTED,
         STRANGE_LOOP_STEP_STARTED,
@@ -439,20 +437,6 @@ def convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
                 # "completed") not as a chat card; elapsed time belongs on the
                 # thinking row above the input box, not in the final answer body.
                 return None
-            if event_type == COGNITION_INTENT_CLASSIFIED:
-                reasoning = str(event_data.get("reasoning") or "").strip()
-                if not reasoning:
-                    return None
-                return MessageData(
-                    type=MessageType.COGNITION_REASON,
-                    content="",
-                    timestamp=event_timestamp,
-                    cognition_plan_status="",
-                    cognition_plan_iteration=0,
-                    cognition_plan_action="",
-                    cognition_plan_assessment="",
-                    cognition_plan_strategy=reasoning,
-                )
             if event_type == STRANGE_LOOP_REASONED:
                 assessment = str(event_data.get("assessment_reasoning") or "").strip()
                 plan_reasoning = str(event_data.get("plan_reasoning") or "").strip()

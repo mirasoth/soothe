@@ -25,6 +25,7 @@ _HISTORY = [
         "answers": ["Review more broadly"],
         "source": "human",
         "confidence": None,
+        "directive_ids": ["H1"],
     }
 ]
 

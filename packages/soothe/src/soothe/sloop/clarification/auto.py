@@ -131,7 +131,7 @@ class AutoClarificationPolicy:
         # resume turn would answer the same question again (a wasted ~50s
         # round trip) before degrading to the relay that consumes the
         # recorded human answer anyway.
-        if (request.resume_turn or request.metadata.get("resume_turn")) and self.human_attached:
+        if request.resume_turn and self.human_attached:
             logger.info(
                 "[clarification] resume replay (origin=%s); consuming human answer "
                 "(skipping veritas)",
@@ -284,15 +284,13 @@ class AutoClarificationPolicy:
         Resume replays pass ``announce=False`` so the already-mounted TUI
         card is not re-announced (the human answer is consumed in flight).
         """
+        # Only defer kinds belong in the deferred-event taxonomy; the gate
+        # marks proposals with `gate_proposed` instead of writing its mode
+        # token here.
         kind = str(request.metadata.get("gate_deferred_kind") or "explicit")
-        if kind not in _REASON_TEMPLATES:
-            # Legacy checkpoints wrote a gate-mode token here; only defer kinds
-            # belong in the deferred-event taxonomy (out-of-taxonomy values
-            # previously flowed onto the wire as `defer_kind`).
-            kind = "explicit"
         proposal = auto_answer_from_metadata(request.metadata)
         if self.human_attached:
-            announce = not (request.resume_turn or request.metadata.get("resume_turn"))
+            announce = not request.resume_turn
             if announce:
                 logger.info(
                     "[clarification] ask_user gate %s (kind=%s); routing to human",

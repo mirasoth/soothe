@@ -12,6 +12,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from soothe.sloop.clarification.directive_history import (
+    VERITAS_NO_ANSWER_SENTINEL,
+    VERITAS_RETRY_SENTINEL,
+)
 from soothe.sloop.stations.decompose.root_eval import (
     _eval_envelope,
     _eval_verdict_complete,
@@ -26,12 +30,18 @@ def _history_entry(
     *,
     source: str = "veritas",
     confidence: float | None = 0.70,
+    directive_ids: list | None = None,
 ) -> dict:
+    if directive_ids is None:
+        # Entries written by the current code always carry per-answer ids;
+        # non-human answers hold `None` slots.
+        directive_ids = [None] * len(answers)
     return {
         "questions": questions,
         "answers": answers,
         "source": source,
         "confidence": confidence,
+        "directive_ids": directive_ids,
     }
 
 
@@ -46,7 +56,7 @@ def test_format_skips_retry_sentinel_answers() -> None:
     history = [
         _history_entry(
             [{"question": "Which approach?", "header": "Approach"}],
-            ["(retry)"],
+            [VERITAS_RETRY_SENTINEL],
         )
     ]
     assert _format_prior_clarifications(history) == ""
@@ -81,7 +91,7 @@ def test_format_mixed_real_and_retry_keeps_real_only() -> None:
     history = [
         _history_entry(
             ["Q1", "Q2"],
-            ["(retry)", "real answer"],
+            [VERITAS_RETRY_SENTINEL, "real answer"],
         )
     ]
     result = _format_prior_clarifications(history)
@@ -113,7 +123,7 @@ def test_eval_envelope_with_history_includes_prior_section() -> None:
 def test_eval_envelope_with_only_retry_history_omits_section() -> None:
     """Retry-only history does not produce a misleading empty section."""
     history = [
-        _history_entry(["Q1"], ["(retry)"]),
+        _history_entry(["Q1"], [VERITAS_RETRY_SENTINEL]),
     ]
     envelope = _eval_envelope("goal", [], prior_clarifications=history)
     assert "PRIOR CLARIFICATIONS" not in envelope
@@ -127,6 +137,7 @@ def test_human_answer_is_an_authoritative_directive() -> None:
             ["Review more broadly"],
             source="human",
             confidence=None,
+            directive_ids=["H1"],
         )
     ]
     assert _human_directive_ids(history) == ["H1"]
@@ -144,9 +155,10 @@ def test_partially_answered_human_entry_numbers_only_real_answers() -> None:
     history = [
         _history_entry(
             ["Q1", "Q2", "Q3"],
-            ["(no answer)", "(retry)", "real answer"],
+            [VERITAS_NO_ANSWER_SENTINEL, VERITAS_RETRY_SENTINEL, "real answer"],
             source="human",
             confidence=None,
+            directive_ids=[None, None, "H1"],
         )
     ]
     assert _human_directive_ids(history) == ["H1"]

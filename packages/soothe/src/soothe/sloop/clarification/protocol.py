@@ -61,8 +61,7 @@ class ClarificationRequest:
     names and args directly. Empty for other origins."""
     resume_turn: bool = False
     """True on a clarification-resume replay: the question's card already
-    exists, so the policy must not re-announce it (formerly read through
-    `metadata["resume_turn"]` at three sites)."""
+    exists, so the policy must not re-announce it."""
 
 
 @dataclass(frozen=True)
@@ -70,16 +69,12 @@ class ClarificationAnswer:
     """Resolved answers to a ClarificationRequest with provenance."""
 
     answers: tuple[str, ...]
-    source: Literal["human", "veritas", "fallback", "static", "retry"]
+    source: Literal["human", "veritas", "retry"]
     """Answer provenance.
 
-    `human` (relay) and `veritas` (LLM) are the only values produced today.
-    `retry` is the autopilot honest-sentinel answer (not a real answer —
-    the directive-history filters classify it structurally). `static`
-    (rule/allow-deny decisions) and `fallback` are retained purely
-    for deserialization compatibility: deterministic verdicts moved
-    into the inline gates, but persisted answers from earlier runs still
-    carry these values and must keep loading.
+    `human` (relay) and `veritas` (LLM) are the only resolved-answer values;
+    `retry` is the autopilot honest-sentinel answer (not a real answer — the
+    directive-history filters classify it structurally).
     """
     confidence: float | None = None
     defer: bool = False
@@ -205,9 +200,7 @@ def request_from_state(d: Mapping[str, Any]) -> ClarificationRequest:
         origin_interrupt_id=str(d.get("origin_interrupt_id", "")),
         loop_state=_view_from_state(d.get("loop_state", {})),
         metadata=dict(d.get("metadata", {}) or {}),
-        # Legacy checkpoints carry the flag inside metadata only.
-        resume_turn=bool(d.get("resume_turn", False))
-        or bool((d.get("metadata", {}) or {}).get("resume_turn")),
+        resume_turn=bool(d.get("resume_turn", False)),
     )
 
 
@@ -225,7 +218,7 @@ def answer_to_state(ans: ClarificationAnswer) -> dict[str, Any]:
 def answer_from_state(d: Mapping[str, Any]) -> ClarificationAnswer:
     """Inverse of :func:`answer_to_state`."""
     source = d.get("source")
-    if source not in ("human", "veritas", "fallback", "static", "retry"):
+    if source not in ("human", "veritas", "retry"):
         msg = f"invalid source: {source!r}"
         raise ValueError(msg)
     return ClarificationAnswer(

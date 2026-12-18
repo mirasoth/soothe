@@ -10,6 +10,9 @@ back to the eval step.
 
 from __future__ import annotations
 
+from soothe.sloop.clarification.directive_history import (
+    VERITAS_RETRY_SENTINEL,
+)
 from soothe.sloop.stations.execute.execute import _coverage_gate_already_answered
 
 
@@ -77,7 +80,7 @@ def test_different_question_returns_false() -> None:
 def test_retry_sentinel_answer_does_not_match() -> None:
     """A prior ``(retry)`` sentinel is not a real answer → gate must re-queue."""
     history = [
-        _history_entry(["Which integration approach?"], ["(retry)"]),
+        _history_entry(["Which integration approach?"], [VERITAS_RETRY_SENTINEL]),
     ]
     gate = [_gate_question("Which integration approach?")]
     assert _coverage_gate_already_answered(gate, history) is False
@@ -113,7 +116,7 @@ def test_all_gate_questions_answered_returns_true() -> None:
 def test_history_with_mixed_retry_and_real_for_different_questions() -> None:
     """One question answered, one retry-sentinel → only the real one counts."""
     history = [
-        _history_entry(["Q1", "Q2"], ["A1", "(retry)"]),
+        _history_entry(["Q1", "Q2"], ["A1", VERITAS_RETRY_SENTINEL]),
     ]
     gate = [_gate_question("Q1"), _gate_question("Q2")]
     assert _coverage_gate_already_answered(gate, history) is False

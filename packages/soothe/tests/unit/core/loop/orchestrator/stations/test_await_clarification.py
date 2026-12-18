@@ -816,6 +816,7 @@ def _prior_directive_entry() -> dict[str, Any]:
         "answers": ["Cleanse then commit"],
         "source": "human",
         "confidence": None,
+        "directive_ids": ["H1"],
     }
 
 

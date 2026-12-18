@@ -42,4 +42,4 @@ def test_parse_card_updated_patch() -> None:
 
 
 def test_parse_ignores_non_card_custom() -> None:
-    assert parse_card_custom_payload({"type": "soothe.cognition.intent.classified"}) is None
+    assert parse_card_custom_payload({"type": "soothe.cognition.unknown.event"}) is None

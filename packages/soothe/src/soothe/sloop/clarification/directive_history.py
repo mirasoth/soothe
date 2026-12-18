@@ -15,14 +15,9 @@ from __future__ import annotations
 
 from typing import Any
 
-# Autopilot retry sentinel and the unanswered marker are not real answers.
-RETRY_SENTINEL = "(retry)"
-NO_ANSWER_SENTINEL = "(no answer)"
-
 # Veritas-failure sentinels written by the auto policy and the inline
-# ask_user gate (loop 7e4b class: the long spellings previously lived as
-# private copies in three writer files and no filter recognized them).
-# Single source — writers and filters import the same constants.
+# ask_user gate. Single source — writers and filters import the same
+# constants.
 VERITAS_RETRY_SENTINEL = "(no answer available — veritas deferred; try a different action)"
 VERITAS_NO_ANSWER_SENTINEL = "(no answer provided for this question)"
 BYPASS_SENTINEL = (
@@ -32,9 +27,7 @@ BYPASS_SENTINEL = (
 
 # Answer values and provenance sources that never count as a real answer —
 # structural classification, no content heuristics.
-_NON_ANSWER_VALUES = frozenset(
-    {RETRY_SENTINEL, NO_ANSWER_SENTINEL, VERITAS_RETRY_SENTINEL, VERITAS_NO_ANSWER_SENTINEL}
-)
+_NON_ANSWER_VALUES = frozenset({VERITAS_RETRY_SENTINEL, VERITAS_NO_ANSWER_SENTINEL})
 _NON_ANSWER_SOURCES = frozenset({"retry", "bypass"})
 
 # Marker entry key: holds the highest directive number ever assigned. It is
@@ -46,8 +39,7 @@ def is_real_answer(source: str, answer: str) -> bool:
     """Single source for "this history entry's answer is a real answer".
 
     A `retry` / `bypass` entry is honest about not being an answer by
-    provenance; any entry whose answer text is one of the sentinel values
-    (both the legacy short spellings and the veritas-failure long ones) is
+    provenance; any entry whose answer text is one of the sentinel values is
     not an answer either. Every prior-answer consumer (replay map, eval
     envelope, veritas prior context) must go through this predicate instead
     of hand-spelling a sentinel subset.
@@ -93,28 +85,6 @@ def _next_directive_no(history: Any) -> int:
     return _high_water_no(history) + 1
 
 
-def normalize_directive_ids(history: Any) -> None:
-    """Backfill stored ids for legacy entries, in place (one-time migration).
-
-    Entries written before `directive_ids` existed get ids derived from the
-    pre-fix positional scheme; a trimmed or rewritten history never renumbers
-    them again.
-    """
-    next_no = _next_directive_no(history)
-    for item in history or []:
-        if not isinstance(item, dict) or "directive_ids" in item:
-            continue
-        source = str(item.get("source", "unknown"))
-        directive_ids: list[str | None] = []
-        for answer in item.get("answers") or []:
-            if is_human_directive_answer(source, str(answer)):
-                directive_ids.append(f"H{next_no}")
-                next_no += 1
-            else:
-                directive_ids.append(None)
-        item["directive_ids"] = directive_ids
-
-
 def append_history_entry(
     history: list[dict[str, Any]],
     *,
@@ -128,7 +98,6 @@ def append_history_entry(
     Mutates and returns nothing else; the caller owns the list (channel or
     in-memory state) and the cap policy.
     """
-    normalize_directive_ids(history)
     answer_list = [str(a) for a in answers]
     directive_ids: list[str | None] = []
     next_no = _next_directive_no(history)
@@ -176,8 +145,7 @@ def answer_directive_id(item: Any, index: int) -> str | None:
 
 
 def human_directive_ids(history: Any) -> list[str]:
-    """All stored human-directive ids in history order (legacy backfilled)."""
-    normalize_directive_ids(history)
+    """All stored human-directive ids in history order."""
     ids: list[str] = []
     for item in history or []:
         if not isinstance(item, dict):
@@ -246,8 +214,6 @@ def prior_answers_for_questions(questions: Any, history: Any) -> list[str] | Non
 
 __all__ = [
     "BYPASS_SENTINEL",
-    "NO_ANSWER_SENTINEL",
-    "RETRY_SENTINEL",
     "VERITAS_NO_ANSWER_SENTINEL",
     "VERITAS_RETRY_SENTINEL",
     "answer_directive_id",
@@ -257,7 +223,6 @@ __all__ = [
     "human_directive_ids",
     "is_human_directive_answer",
     "is_real_answer",
-    "normalize_directive_ids",
     "prior_answers_for_questions",
     "question_text",
 ]
