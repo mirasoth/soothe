@@ -44,6 +44,9 @@ INTERACTION_MODE_AGENT: Final = "agent"
 READONLY_INTERACTION_MODES: frozenset[str] = frozenset(
     {INTERACTION_MODE_PLAN, INTERACTION_MODE_ASK}
 )
+# The bypass execution mode (graph selection spellings import this instead
+# of raw "bypass" strings).
+INTERACTION_MODE_BYPASS: Final = "bypass"
 
 
 @dataclass

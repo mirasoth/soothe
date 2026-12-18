@@ -15,6 +15,7 @@ from soothe.rails.builtins_exec import (
     BuiltinResult,
     RailBuiltinExecutor,
     RailJobState,
+    acceptance_latch_met,
 )
 
 if TYPE_CHECKING:
@@ -371,17 +372,14 @@ class LoopRailInterpreter:
 
         from soothe.context.models import TERMINAL_STATES
 
+        # Single source of the acceptance latch (was a verbatim local copy of
+        # the builtin's resolver).
         def _latch_acceptance_met(
             *,
             rail_acceptance_met: bool = False,
             maturity: dict[str, Any] | None = None,
         ) -> bool:
-            """Resolve acceptance latch preferring CE maturity over rail_state."""
-            if rail_acceptance_met:
-                return True
-            if isinstance(maturity, dict) and maturity.get("acceptance_met"):
-                return True
-            return False
+            return acceptance_latch_met(rail_acceptance_met=rail_acceptance_met, maturity=maturity)
 
         job_state = await self._builtins.job_state(event.job_id)
         below_slice_budget = True

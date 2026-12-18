@@ -44,6 +44,11 @@ from soothe.sloop.engine.execute.graph_interrupt import (
     STEP_DISPATCH_RETRY_EVENT,
     STEP_HEARTBEAT_EVENT,
 )
+from soothe.sloop.orchestrator.runtime_context import (
+    INTERACTION_MODE_ASK,
+    INTERACTION_MODE_BYPASS,
+    INTERACTION_MODE_PLAN,
+)
 from soothe.sloop.utils.events import LoopAgentReasonEvent
 from soothe.sloop.utils.messages import (
     assistant_phase,
@@ -634,7 +639,16 @@ class StrangeLoopMixin:
         if "interaction_mode" not in values:
             return _NO_PERSISTED_MODE
         mode = values.get("interaction_mode")
-        return mode if mode in ("plan", "ask", "bypass") else None
+        return (
+            mode
+            if mode
+            in (
+                INTERACTION_MODE_PLAN,
+                INTERACTION_MODE_ASK,
+                INTERACTION_MODE_BYPASS,
+            )
+            else None
+        )
 
     async def _run_strange_loop(
         self,
@@ -900,11 +914,7 @@ class StrangeLoopMixin:
                     summary = _step_completed_ui_summary(event_data)
 
                     clarification = event_data.get("clarification")
-                    from soothe.sloop.utils.token_usage import coerce_total_tokens_used
-
-                    total_tokens_used = coerce_total_tokens_used(
-                        event_data.get("total_tokens_used")
-                    )
+                    total_tokens_used = coerce_plan_phase_tokens(event_data)
                     yield custom_event(
                         StrangeLoopStepCompletedEvent(
                             step_id=str(event_data.get("step_id", "")),
@@ -997,13 +1007,7 @@ class StrangeLoopMixin:
                 elif event_type == "plan_phase_status":
                     label = str(event_data.get("label", "")).strip()
                     if label:
-                        from soothe.sloop.utils.token_usage import (
-                            coerce_total_tokens_used,
-                        )
-
-                        total_tokens_used = coerce_total_tokens_used(
-                            event_data.get("total_tokens_used")
-                        )
+                        total_tokens_used = coerce_plan_phase_tokens(event_data)
                         yield custom_event(
                             StrangeLoopPlanPhaseStatusEvent(
                                 label=label,

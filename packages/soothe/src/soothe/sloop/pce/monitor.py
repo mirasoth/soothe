@@ -16,6 +16,7 @@ import time
 from typing import Any
 
 from soothe.context.models import CoverageSignal
+from soothe.sloop.orchestrator.runtime_context import READONLY_INTERACTION_MODES
 from soothe.sloop.pce.events import (
     BOUNDARY_EVENT_KINDS,
     PceEvent,
@@ -280,7 +281,7 @@ def start_pce_monitor(
     pce_cfg = getattr(loop_cfg, "pce", None)
     if pce_cfg is None or not getattr(pce_cfg, "enabled", False):
         return None
-    if interaction_mode in ("plan", "ask"):
+    if interaction_mode in READONLY_INTERACTION_MODES:
         return None
     monitor = PceMonitor(
         loop_id=loop_id,

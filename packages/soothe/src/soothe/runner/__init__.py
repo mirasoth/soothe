@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from soothe_nano.protocols.planner import Plan, PlannerProtocol
 from soothe_nano.protocols.policy import PolicyProtocol
@@ -187,11 +187,21 @@ class SootheRunner(
         await self._ensure_checkpointer_initialized()
         return self._core_agent
 
-    async def _materialize_ask_core_agent(self) -> CoreAgentProtocol:
-        """Compile (once) and return the read-only `interaction_mode="ask"` agent."""
-        if self._ask_core_agent is None:
+    # Mode-specific compile cache: interaction_mode → the runner slot the
+    # compiled agent is memoized on (the three _materialize_* wrappers
+    # previously repeated the same ensure-checkpointer + timed-create block).
+    _MODE_AGENT_SLOTS: ClassVar[dict[str, str]] = {
+        "ask": "_ask_core_agent",
+        "plan": "_plan_core_agent",
+        "bypass": "_bypass_core_agent",
+    }
+
+    async def _materialize_mode_core_agent(self, interaction_mode: str) -> CoreAgentProtocol:
+        """Compile (once) and return the mode-specific agent."""
+        slot = self._MODE_AGENT_SLOTS[interaction_mode]
+        if getattr(self, slot) is None:
             # The checkpointer may be created lazily from a pool; ensure it
-            # exists before compiling so the ask graph shares it with the
+            # exists before compiling so the mode graph shares it with the
             # default agent (thread continuity across mode switches).
             await self._ensure_checkpointer_initialized()
             import time
@@ -199,53 +209,31 @@ class SootheRunner(
             from soothe.coreagent import create_soothe_agent
 
             agent_start = time.perf_counter()
-            self._ask_core_agent = create_soothe_agent(
-                self._config,
-                checkpointer=self._checkpointer,
-                identity_runtime=self._identity_runtime,
-                interaction_mode="ask",
+            setattr(
+                self,
+                slot,
+                create_soothe_agent(
+                    self._config,
+                    checkpointer=self._checkpointer,
+                    identity_runtime=self._identity_runtime,
+                    interaction_mode=interaction_mode,
+                ),
             )
             agent_ms = (time.perf_counter() - agent_start) * 1000
-            logger.info("CoreAgent (ask) created in %.1fms", agent_ms)
-        return self._ask_core_agent
+            logger.info("CoreAgent (%s) created in %.1fms", interaction_mode, agent_ms)
+        return getattr(self, slot)
+
+    async def _materialize_ask_core_agent(self) -> CoreAgentProtocol:
+        """Compile (once) and return the read-only `interaction_mode="ask"` agent."""
+        return await self._materialize_mode_core_agent("ask")
 
     async def _materialize_plan_core_agent(self) -> CoreAgentProtocol:
         """Compile (once) and return the read-only `interaction_mode="plan"` agent."""
-        if self._plan_core_agent is None:
-            await self._ensure_checkpointer_initialized()
-            import time
-
-            from soothe.coreagent import create_soothe_agent
-
-            agent_start = time.perf_counter()
-            self._plan_core_agent = create_soothe_agent(
-                self._config,
-                checkpointer=self._checkpointer,
-                identity_runtime=self._identity_runtime,
-                interaction_mode="plan",
-            )
-            agent_ms = (time.perf_counter() - agent_start) * 1000
-            logger.info("CoreAgent (plan) created in %.1fms", agent_ms)
-        return self._plan_core_agent
+        return await self._materialize_mode_core_agent("plan")
 
     async def _materialize_bypass_core_agent(self) -> CoreAgentProtocol:
         """Compile (once) and return the bypass agent. Full tools, all security skipped."""
-        if self._bypass_core_agent is None:
-            await self._ensure_checkpointer_initialized()
-            import time
-
-            from soothe.coreagent import create_soothe_agent
-
-            agent_start = time.perf_counter()
-            self._bypass_core_agent = create_soothe_agent(
-                self._config,
-                checkpointer=self._checkpointer,
-                identity_runtime=self._identity_runtime,
-                interaction_mode="bypass",
-            )
-            agent_ms = (time.perf_counter() - agent_start) * 1000
-            logger.info("CoreAgent (bypass) created in %.1fms", agent_ms)
-        return self._bypass_core_agent
+        return await self._materialize_mode_core_agent("bypass")
 
     def _materialized_core_agent(self) -> CoreAgentProtocol:
         """Return a compiled CoreAgent, materializing lazily when needed."""

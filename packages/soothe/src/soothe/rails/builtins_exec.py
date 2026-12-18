@@ -170,6 +170,16 @@ class RailJobState:
             return int(self.max_slices)
         return 32
 
+    @staticmethod
+    def default_job_branch(job_id: str) -> str:
+        """The fallback git branch name for a job (single source).
+
+        Every ``state.job_branch or <default>`` site previously spelled this
+        literal; one typo'd site annotated goals against a differently-named
+        branch (a latent merge-routing bug).
+        """
+        return f"job/{job_id[:8]}/_base"
+
 
 @dataclass
 class BuiltinResult:
@@ -185,6 +195,39 @@ def _job_workspace(ce: ContextEngine, job_id: str) -> Path | None:
     if root is None or not root.workspace:
         return None
     return Path(root.workspace).expanduser().resolve()
+
+
+def safe_job_dirname(job_id: str) -> str | None:
+    """Sanitized job-id path segment, or `None` when unusable.
+
+    Single source of the path-escape guard (the wave-plan path builder
+    previously carried a drifting copy: it stripped whitespace while this
+    spelling did not, and their `..` checks differed).
+    """
+    safe = job_id.replace("/", "_").replace("\\", "_")
+    if not safe.strip() or ".." in safe:
+        return None
+    return safe
+
+
+def acceptance_latch_met(
+    *,
+    rail_acceptance_met: bool = False,
+    maturity: dict[str, Any] | None = None,
+) -> bool:
+    """Resolve the acceptance latch: rail state ∨ CE maturity.
+
+    Single source for every consumer (builtin gates, the interpreter's
+    structural facts, and the YAML recipe `unless: acceptance_met` gate) —
+    previously the recipe gate read only the rail-state door while the
+    builtin gates read both, so the same job could skip feedback on one
+    dispatch layer but not the other.
+    """
+    if rail_acceptance_met:
+        return True
+    if isinstance(maturity, dict) and maturity.get("acceptance_met"):
+        return True
+    return False
 
 
 def _is_git_repo(path: Path) -> bool:
@@ -254,6 +297,20 @@ class RailBuiltinExecutor:
             )
             self._jobs[merged.job_id] = merged
             self._persist_rail_state_unlocked(merged)
+
+    async def acceptance_met(self, job_id: str) -> bool:
+        """The job's resolved acceptance latch (rail state ∨ CE maturity).
+
+        Single accessor for every gate consumer; the YAML recipe path reads
+        it through `_RecipeCtx.acceptance_met` instead of the rail-state
+        field alone.
+        """
+        state = await self._require(job_id)
+        root = await self._ce.get_goal(job_id)
+        return acceptance_latch_met(
+            rail_acceptance_met=state.acceptance_met,
+            maturity=getattr(root, "maturity", None) if root is not None else None,
+        )
 
     async def set_acceptance_met(self, job_id: str, *, met: bool) -> None:
         """Persist job acceptance latch for rail guards."""
@@ -402,8 +459,8 @@ class RailBuiltinExecutor:
     def _rail_state_path(self, job_id: str) -> Path | None:
         if self._jobs_root is None:
             return None
-        safe = job_id.replace("/", "_").replace("\\", "_")
-        if ".." in safe or not safe.strip():
+        safe = safe_job_dirname(job_id)
+        if safe is None:
             return None
         return self._jobs_root / safe / _RAIL_STATE_FILENAME
 
@@ -1211,7 +1268,7 @@ class RailBuiltinExecutor:
                 state.base_branch = worktree_ops.detect_base_branch(repo)
             if not state.job_branch:
                 # Avoid git ref nesting under maker branches job/<id>/<slug>.
-                state.job_branch = f"job/{job_id[:8]}/_base"
+                state.job_branch = RailJobState.default_job_branch(job_id)
             ensured = worktree_ops.ensure_job_branch(
                 repo,
                 job_branch=state.job_branch,
@@ -1265,7 +1322,7 @@ class RailBuiltinExecutor:
                 dep_gid = state.spawned_slices.get(str(dep_slice).strip())
                 if dep_gid and dep_gid not in depends:
                     depends.append(dep_gid)
-            job_br = state.job_branch or f"job/{job_id[:8]}/_base"
+            job_br = state.job_branch or RailJobState.default_job_branch(job_id)
             desc = slice_maker_brief(
                 job_id=job_id,
                 slug=slug,
@@ -1335,7 +1392,7 @@ class RailBuiltinExecutor:
         if not makers and trigger_goal_id:
             makers = [trigger_goal_id]
         ws = _job_workspace(self._ce, job_id)
-        job_br = state.job_branch or f"job/{job_id[:8]}/_base"
+        job_br = state.job_branch or RailJobState.default_job_branch(job_id)
         goal = await self._ce.create_goal(
             (
                 f"Integrate makers for job {job_id} into {job_br}. "
@@ -1379,7 +1436,7 @@ class RailBuiltinExecutor:
         if integrates:
             deps = integrates
         ws = _job_workspace(self._ce, job_id)
-        job_br = state.job_branch or f"job/{job_id[:8]}/_base"
+        job_br = state.job_branch or RailJobState.default_job_branch(job_id)
         goal = await self._ce.create_goal(
             (
                 f"Commit milestone for job {job_id} on {job_br}. "
@@ -1481,19 +1538,7 @@ class RailBuiltinExecutor:
             )
         root = self._ce._dag.get_goal(job_id)
 
-        def _latch_acceptance_met(
-            *,
-            rail_acceptance_met: bool = False,
-            maturity: dict[str, Any] | None = None,
-        ) -> bool:
-            """Resolve acceptance latch preferring CE maturity over rail_state."""
-            if rail_acceptance_met:
-                return True
-            if isinstance(maturity, dict) and maturity.get("acceptance_met"):
-                return True
-            return False
-
-        if _latch_acceptance_met(
+        if acceptance_latch_met(
             rail_acceptance_met=state.acceptance_met,
             maturity=root.maturity if root is not None else None,
         ):
@@ -1629,7 +1674,7 @@ class RailBuiltinExecutor:
         repo = _job_workspace(self._ce, job_id)
         maker_ws: str | None = str(repo) if repo else None
         if not state.job_branch:
-            state.job_branch = f"job/{job_id[:8]}/_base"
+            state.job_branch = RailJobState.default_job_branch(job_id)
         branch = f"job/{job_id[:8]}/{slug}-retry"
         if state.worktrees_enabled and repo is not None and _is_git_repo(repo):
             if not state.base_branch:
@@ -1654,7 +1699,7 @@ class RailBuiltinExecutor:
             slug=slug,
             ownership=f"Implement only the '{slug}' slice ownership.",
             branch=branch,
-            job_branch=state.job_branch or f"job/{job_id[:8]}/_base",
+            job_branch=state.job_branch or RailJobState.default_job_branch(job_id),
             retry=True,
         )
         replacement = await self._ce.create_goal(
@@ -1877,7 +1922,7 @@ class RailBuiltinExecutor:
         existing = self.resolve_inflight_for_maker(job_id, maker_id)
         if existing is not None:
             return existing
-        job_branch = state.job_branch or f"job/{job_id[:8]}/_base"
+        job_branch = state.job_branch or RailJobState.default_job_branch(job_id)
         brief = (
             f"Integrate maker branch {branch} into {job_branch} for job {job_id[:8]}. "
             f"Workspace: {workspace or 'repo root'}. "
@@ -1980,7 +2025,7 @@ class RailBuiltinExecutor:
             if not state.base_branch:
                 state.base_branch = worktree_ops.detect_base_branch(repo)
             if not state.job_branch:
-                state.job_branch = f"job/{job_id[:8]}/_base"
+                state.job_branch = RailJobState.default_job_branch(job_id)
             maker_wt = Path(maker.workspace) if maker.workspace else None
             result = await asyncio.to_thread(
                 worktree_ops.merge_branch_into,

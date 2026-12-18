@@ -344,14 +344,19 @@ async def reconcile_proposals_deterministic(
     )
 
 
-def drain_executor_proposals(executor: Any) -> list[DecompositionProposal]:
-    """Drain proposals queued on an Executor (P1 sink)."""
-    raw = getattr(executor, "decompose_proposals", None)
+def _drain_list(owner: Any, attr: str) -> list[Any]:
+    """Snapshot and clear a list attribute on `owner`, or `[]` when absent."""
+    raw = getattr(owner, attr, None)
     if not isinstance(raw, list) or not raw:
         return []
     out = list(raw)
     raw.clear()
     return out
+
+
+def drain_executor_proposals(executor: Any) -> list[DecompositionProposal]:
+    """Drain proposals queued on an Executor (P1 sink)."""
+    return _drain_list(executor, "decompose_proposals")
 
 
 def drain_executor_clarifications(executor: Any) -> list[dict[str, Any]]:
@@ -361,9 +366,4 @@ def drain_executor_clarifications(executor: Any) -> list[dict[str, Any]]:
     ``questions`` as QuestionSpec dicts). Reconcile routes these straight to
     `await_clarification` instead of materializing execution steps.
     """
-    raw = getattr(executor, "coverage_clarifications", None)
-    if not isinstance(raw, list) or not raw:
-        return []
-    out = list(raw)
-    raw.clear()
-    return out
+    return _drain_list(executor, "coverage_clarifications")

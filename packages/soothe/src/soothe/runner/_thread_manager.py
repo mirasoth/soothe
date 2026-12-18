@@ -23,6 +23,23 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# ThreadInfo: active, suspended, archived — EnhancedThreadInfo: idle,
+# running, suspended, archived, error. Single source of the two direction
+# mappings (previously two identical forward dicts in two methods plus a
+# reverse dict inline).
+_THREAD_STATUS_TO_ENHANCED: dict[str, str] = {
+    "active": "idle",
+    "suspended": "suspended",
+    "archived": "archived",
+}
+_ENHANCED_STATUS_TO_THREAD: dict[str, str] = {
+    "idle": "active",
+    "running": "active",
+    "suspended": "suspended",
+    "archived": "archived",
+    "error": "active",  # error state is tracked in metadata, not status
+}
+
 
 # ---------------------------------------------------------------------------
 # Internal models (used only by ThreadContextManager)
@@ -279,12 +296,7 @@ class ThreadContextManager:
         stats = await self.get_thread_stats(thread_id)
 
         # Map status from ThreadInfo to EnhancedThreadInfo
-        status_mapping = {
-            "active": "idle",
-            "suspended": "suspended",
-            "archived": "archived",
-        }
-        mapped_status = status_mapping.get(thread_data.status, "idle")
+        mapped_status = _THREAD_STATUS_TO_ENHANCED.get(thread_data.status, "idle")
 
         return EnhancedThreadInfo(
             thread_id=thread_id,
@@ -321,15 +333,10 @@ class ThreadContextManager:
             # Map EnhancedThreadInfo status to ThreadInfo status for filtering
             # EnhancedThreadInfo: idle, running, suspended, archived, error
             # ThreadInfo: active, suspended, archived
-            status_reverse_mapping = {
-                "idle": "active",
-                "running": "active",
-                "suspended": "suspended",
-                "archived": "archived",
-                "error": "active",  # error state is tracked in metadata, not status
-            }
             filter_status = (
-                status_reverse_mapping.get(thread_filter.status) if thread_filter.status else None
+                _ENHANCED_STATUS_TO_THREAD.get(thread_filter.status)
+                if thread_filter.status
+                else None
             )
 
             filtered = []
@@ -379,14 +386,7 @@ class ThreadContextManager:
                 last_human_message = await self._get_last_human_message(t.thread_id)
 
             # Map status from ThreadInfo to EnhancedThreadInfo
-            # ThreadInfo has: active, suspended, archived
-            # EnhancedThreadInfo has: idle, running, suspended, archived, error
-            status_mapping = {
-                "active": "idle",
-                "suspended": "suspended",
-                "archived": "archived",
-            }
-            mapped_status = status_mapping.get(t.status, "idle")
+            mapped_status = _THREAD_STATUS_TO_ENHANCED.get(t.status, "idle")
 
             enhanced_threads.append(
                 EnhancedThreadInfo(

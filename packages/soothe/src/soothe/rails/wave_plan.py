@@ -558,10 +558,12 @@ def wave_plan_to_findings_json(plan: WavePlan) -> str:
 
 def jobs_wave_plan_path(jobs_root: Path, job_id: str) -> Path | None:
     """Recommended host dump: `{jobs_root}/{job_id}/wave-plan.json`."""
-    safe = job_id.replace("/", "_").replace("\\", "_").strip()
-    if not safe or ".." in safe:
+    from soothe.rails.builtins_exec import safe_job_dirname
+
+    safe = safe_job_dirname(job_id)
+    if safe is None:
         return None
-    return Path(jobs_root).expanduser().resolve() / safe / WAVE_PLAN_FILENAME
+    return Path(jobs_root).expanduser().resolve() / safe.strip() / WAVE_PLAN_FILENAME
 
 
 def workspace_wave_plan_path(workspace: Path) -> Path:

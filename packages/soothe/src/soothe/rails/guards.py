@@ -123,6 +123,17 @@ def _fanout_mode(structural: dict[str, Any]) -> bool:
     return bool(structural.get("fanout_enabled")) or bool(structural.get("require_plan"))
 
 
+def _plan_ok(structural: dict[str, Any]) -> bool:
+    """Wave-plan readiness: no plan required, or a validated plan in place.
+
+    Single owner — the architecture_ready / slices_ready_to_spawn /
+    ready_for_next_wave branches previously spelled this gate three times.
+    """
+    require_plan = bool(structural.get("require_plan", False))
+    wave_plan_ready = bool(structural.get("wave_plan_ready", False))
+    return (not require_plan) or wave_plan_ready
+
+
 def _structural_short_circuit(
     *,
     condition_name: str | None,
@@ -152,9 +163,7 @@ def _structural_short_circuit(
     if name == "architecture_ready":
         # Initial fan-out only (no makers yet). Later growth uses
         # slices_ready_to_spawn (IG-732 streaming).
-        require_plan = bool(structural.get("require_plan", False))
-        wave_plan_ready = bool(structural.get("wave_plan_ready", False))
-        plan_ok = (not require_plan) or wave_plan_ready
+        plan_ok = _plan_ok(structural)
         if event == "dag_idle":
             ok = architecture_done and not has_makers and plan_ok
         else:
@@ -165,7 +174,13 @@ def _structural_short_circuit(
                 and not has_makers
                 and plan_ok
             )
-        if not ok and architecture_done and not has_makers and require_plan and not wave_plan_ready:
+        if (
+            not ok
+            and architecture_done
+            and not has_makers
+            and bool(structural.get("require_plan", False))
+            and not bool(structural.get("wave_plan_ready", False))
+        ):
             job_key = str(structural.get("job_id") or "")
             now = time.monotonic()
             last = _WAVE_PLAN_MISSING_WARN_AT.get(job_key, 0.0)
@@ -184,16 +199,14 @@ def _structural_short_circuit(
             confidence=1.0,
             reasoning=(
                 f"structural short-circuit: architecture_done={architecture_done} "
-                f"has_makers={has_makers} require_plan={require_plan} "
-                f"wave_plan_ready={wave_plan_ready} event={event}"
+                f"has_makers={has_makers} require_plan={structural.get('require_plan', False)} "
+                f"wave_plan_ready={structural.get('wave_plan_ready', False)} event={event}"
             ),
         )
 
     if name == "slices_ready_to_spawn":
         # Streaming catalog growth — do not require idle DAG.
-        require_plan = bool(structural.get("require_plan", False))
-        wave_plan_ready = bool(structural.get("wave_plan_ready", False))
-        plan_ok = (not require_plan) or wave_plan_ready
+        plan_ok = _plan_ok(structural)
         ready = bool(structural.get("slices_ready_unspawned"))
         ok = (
             event in {"goal_completed", "dag_idle"}
@@ -311,9 +324,7 @@ def _structural_short_circuit(
     if name == "ready_for_next_wave":
         # Deprecated as a spawn barrier (RFC-231 §8). Alias to
         # slices_ready_to_spawn so older YAML does not withhold ready slices.
-        require_plan = bool(structural.get("require_plan", False))
-        wave_plan_ready = bool(structural.get("wave_plan_ready", False))
-        plan_ok = (not require_plan) or wave_plan_ready
+        plan_ok = _plan_ok(structural)
         ready = bool(structural.get("slices_ready_unspawned"))
         if not fanout_mode:
             return GuardResult(

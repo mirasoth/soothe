@@ -33,6 +33,10 @@ class _RecipeCtx:
     job_id: str
     trigger_goal_id: str | None
     state: RailJobState
+    # Resolved acceptance latch (rail state ∨ CE maturity) at run start —
+    # the `unless: acceptance_met` gate reads this single door instead of
+    # the rail-state field alone, matching the builtin gates.
+    acceptance_met: bool = False
     step_ids: dict[str, str] = field(default_factory=dict)
     created: list[str] = field(default_factory=list)
     skipped_detail: str | None = None
@@ -98,7 +102,12 @@ class RecipeRunner:
     ) -> BuiltinResult:
         """Execute a list of `do:` recipe steps sequentially."""
         state = await self._ex._require(job_id)
-        ctx = _RecipeCtx(job_id=job_id, trigger_goal_id=trigger_goal_id, state=state)
+        ctx = _RecipeCtx(
+            job_id=job_id,
+            trigger_goal_id=trigger_goal_id,
+            state=state,
+            acceptance_met=await self._ex.acceptance_met(job_id),
+        )
         try:
             for i, step in enumerate(steps):
                 if ctx.skipped_detail is not None:
@@ -132,7 +141,7 @@ class RecipeRunner:
         if not isinstance(spec, dict):
             spec = {}
         unless = str(spec.get("unless") or "").strip()
-        if unless == "acceptance_met" and ctx.state.acceptance_met:
+        if unless == "acceptance_met" and ctx.acceptance_met:
             ctx.skipped_detail = "acceptance already met"
             return
         max_key = spec.get("max")

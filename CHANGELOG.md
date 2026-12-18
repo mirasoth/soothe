@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Bind a hot-swapped clarification mode to the live goal's thread instead of an empty thread id.
+- Make the rail feedback gates read the same acceptance latch on every dispatch layer (rail state or goal maturity).
+- Classify `non_standard` tool blocks as actionable in the client stream filter so tool calls wrapped that way are no longer dropped.
 - Mark a gate-proposed clarification with a dedicated flag so the deferred-event reason can no longer carry an out-of-taxonomy kind on legacy checkpoints.
 - Treat autopilot retry placeholders as non-answers when replaying prior clarification Q&A, so a retry sentinel can no longer be replayed as a real answer or skip a coverage gate.
 - Accept `retry` as a clarification answer source so checkpointed autopilot retry answers deserialize instead of failing.

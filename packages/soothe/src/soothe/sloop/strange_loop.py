@@ -11,7 +11,10 @@ from soothe_nano.utils.text_preview import log_preview
 
 from soothe.config.constants import DEFAULT_MAX_ITERATIONS
 from soothe.runner.cancel_cause import classify_cancellation
-from soothe.sloop.orchestrator.runtime_context import LoopRuntimeContext
+from soothe.sloop.orchestrator.runtime_context import (
+    READONLY_INTERACTION_MODES,
+    LoopRuntimeContext,
+)
 from soothe.sloop.state.schemas import (
     LoopState,
     PlanResult,
@@ -350,7 +353,7 @@ class StrangeLoop:
         # RFC-LOOP-031 D5: a read-only goal keeps its mode. Hot-swapping the
         # context to an agent sub-mode would desync the context from the
         # goal's channel mode and drop the read-only protection.
-        if ctx.interaction_mode in ("plan", "ask"):
+        if ctx.interaction_mode in READONLY_INTERACTION_MODES:
             logger.info(
                 "[StrangeLoop] set_clarification_mode refused: goal is %s (read-only)",
                 ctx.interaction_mode,
@@ -366,7 +369,11 @@ class StrangeLoop:
                 mode=mode,
                 emit=ctx.emit,
                 human_attached=True,
-                thread_id=str(getattr(ctx.strange_loop, "_thread_id", "") or ""),
+                # `_active_thread_id` is set for the duration of a live goal
+                # run (run_with_progress) — previously read a `_thread_id`
+                # attribute that never existed, silently binding the rebuilt
+                # policy to an empty thread id.
+                thread_id=str(getattr(ctx.strange_loop, "_active_thread_id", "") or ""),
                 loop_id=str(getattr(ctx.state_manager, "loop_id", "") or ""),
             )
         except Exception:
@@ -1114,6 +1121,10 @@ class StrangeLoop:
             )
             runtime_ctx = ctx
             self._live_runtime_ctx = ctx
+            # The live goal's graph thread id — the hot-swap path
+            # (`set_clarification_mode`) reads it so a rebuilt clarification
+            # policy is bound to the same thread the goal runs on.
+            self._active_thread_id = thread_id
 
             async def pump_graph() -> None:
                 """Invoke the StrangeLoop graph and recover from transient DB errors."""
@@ -1280,3 +1291,4 @@ class StrangeLoop:
             await state_manager.close()
             # Clear the hot-swap target so a stale RPC cannot reach a finished context.
             self._live_runtime_ctx = None
+            self._active_thread_id = None

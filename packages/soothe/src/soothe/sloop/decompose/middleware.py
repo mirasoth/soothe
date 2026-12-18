@@ -25,6 +25,7 @@ from soothe.prompts import (
 )
 from soothe.sloop.decompose import runtime as _decompose_runtime
 from soothe.sloop.decompose.tool import build_decompose_task_tool
+from soothe.sloop.orchestrator.runtime_context import READONLY_INTERACTION_MODES
 from soothe.sloop.utils.config_keys import (
     SOOTHE_DECOMPOSE_STEP_ID_KEY,
     SOOTHE_EVAL_STEP_ID_KEY,
@@ -153,7 +154,7 @@ def _track_tool_completion(tool_name: str, result: Any) -> None:
     step_id = _decompose_runtime.current_step_id() or conf.get(SOOTHE_DECOMPOSE_STEP_ID_KEY)
     if not step_id:
         return
-    if conf.get(SOOTHE_INTERACTION_MODE_KEY) in ("plan", "ask"):
+    if conf.get(SOOTHE_INTERACTION_MODE_KEY) in READONLY_INTERACTION_MODES:
         return
     interval = _recheck_interval(conf)
     if interval <= 0:
@@ -301,7 +302,7 @@ class DecomposeTaskMiddleware(AgentMiddleware):
     def _active_mode(conf: dict[str, Any]) -> str | None:
         """Return `"plan"`, `"ask"`, or `None` (agent) from config."""
         mode = conf.get(SOOTHE_INTERACTION_MODE_KEY)
-        return mode if mode in ("plan", "ask") else None
+        return mode if mode in READONLY_INTERACTION_MODES else None
 
     # ------------------------------------------------------------------
     # Agent-mode optional addenda (RFC-SLP-006)
@@ -332,6 +333,45 @@ class DecomposeTaskMiddleware(AgentMiddleware):
     # Tool-call guard (coded policy) + re-check tracking
     # ------------------------------------------------------------------
 
+    # Single source of the read-only-mode guidance (previously spelled twice,
+    # once per sync/async variant — a guidance edit could fork the two paths).
+    _PLAN_MODE_GUIDANCE = (
+        "decompose_task is not available in Plan mode. "
+        "Finish your research and output the plan document in this thread. "
+        "Do not split into subtasks — produce the full plan now."
+    )
+    _ASK_MODE_GUIDANCE = (
+        "decompose_task is not available in Ask mode. "
+        "Answer the user's question directly in this thread. "
+        "Do not split into subtasks."
+    )
+
+    def _guarded_decompose_call(self, request: Any) -> ToolMessage | None:
+        """Shared guard core for the sync/async tool-call wrappers.
+
+        Returns the blocking `ToolMessage` when the call must be intercepted
+        in a read-only mode, or `None` when the handler should run.
+        """
+        tool_call = getattr(request, "tool_call", None) or {}
+        conf = _decompose_runtime.langgraph_configurable()
+        mode = self._active_mode(conf)
+        if mode is None:
+            return None
+        step_id = _decompose_runtime.current_step_id() or conf.get(
+            SOOTHE_DECOMPOSE_STEP_ID_KEY, "?"
+        )
+        logger.info(
+            "[decompose] blocked decompose_task call in %s mode (step=%s)",
+            mode,
+            step_id,
+        )
+        guidance = self._PLAN_MODE_GUIDANCE if mode == "plan" else self._ASK_MODE_GUIDANCE
+        return ToolMessage(
+            content=guidance,
+            tool_call_id=tool_call.get("id", ""),
+            name="decompose_task",
+        )
+
     async def awrap_tool_call(
         self,
         request: Any,
@@ -344,37 +384,12 @@ class DecomposeTaskMiddleware(AgentMiddleware):
             result = await handler(request)
             _track_tool_completion(tool_name, result)
             return result
-        conf = _decompose_runtime.langgraph_configurable()
-        mode = self._active_mode(conf)
-        if mode is None:
-            result = await handler(request)
-            _track_tool_completion(tool_name, result)
-            return result
-        step_id = _decompose_runtime.current_step_id() or conf.get(
-            SOOTHE_DECOMPOSE_STEP_ID_KEY, "?"
-        )
-        logger.info(
-            "[decompose] blocked decompose_task call in %s mode (step=%s)",
-            mode,
-            step_id,
-        )
-        if mode == "plan":
-            guidance = (
-                "decompose_task is not available in Plan mode. "
-                "Finish your research and output the plan document in this thread. "
-                "Do not split into subtasks — produce the full plan now."
-            )
-        else:
-            guidance = (
-                "decompose_task is not available in Ask mode. "
-                "Answer the user's question directly in this thread. "
-                "Do not split into subtasks."
-            )
-        return ToolMessage(
-            content=guidance,
-            tool_call_id=tool_call.get("id", ""),
-            name="decompose_task",
-        )
+        block = self._guarded_decompose_call(request)
+        if block is not None:
+            return block
+        result = await handler(request)
+        _track_tool_completion(tool_name, result)
+        return result
 
     def wrap_tool_call(
         self,
@@ -388,37 +403,12 @@ class DecomposeTaskMiddleware(AgentMiddleware):
             result = handler(request)
             _track_tool_completion(tool_name, result)
             return result
-        conf = _decompose_runtime.langgraph_configurable()
-        mode = self._active_mode(conf)
-        if mode is None:
-            result = handler(request)
-            _track_tool_completion(tool_name, result)
-            return result
-        step_id = _decompose_runtime.current_step_id() or conf.get(
-            SOOTHE_DECOMPOSE_STEP_ID_KEY, "?"
-        )
-        logger.info(
-            "[decompose] blocked decompose_task call in %s mode (step=%s)",
-            mode,
-            step_id,
-        )
-        if mode == "plan":
-            guidance = (
-                "decompose_task is not available in Plan mode. "
-                "Finish your research and output the plan document in this thread. "
-                "Do not split into subtasks — produce the full plan now."
-            )
-        else:
-            guidance = (
-                "decompose_task is not available in Ask mode. "
-                "Answer the user's question directly in this thread. "
-                "Do not split into subtasks."
-            )
-        return ToolMessage(
-            content=guidance,
-            tool_call_id=tool_call.get("id", ""),
-            name="decompose_task",
-        )
+        block = self._guarded_decompose_call(request)
+        if block is not None:
+            return block
+        result = handler(request)
+        _track_tool_completion(tool_name, result)
+        return result
 
     # ------------------------------------------------------------------
     # Tool-set injection / system-prompt addendum
@@ -442,7 +432,7 @@ class DecomposeTaskMiddleware(AgentMiddleware):
         tools = _override_write_todos_description(tools)
         agent_optional: list[str] = []
 
-        if mode in ("plan", "ask"):
+        if mode in READONLY_INTERACTION_MODES:
             # Coded policy: strip decompose_task so the LLM can't call it.
             # The strip re-runs per hop (tool surfaces are rebuilt per call)
             # but the DEBUG log is deduped per (mode, step).
