@@ -13,6 +13,7 @@ import dataclasses
 import pytest
 
 from soothe.rails.guards import (
+    _STRUCTURAL_RESOLVERS,
     LLMGuardEvaluator,
     StructuralFacts,
     _structural_short_circuit,
@@ -100,6 +101,43 @@ def test_short_circuit_reads_contract_object() -> None:
     assert result is not None and result.matched is True
     assert "architecture_done=True" in result.reasoning
     assert "require_plan=False" in result.reasoning
+
+
+def test_resolver_registry_covers_all_structural_conditions() -> None:
+    """A silent typo in a condition name would drop it to the LLM path."""
+    assert set(_STRUCTURAL_RESOLVERS) == {
+        "architecture_ready",
+        "slices_ready_to_spawn",
+        "maker_needs_merge",
+        "maker_merged",
+        "wave_makers_done",
+        "needs_commit",
+        "ready_for_next_wave",
+        "ready_to_plan",
+        "ready_to_fix",
+        "scouts_done",
+        "needs_review",
+        "needs_check",
+        "needs_qa",
+        "branch_is_stuck",
+        "architecture_failed",
+        "needs_feedback",
+        "needs_human",
+        "checker_failed_recoverable",
+        "job_complete",
+    }
+
+
+def test_unknown_condition_falls_through_to_llm() -> None:
+    assert (
+        _structural_short_circuit(
+            condition_name="custom_condition",
+            event="dag_idle",
+            trigger_tags=[],
+            structural=StructuralFacts(job_id="J1"),
+        )
+        is None
+    )
 
 
 @pytest.mark.asyncio
