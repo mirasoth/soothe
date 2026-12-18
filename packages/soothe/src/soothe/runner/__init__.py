@@ -780,7 +780,7 @@ class SootheRunner(
         # live graph to an agent sub-mode would desync the runtime from the
         # goal's persisted `interaction_mode` channel and drop the read-only
         # protection (mirrors `StrangeLoop.set_clarification_mode`).
-        if getattr(self, "_live_loop_interaction_mode", None) in READONLY_INTERACTION_MODES:
+        if self._live_loop_interaction_mode in READONLY_INTERACTION_MODES:
             logger.info(
                 "[SootheRunner] set_clarification_mode refused: goal is %s (read-only)",
                 self._live_loop_interaction_mode,

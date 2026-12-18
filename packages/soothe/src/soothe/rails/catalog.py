@@ -9,6 +9,14 @@ from typing import Any
 
 import yaml
 
+from soothe.rails.budgets import (
+    MAX_SLICES_MAX,
+    MAX_SLICES_MIN,
+    MAX_WAVES_MAX,
+    MAX_WAVES_MIN,
+    SCOUT_COUNT_MAX,
+    SCOUT_COUNT_MIN,
+)
 from soothe.rails.builtins import get_rails_paths
 
 # CE built-ins referenced by rail ``then:`` (LoopRail design draft §5).
@@ -174,16 +182,20 @@ def _normalize_fanout(raw: Any, *, path: Path) -> dict[str, Any]:
             sc = int(raw["scout_count"])
         except (TypeError, ValueError) as exc:
             raise RailCatalogError(f"{path}: fanout.scout_count must be an int") from exc
-        if sc < 1 or sc > 32:
-            raise RailCatalogError(f"{path}: fanout.scout_count out of range 1..32")
+        if sc < SCOUT_COUNT_MIN or sc > SCOUT_COUNT_MAX:
+            raise RailCatalogError(
+                f"{path}: fanout.scout_count out of range {SCOUT_COUNT_MIN}..{SCOUT_COUNT_MAX}"
+            )
         out["scout_count"] = sc
     if "max_slices" in raw and raw["max_slices"] is not None:
         try:
             ms = int(raw["max_slices"])
         except (TypeError, ValueError) as exc:
             raise RailCatalogError(f"{path}: fanout.max_slices must be an int") from exc
-        if ms < 1 or ms > 64:
-            raise RailCatalogError(f"{path}: fanout.max_slices out of range 1..64")
+        if ms < MAX_SLICES_MIN or ms > MAX_SLICES_MAX:
+            raise RailCatalogError(
+                f"{path}: fanout.max_slices out of range {MAX_SLICES_MIN}..{MAX_SLICES_MAX}"
+            )
         out["max_slices"] = ms
     elif "max_waves" in raw and raw["max_waves"] is not None:
         # Accept `max_waves` key from older rail YAML.
@@ -191,8 +203,10 @@ def _normalize_fanout(raw: Any, *, path: Path) -> dict[str, Any]:
             mw = int(raw["max_waves"])
         except (TypeError, ValueError) as exc:
             raise RailCatalogError(f"{path}: fanout.max_waves must be an int") from exc
-        if mw < 1 or mw > 32:
-            raise RailCatalogError(f"{path}: fanout.max_waves out of range 1..32")
+        if mw < MAX_WAVES_MIN or mw > MAX_WAVES_MAX:
+            raise RailCatalogError(
+                f"{path}: fanout.max_waves out of range {MAX_WAVES_MIN}..{MAX_WAVES_MAX}"
+            )
         out["max_slices"] = mw
     return out
 

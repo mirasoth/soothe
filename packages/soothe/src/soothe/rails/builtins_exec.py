@@ -26,6 +26,11 @@ from soothe.context.decomposition import DecompositionProposal, ProposedSubtask
 from soothe.context.engine import ContextEngine
 from soothe.context.models import TERMINAL_STATES, GoalNode, StepExecution, StepNode
 from soothe.rails import worktree_ops
+from soothe.rails.budgets import (
+    ENGINE_PARALLEL_DEFAULT,
+    MAX_SLICES_DEFAULT,
+    SCOUT_COUNT_DEFAULT,
+)
 from soothe.rails.pause_clarify import (
     PauseClarifyDecision,
     decision_to_audit,
@@ -153,22 +158,22 @@ class RailJobState:
     step_mode: bool = False
 
     def effective_scout_count(self) -> int:
-        """Scout fan-out width (default 2 when unset)."""
-        return int(self.scout_count) if self.scout_count is not None else 2
+        """Scout fan-out width (default when unset)."""
+        return int(self.scout_count) if self.scout_count is not None else SCOUT_COUNT_DEFAULT
 
     def effective_engine_max_parallel_goals(self) -> int:
-        """Spawn clamp (default 32 when unset)."""
+        """Spawn clamp (default when unset)."""
         return (
             int(self.engine_max_parallel_goals)
             if self.engine_max_parallel_goals is not None
-            else 32
+            else ENGINE_PARALLEL_DEFAULT
         )
 
     def effective_max_slices(self) -> int:
-        """Catalog expansion budget (default 32 when unset)."""
+        """Catalog expansion budget (default when unset)."""
         if self.max_slices is not None:
             return int(self.max_slices)
-        return 32
+        return MAX_SLICES_DEFAULT
 
     @staticmethod
     def default_job_branch(job_id: str) -> str:
@@ -224,6 +229,111 @@ def default_scout_plan(state: RailJobState, job_id: str) -> list[dict[str, Any]]
         }
         for i in range(state.effective_scout_count())
     ]
+
+
+def state_to_payload(state: RailJobState) -> dict[str, Any]:
+    """Serialize a `RailJobState` to its persisted JSON payload (single write side).
+
+    Paired with `state_from_payload`; the round-trip is pinned by
+    `tests/unit/rails/test_state_roundtrip.py` — a field added to the
+    dataclass but missed here (or in the loader) turns that test red instead
+    of silently dropping state.
+    """
+    return {
+        "job_id": state.job_id,
+        "rail_id": state.rail_id,
+        "rail_version": state.rail_version,
+        "suspended": state.suspended,
+        "completed": state.completed,
+        "scout_count": state.scout_count,
+        "decompose_plan": state.decompose_plan,
+        "wave_index": state.wave_index,
+        "max_slices": state.max_slices,
+        "wave_slices": state.wave_slices,
+        "spawned_slices": state.spawned_slices,
+        "job_branch": state.job_branch,
+        "base_branch": state.base_branch,
+        "wave_plan_source_path": state.wave_plan_source_path,
+        "worktrees_enabled": state.worktrees_enabled,
+        "worktree_recycle_on_merge": state.worktree_recycle_on_merge,
+        "worktree_recycle_on_complete": state.worktree_recycle_on_complete,
+        "fanout_enabled": state.fanout_enabled,
+        "require_plan": state.require_plan,
+        "engine_max_parallel_goals": state.engine_max_parallel_goals,
+        "feedback_round": state.feedback_round,
+        "max_feedback_rounds": state.max_feedback_rounds,
+        "acceptance_met": state.acceptance_met,
+        "verb_overrides": state.verb_overrides,
+        "last_pause_clarify": state.last_pause_clarify,
+        "step_mode": state.step_mode,
+        "annotations": {gid: asdict(ann) for gid, ann in state.annotations.items()},
+    }
+
+
+def state_from_payload(raw: dict[str, Any], job_id: str) -> RailJobState:
+    """Reconstruct a `RailJobState` from its persisted payload (single read side).
+
+    Accepts the legacy `max_waves` alias for `max_slices` from older rail
+    state files.
+    """
+    annotations: dict[str, GoalAnnotation] = {}
+    for gid, ann_raw in (raw.get("annotations") or {}).items():
+        if not isinstance(ann_raw, dict):
+            continue
+        annotations[str(gid)] = GoalAnnotation(
+            tags=list(ann_raw.get("tags") or []),
+            branch_id=ann_raw.get("branch_id"),
+            branch_status=str(ann_raw.get("branch_status") or "active"),
+            role=ann_raw.get("role"),
+        )
+    spawned_raw = raw.get("spawned_slices") or {}
+    spawned: dict[str, str] = {}
+    if isinstance(spawned_raw, dict):
+        for k, v in spawned_raw.items():
+            if k and v:
+                spawned[str(k)] = str(v)
+    max_slices = int(raw["max_slices"]) if raw.get("max_slices") is not None else None
+    if max_slices is None and raw.get("max_waves") is not None:
+        max_slices = int(raw["max_waves"])
+    return RailJobState(
+        job_id=str(raw.get("job_id") or job_id),
+        rail_id=str(raw.get("rail_id") or ""),
+        rail_version=str(raw.get("rail_version") or ""),
+        annotations=annotations,
+        suspended=bool(raw.get("suspended")),
+        completed=bool(raw.get("completed")),
+        scout_count=int(raw["scout_count"]) if raw.get("scout_count") is not None else None,
+        decompose_plan=raw.get("decompose_plan"),
+        wave_index=int(raw.get("wave_index") or 0),
+        max_slices=max_slices,
+        wave_slices=raw.get("wave_slices"),
+        spawned_slices=spawned,
+        job_branch=str(raw["job_branch"]) if raw.get("job_branch") else None,
+        base_branch=str(raw["base_branch"]) if raw.get("base_branch") else None,
+        wave_plan_source_path=(
+            str(raw["wave_plan_source_path"]) if raw.get("wave_plan_source_path") else None
+        ),
+        worktrees_enabled=bool(raw.get("worktrees_enabled", True)),
+        worktree_recycle_on_merge=bool(raw.get("worktree_recycle_on_merge", True)),
+        worktree_recycle_on_complete=bool(raw.get("worktree_recycle_on_complete", True)),
+        fanout_enabled=bool(raw.get("fanout_enabled", raw.get("require_plan", False))),
+        require_plan=bool(raw.get("require_plan", False)),
+        engine_max_parallel_goals=(
+            int(raw["engine_max_parallel_goals"])
+            if raw.get("engine_max_parallel_goals") is not None
+            else None
+        ),
+        feedback_round=int(raw.get("feedback_round") or 0),
+        max_feedback_rounds=int(raw.get("max_feedback_rounds") or 8),
+        acceptance_met=bool(raw.get("acceptance_met")),
+        verb_overrides=_coerce_verb_overrides(raw.get("verb_overrides")),
+        last_pause_clarify=(
+            dict(raw["last_pause_clarify"])
+            if isinstance(raw.get("last_pause_clarify"), dict)
+            else None
+        ),
+        step_mode=bool(raw.get("step_mode", False)),
+    )
 
 
 def is_wave_maker_ann(ann: GoalAnnotation) -> bool:
@@ -291,6 +401,22 @@ class RailBuiltinExecutor:
         self._rail_pause_auto_clarify = bool(rail_pause_auto_clarify)
         self._on_user_intervention = on_user_intervention
         self._pause_clarify_fn = pause_clarify_fn
+
+    def _worktree_support(self, state: RailJobState, repo: Path | None) -> bool:
+        """True when worktrees are usable for this job (enabled + a git repo).
+
+        Single owner of the compound gate (six call sites previously spelled
+        it; a new clause must be added once, not six times).
+        """
+        return self._worktree_support(state, repo)
+
+    def _recycle_allowed(self, state: RailJobState, *, on: str) -> bool:
+        """The worktree-recycle policy ladder: rail lifecycle policy ∧ global off-switch."""
+        if on == "merge":
+            return state.worktree_recycle_on_merge and self._global_worktree_recycle_enabled()
+        if on == "complete":
+            return state.worktree_recycle_on_complete and self._global_worktree_recycle_enabled()
+        return False
 
     def _global_worktree_recycle_enabled(self) -> bool:
         """Global config override for worktree recycling.
@@ -548,35 +674,7 @@ class RailBuiltinExecutor:
             return
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "job_id": state.job_id,
-                "rail_id": state.rail_id,
-                "rail_version": state.rail_version,
-                "suspended": state.suspended,
-                "completed": state.completed,
-                "scout_count": state.scout_count,
-                "decompose_plan": state.decompose_plan,
-                "wave_index": state.wave_index,
-                "max_slices": state.max_slices,
-                "wave_slices": state.wave_slices,
-                "spawned_slices": state.spawned_slices,
-                "job_branch": state.job_branch,
-                "base_branch": state.base_branch,
-                "wave_plan_source_path": state.wave_plan_source_path,
-                "worktrees_enabled": state.worktrees_enabled,
-                "worktree_recycle_on_merge": state.worktree_recycle_on_merge,
-                "worktree_recycle_on_complete": state.worktree_recycle_on_complete,
-                "fanout_enabled": state.fanout_enabled,
-                "require_plan": state.require_plan,
-                "engine_max_parallel_goals": state.engine_max_parallel_goals,
-                "feedback_round": state.feedback_round,
-                "max_feedback_rounds": state.max_feedback_rounds,
-                "acceptance_met": state.acceptance_met,
-                "verb_overrides": state.verb_overrides,
-                "last_pause_clarify": state.last_pause_clarify,
-                "step_mode": state.step_mode,
-                "annotations": {gid: asdict(ann) for gid, ann in state.annotations.items()},
-            }
+            payload = state_to_payload(state)
             path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
         except OSError:
             logger.debug("Failed to persist rail state for %s", state.job_id, exc_info=True)
@@ -592,64 +690,7 @@ class RailBuiltinExecutor:
             return None
         if not isinstance(raw, dict):
             return None
-        annotations: dict[str, GoalAnnotation] = {}
-        for gid, ann_raw in (raw.get("annotations") or {}).items():
-            if not isinstance(ann_raw, dict):
-                continue
-            annotations[str(gid)] = GoalAnnotation(
-                tags=list(ann_raw.get("tags") or []),
-                branch_id=ann_raw.get("branch_id"),
-                branch_status=str(ann_raw.get("branch_status") or "active"),
-                role=ann_raw.get("role"),
-            )
-        spawned_raw = raw.get("spawned_slices") or {}
-        spawned: dict[str, str] = {}
-        if isinstance(spawned_raw, dict):
-            for k, v in spawned_raw.items():
-                if k and v:
-                    spawned[str(k)] = str(v)
-        max_slices = int(raw["max_slices"]) if raw.get("max_slices") is not None else None
-        if max_slices is None and raw.get("max_waves") is not None:
-            max_slices = int(raw["max_waves"])
-        return RailJobState(
-            job_id=str(raw.get("job_id") or job_id),
-            rail_id=str(raw.get("rail_id") or ""),
-            rail_version=str(raw.get("rail_version") or ""),
-            annotations=annotations,
-            suspended=bool(raw.get("suspended")),
-            completed=bool(raw.get("completed")),
-            scout_count=int(raw["scout_count"]) if raw.get("scout_count") is not None else None,
-            decompose_plan=raw.get("decompose_plan"),
-            wave_index=int(raw.get("wave_index") or 0),
-            max_slices=max_slices,
-            wave_slices=raw.get("wave_slices"),
-            spawned_slices=spawned,
-            job_branch=str(raw["job_branch"]) if raw.get("job_branch") else None,
-            base_branch=str(raw["base_branch"]) if raw.get("base_branch") else None,
-            wave_plan_source_path=(
-                str(raw["wave_plan_source_path"]) if raw.get("wave_plan_source_path") else None
-            ),
-            worktrees_enabled=bool(raw.get("worktrees_enabled", True)),
-            worktree_recycle_on_merge=bool(raw.get("worktree_recycle_on_merge", True)),
-            worktree_recycle_on_complete=bool(raw.get("worktree_recycle_on_complete", True)),
-            fanout_enabled=bool(raw.get("fanout_enabled", raw.get("require_plan", False))),
-            require_plan=bool(raw.get("require_plan", False)),
-            engine_max_parallel_goals=(
-                int(raw["engine_max_parallel_goals"])
-                if raw.get("engine_max_parallel_goals") is not None
-                else None
-            ),
-            feedback_round=int(raw.get("feedback_round") or 0),
-            max_feedback_rounds=int(raw.get("max_feedback_rounds") or 8),
-            acceptance_met=bool(raw.get("acceptance_met")),
-            verb_overrides=_coerce_verb_overrides(raw.get("verb_overrides")),
-            last_pause_clarify=(
-                dict(raw["last_pause_clarify"])
-                if isinstance(raw.get("last_pause_clarify"), dict)
-                else None
-            ),
-            step_mode=bool(raw.get("step_mode", False)),
-        )
+        return state_from_payload(raw, job_id)
 
     def _tags_by_goal_unlocked(self, job_id: str) -> dict[str, list[str]]:
         """Union in-memory annotations with CE `rail_tags`."""
@@ -780,16 +821,16 @@ class RailBuiltinExecutor:
                 if step_handler is not None:
                     return await step_handler(job_id=job_id, trigger_goal_id=trigger_goal_id)
             # Native rail dispatch: autoresearch plan_and_implement.
-            if (
-                state is not None
-                and state.rail_id == "autoresearch"
-                and builtin == "plan_and_implement"
-            ):
-                from soothe.rails.autoresearch_exec import AutoresearchExec
-
-                return await AutoresearchExec(self).plan_and_implement(
-                    job_id=job_id, trigger_goal_id=trigger_goal_id
+            if state is not None and builtin == "plan_and_implement":
+                from soothe.rails.autoresearch_exec import (
+                    AUTORESEARCH_RAIL_ID,
+                    AutoresearchExec,
                 )
+
+                if state.rail_id == AUTORESEARCH_RAIL_ID:
+                    return await AutoresearchExec(self).plan_and_implement(
+                        job_id=job_id, trigger_goal_id=trigger_goal_id
+                    )
             handler = getattr(self, f"_do_{builtin}", None)
             if handler is None:
                 return BuiltinResult(status="error", detail=f"unknown builtin: {builtin}")
@@ -840,26 +881,38 @@ class RailBuiltinExecutor:
         Requires transfer evidence (recorded source path or diagnosable dump),
         not a bare `wave_slices` seed. Never short-path after a prior
         architecture attempt (retry must spawn a normal planner).
+
+        Single diagnose pass (the previous spelling diagnosed twice — once
+        inside `is_wave_plan_ready` and once for the source check — with no
+        mutation in between).
         """
         state = self._jobs.get(job_id)
         if state is None:
             return False
         if self._has_architecture_annotation(job_id):
             return False
-        if not self.is_wave_plan_ready(job_id):
-            return False
-        if state.wave_plan_source_path:
+        if state.wave_slices and state.wave_plan_source_path:
+            # Applied seeds with a recorded transfer source — no scan needed.
             return True
         diagnosed = self._diagnose_job_wave_plan(state)
-        return diagnosed.plan is not None and bool(diagnosed.source_path)
+        if state.wave_slices:
+            return diagnosed.plan is not None and bool(diagnosed.source_path)
+        # No applied seeds: a usable plan must be diagnosable.
+        if diagnosed.plan is None:
+            return False
+        return bool(state.wave_plan_source_path or diagnosed.source_path)
 
     async def _plan_milestones_verify_existing(self, *, job_id: str) -> BuiltinResult:
         """Spawn a pending minimal StrangeLoop planner to verify a candidate dump.
 
         Host never auto-completes architecture or spawns makers here — the
         agent must accept (wave_plan_path / inline wave_plan) or rewrite.
+
+        The caller (`invoke`'s plan_milestones path) has just run
+        `ingest_wave_plan`; its early-return on applied seeds makes a second
+        ingest here a no-op, and the candidate check's diagnose pass carries
+        over — both rescans are gone.
         """
-        await self.ingest_wave_plan(job_id)
         state = await self._require(job_id)
 
         diagnosed = self._diagnose_job_wave_plan(state)
@@ -1289,7 +1342,6 @@ class RailBuiltinExecutor:
         resolution = resolve_fanout_slices(
             wave_slices=state.wave_slices,
             decompose_plan=state.decompose_plan,
-            plan=None,
             max_slices=max(
                 state.effective_max_slices(), state.effective_engine_max_parallel_goals()
             ),
@@ -1322,7 +1374,7 @@ class RailBuiltinExecutor:
         arch_ids = self._completed_annotated_ids(state, where=lambda a: "architecture" in a.tags)
 
         repo = _job_workspace(self._ce, job_id)
-        if state.worktrees_enabled and repo is not None and _is_git_repo(repo):
+        if self._worktree_support(state, repo):
             if not state.base_branch:
                 state.base_branch = worktree_ops.detect_base_branch(repo)
             if not state.job_branch:
@@ -1356,7 +1408,7 @@ class RailBuiltinExecutor:
             slug = slug.strip("-") or f"slice-{len(created) + 1}"
             maker_ws: str | None = str(repo) if repo else None
             branch = f"job/{job_id[:8]}/{slug}"
-            if state.worktrees_enabled and repo is not None and _is_git_repo(repo):
+            if self._worktree_support(state, repo):
                 wt = repo / ".soothe" / "worktrees" / slug
                 start = state.job_branch or "HEAD"
                 ensured_wt = worktree_ops.ensure_worktree(
@@ -1700,7 +1752,7 @@ class RailBuiltinExecutor:
         if not state.job_branch:
             state.job_branch = RailJobState.default_job_branch(job_id)
         branch = f"job/{job_id[:8]}/{slug}-retry"
-        if state.worktrees_enabled and repo is not None and _is_git_repo(repo):
+        if self._worktree_support(state, repo):
             if not state.base_branch:
                 state.base_branch = worktree_ops.detect_base_branch(repo)
             worktree_ops.ensure_job_branch(
@@ -2029,7 +2081,7 @@ class RailBuiltinExecutor:
         branch = ann.branch_id
         merge_detail = "no-git merge skipped"
 
-        if state.worktrees_enabled and repo is not None and _is_git_repo(repo) and branch:
+        if self._worktree_support(state, repo) and branch:
             if not state.base_branch:
                 state.base_branch = worktree_ops.detect_base_branch(repo)
             if not state.job_branch:
@@ -2085,12 +2137,9 @@ class RailBuiltinExecutor:
         # the rail-declared worktree lifecycle policy (worktrees.recycle_on_merge)
         # and the global agent.rail.lifecycle_worktree_recycle_enabled off-switch.
         if (
-            state.worktrees_enabled
-            and state.worktree_recycle_on_merge
-            and self._global_worktree_recycle_enabled()
+            self._worktree_support(state, repo)
+            and self._recycle_allowed(state, on="merge")
             and maker.workspace
-            and repo is not None
-            and _is_git_repo(repo)
         ):
             maker_wt_path = Path(maker.workspace)
             if maker_wt_path.is_dir() and ".soothe" in Path(maker.workspace).parts:
@@ -2309,13 +2358,7 @@ class RailBuiltinExecutor:
         # (worktrees.recycle_on_complete) and the global
         # agent.rail.lifecycle_worktree_recycle_enabled off-switch.
         repo = _job_workspace(self._ce, job_id)
-        if (
-            state.worktrees_enabled
-            and state.worktree_recycle_on_complete
-            and self._global_worktree_recycle_enabled()
-            and repo is not None
-            and _is_git_repo(repo)
-        ):
+        if self._worktree_support(state, repo) and self._recycle_allowed(state, on="complete"):
             try:
                 recycled = worktree_ops.recycle_job_worktrees(repo, job_id=job_id)
                 if recycled:

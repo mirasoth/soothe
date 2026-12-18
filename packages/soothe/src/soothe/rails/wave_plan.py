@@ -36,6 +36,14 @@ from pydantic import (
     model_validator,
 )
 
+from soothe.rails.budgets import (
+    MAX_SLICES_MAX,
+    MAX_SLICES_MIN,
+    MAX_WAVES_MIN,
+    SCOUT_COUNT_MAX,
+    SCOUT_COUNT_MIN,
+)
+
 logger = logging.getLogger(__name__)
 
 # Hard cut: removed pre-Slice fan-out wire keys (no dual-read).
@@ -103,12 +111,12 @@ class WavePlan(BaseModel):
 
     wave_slices: list[str] = Field(default_factory=list)
     slices: list[WavePlanSlice] = Field(default_factory=list)
-    scout_count: int | None = Field(default=None, ge=1, le=32)
-    max_slices: int | None = Field(default=None, ge=1, le=64)
+    scout_count: int | None = Field(default=None, ge=SCOUT_COUNT_MIN, le=SCOUT_COUNT_MAX)
+    max_slices: int | None = Field(default=None, ge=MAX_SLICES_MIN, le=MAX_SLICES_MAX)
     max_waves: int | None = Field(
         default=None,
-        ge=1,
-        le=64,
+        ge=MAX_WAVES_MIN,
+        le=MAX_SLICES_MAX,
         description="Expansion budget alias for max_slices (accepted on ingest)",
     )
     independence: str | None = None
@@ -769,12 +777,17 @@ def resolve_fanout_slices(
     *,
     wave_slices: list[str] | None,
     decompose_plan: list[dict[str, Any]] | None,
-    plan: WavePlan | None,
     max_slices: int,
     require_plan: bool = True,
 ) -> FanoutResolution:
-    """Resolve maker slice ids from CE/rail state only (+ engine clamp)."""
-    source: Literal["decompose_plan", "wave_slices", "wave_plan", "missing_plan"]
+    """Resolve maker slice ids from CE/rail state only (+ engine clamp).
+
+    The `wave_plan` source branch of the resolution ladder is unreachable in
+    production (the sole caller passes the applied-state view; a validated
+    WavePlan always lands in `wave_slices` via ingest first) — the dead
+    `plan` parameter and its branch were removed.
+    """
+    source: Literal["decompose_plan", "wave_slices", "missing_plan"]
     raw: list[str]
 
     if decompose_plan:
@@ -786,9 +799,6 @@ def resolve_fanout_slices(
     elif wave_slices:
         raw = list(wave_slices)
         source = "wave_slices"
-    elif plan is not None and plan.resolved_slice_ids():
-        raw = plan.resolved_slice_ids()
-        source = "wave_plan"
     else:
         detail = (
             "LLM wave plan required but missing or empty; "
@@ -813,7 +823,7 @@ def resolve_fanout_slices(
                 slices=[],
                 source="missing_plan",
                 clamped_from=clamped_from,
-                plan=plan if source == "wave_plan" else None,
+                plan=None,
                 detail=detail,
             )
         return FanoutResolution(
@@ -828,7 +838,7 @@ def resolve_fanout_slices(
         slices=clamped,
         source=source,
         clamped_from=clamped_from,
-        plan=plan if source == "wave_plan" else None,
+        plan=None,
         detail="",
     )
 

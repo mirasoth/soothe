@@ -125,6 +125,26 @@ class PceMonitor:
         finally:
             self._pass_in_flight = False
 
+    def _escalation_reason(
+        self, goal_id: str, verdict: PceVerdict | None, *, boundary: bool
+    ) -> str | None:
+        """Pure escalation ladder: why an LLM verdict call is needed.
+
+        Single named decision (previously an inline three-branch ladder the
+        reader had to replay): "boundary" (the gate is about to read
+        signals), "no_verdict" (typesafe returned nothing), "kind_changed"
+        (the verdict flipped since the last pass) — or `None` when the
+        typesafe verdict stands.
+        """
+        if boundary:
+            return "boundary"
+        if verdict is None:
+            return "no_verdict"
+        last_kind = self._last_kinds_per_goal.get(goal_id)
+        if last_kind is not None and last_kind != verdict.kind:
+            return "kind_changed"
+        return None
+
     async def _maybe_pass_inner(self, events: list[PceEvent]) -> None:
         now = time.monotonic()
         if now - self._last_pass_monotonic < float(self._cfg.min_pass_interval_s):
@@ -150,10 +170,10 @@ class PceMonitor:
             return
 
         boundary = any(e.kind in BOUNDARY_EVENT_KINDS for e in events)
+        # Boundary latency: the gate is about to read signals, so go straight
+        # to the LLM first; fall back to typesafe when it fails.
         verdict: PceVerdict | None = None
         if boundary:
-            # Boundary latency: the gate is about to read signals, so go
-            # straight to the LLM; fall back to typesafe when it fails.
             verdict = await self._escalate(goal, snapshot)
         if verdict is None:
             try:
@@ -165,12 +185,12 @@ class PceMonitor:
                 self._last_fingerprints[goal.id] = state_fp
                 self._last_pass_monotonic = now
                 return
-        if verdict is not None and not boundary:
-            last_kind = self._last_kinds_per_goal.get(goal.id)
-            if last_kind is not None and last_kind != verdict.kind:
-                verdict = await self._escalate(goal, snapshot) or verdict
-        elif verdict is None:
-            verdict = await self._escalate(goal, snapshot)
+        # The pure ladder decides once, on the post-typesafe verdict:
+        # "boundary" already escalated above (its typesafe fallback stands),
+        # "no_verdict" / "kind_changed" escalate here.
+        reason = self._escalation_reason(goal.id, verdict, boundary=boundary)
+        if reason is not None and reason != "boundary":
+            verdict = await self._escalate(goal, snapshot) or verdict
         if verdict is None:
             # No usable verdict — record nothing, do not block.
             self._last_fingerprints[goal.id] = state_fp

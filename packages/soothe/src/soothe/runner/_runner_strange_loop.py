@@ -589,6 +589,26 @@ def _step_completed_ui_summary(event_data: dict[str, Any]) -> str:
     return summary[:100]
 
 
+def _wired_subagent_fields(payload: dict[str, Any]) -> dict[str, Any]:
+    """Shared identification-field extraction for the wired-subagent event family."""
+    return {
+        "subagent": str(payload.get("subagent") or ""),
+        "invocation_id": str(payload.get("invocation_id") or ""),
+        "step_id": str(payload.get("step_id") or ""),
+    }
+
+
+# Plan-phase wire events → the user-facing status label (single table for the
+# four token-bearing plan-phase translations; the no-token `refinement_failed`
+# branch stays separate).
+_PLAN_PHASE_LABELS: dict[str, str] = {
+    "plan_synthesis_started": "Synthesizing plan",
+    "plan_synthesis_completed": "Plan ready",
+    "plan_refinement_started": "Refining plan",
+    "plan_refinement_completed": "Refined plan ready",
+}
+
+
 def coerce_plan_phase_tokens(event_data: dict[str, Any]) -> int:
     """Coerce a plan-phase payload's `total_tokens_used` into a safe int.
 
@@ -1019,11 +1039,10 @@ class StrangeLoopMixin:
 
                 elif event_type == "wired_subagent_started":
                     payload = event_data if isinstance(event_data, dict) else {}
+                    fields = _wired_subagent_fields(payload)
                     yield custom_event(
                         WiredSubagentStartedEvent(
-                            subagent=str(payload.get("subagent") or ""),
-                            invocation_id=str(payload.get("invocation_id") or ""),
-                            step_id=str(payload.get("step_id") or ""),
+                            **fields,
                             description=str(payload.get("description") or ""),
                         ).to_dict()
                     )
@@ -1032,9 +1051,7 @@ class StrangeLoopMixin:
                     payload = event_data if isinstance(event_data, dict) else {}
                     yield custom_event(
                         WiredSubagentCompletedEvent(
-                            subagent=str(payload.get("subagent") or ""),
-                            invocation_id=str(payload.get("invocation_id") or ""),
-                            step_id=str(payload.get("step_id") or ""),
+                            **_wired_subagent_fields(payload),
                             duration_ms=int(payload.get("duration_ms") or 0),
                             summary=str(payload.get("summary") or "Done"),
                         ).to_dict()
@@ -1044,9 +1061,7 @@ class StrangeLoopMixin:
                     payload = event_data if isinstance(event_data, dict) else {}
                     yield custom_event(
                         WiredSubagentFailedEvent(
-                            subagent=str(payload.get("subagent") or ""),
-                            invocation_id=str(payload.get("invocation_id") or ""),
-                            step_id=str(payload.get("step_id") or ""),
+                            **_wired_subagent_fields(payload),
                             duration_ms=int(payload.get("duration_ms") or 0),
                             summary=str(payload.get("summary") or "Failed"),
                             error=str(payload.get("error") or ""),
@@ -1057,48 +1072,16 @@ class StrangeLoopMixin:
                     payload = event_data if isinstance(event_data, dict) else {}
                     yield custom_event(
                         WiredSubagentCancelledEvent(
-                            subagent=str(payload.get("subagent") or ""),
-                            invocation_id=str(payload.get("invocation_id") or ""),
-                            step_id=str(payload.get("step_id") or ""),
+                            **_wired_subagent_fields(payload),
                             duration_ms=int(payload.get("duration_ms") or 0),
                             summary=str(payload.get("summary") or "Cancelled"),
                         ).to_dict()
                     )
 
-                elif event_type == "plan_synthesis_started":
+                elif event_type in _PLAN_PHASE_LABELS:
                     yield custom_event(
                         StrangeLoopPlanPhaseStatusEvent(
-                            label="Synthesizing plan",
-                            total_tokens_used=coerce_plan_phase_tokens(event_data),
-                            token_usage_source=str(event_data.get("token_usage_source") or ""),
-                            token_usage=token_usage_accumulator.snapshot(),
-                        ).to_dict()
-                    )
-
-                elif event_type == "plan_synthesis_completed":
-                    yield custom_event(
-                        StrangeLoopPlanPhaseStatusEvent(
-                            label="Plan ready",
-                            total_tokens_used=coerce_plan_phase_tokens(event_data),
-                            token_usage_source=str(event_data.get("token_usage_source") or ""),
-                            token_usage=token_usage_accumulator.snapshot(),
-                        ).to_dict()
-                    )
-
-                elif event_type == "plan_refinement_started":
-                    yield custom_event(
-                        StrangeLoopPlanPhaseStatusEvent(
-                            label="Refining plan",
-                            total_tokens_used=coerce_plan_phase_tokens(event_data),
-                            token_usage_source=str(event_data.get("token_usage_source") or ""),
-                            token_usage=token_usage_accumulator.snapshot(),
-                        ).to_dict()
-                    )
-
-                elif event_type == "plan_refinement_completed":
-                    yield custom_event(
-                        StrangeLoopPlanPhaseStatusEvent(
-                            label="Refined plan ready",
+                            label=_PLAN_PHASE_LABELS[event_type],
                             total_tokens_used=coerce_plan_phase_tokens(event_data),
                             token_usage_source=str(event_data.get("token_usage_source") or ""),
                             token_usage=token_usage_accumulator.snapshot(),

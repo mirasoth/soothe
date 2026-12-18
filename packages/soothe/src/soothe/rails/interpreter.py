@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from soothe.rails.budgets import ENGINE_PARALLEL_DEFAULT, SCOUT_COUNT_DEFAULT
 from soothe.rails.builtins_exec import (
     BuiltinResult,
     RailBuiltinExecutor,
@@ -151,14 +152,18 @@ class LoopRailInterpreter:
         fanout = dict(rail.fanout or {})
         wt_policy = dict(rail.worktrees or {})
         verb_overrides = dict(rail.verbs or {})
-        budget = int(engine_max_parallel_goals) if engine_max_parallel_goals is not None else 32
+        budget = (
+            int(engine_max_parallel_goals)
+            if engine_max_parallel_goals is not None
+            else ENGINE_PARALLEL_DEFAULT
+        )
         # Worktree lifecycle policy from rail YAML ``worktrees:`` (defaults True).
         wt_enabled = bool(wt_policy.get("enabled", True))
         wt_recycle_merge = bool(wt_policy.get("recycle_on_merge", True))
         wt_recycle_complete = bool(wt_policy.get("recycle_on_complete", True))
         # Fan-out / wave fields only when the rail declares ``fanout:``.
         if fanout:
-            scout = int(fanout["scout_count"]) if "scout_count" in fanout else 2
+            scout = int(fanout["scout_count"]) if "scout_count" in fanout else SCOUT_COUNT_DEFAULT
             max_slices = int(fanout["max_slices"]) if "max_slices" in fanout else 3
             require_plan = bool(fanout.get("require_plan", False))
             state = RailJobState(
