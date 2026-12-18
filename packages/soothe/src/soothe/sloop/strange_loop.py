@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from soothe_nano.utils.text_preview import log_preview
@@ -156,6 +157,49 @@ async def _latest_prior_goal_description(ce_instance: Any, *, loop_id: str) -> s
         reverse=True,
     )
     return str(candidates[0].description).strip()
+
+
+@dataclass(frozen=True, slots=True)
+class _GoalSubmission:
+    """The slash-skill normalization segment's outputs (one object, not six locals)."""
+
+    execution_goal: str
+    goal_user_submission: str | None
+    skill_context: str | None
+    slash_invoked_skill_name: str | None
+    slash_invoked_skill_body: str | None
+    preferred_subagent: str | None
+    routing_classification: Any | None
+
+
+@dataclass(frozen=True, slots=True)
+class _RecoveryOutcome:
+    """The recovery segment's outputs: classified checkpoint + goal cursor."""
+
+    checkpoint: Any
+    goal_record: Any
+    iteration: int
+    recovery_valid_resume: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _LoopStateAssembly:
+    """The LoopState-assembly segment's outputs plus its resume decisions."""
+
+    state: Any
+    interrupt_resume_in_place: bool
+    force_continue_loop: bool
+    continue_loop_mode: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _CeBinding:
+    """The CE-lifecycle segment's outputs: engine, goal, plan manager, backend."""
+
+    ce_instance: Any
+    ce_goal: Any
+    plan_manager: Any
+    persistence_backend: str
 
 
 class StrangeLoop:
@@ -422,6 +466,606 @@ class StrangeLoop:
             next_action="I need to stop here before completion.",
         )
 
+    def _parse_goal_submission(
+        self,
+        goal: str,
+        *,
+        workspace: str | None,
+        preferred_subagent: str | None,
+        routing_classification: Any | None,
+        clarification_answer: bool,
+    ) -> _GoalSubmission:
+        """Segment 1 of `run_with_progress`: parse and normalize the goal line.
+
+        Expands a `/skill` submission (targeted mirror sync, skill context,
+        execution-goal rewrite) and drops specialist routing hints a skill
+        submission owns. A clarification-answer turn carries no goal text:
+        the original goal is restored from CE later (segment 4).
+        """
+        from soothe_nano.skills.catalog import SkillCatalog, SlashSkillLine
+        from soothe_nano.skills.workspace_sync import WorkspaceSkillMirror
+        from soothe_nano.workspace.workspace_paths import WorkspacePaths
+
+        goal_user_submission: str | None = None
+        skill_context: str | None = None
+        slash_invoked_skill_name: str | None = None
+        slash_invoked_skill_body: str | None = None
+        # Clarification answers are resume payloads only — never the turn goal
+        # text. The original planning goal is restored from CE after load.
+        execution_goal = "" if clarification_answer else goal
+
+        # Targeted skill sync - only sync the addressed skill
+        parsed_skill = None if clarification_answer else SlashSkillLine.parse(goal)
+        if workspace and WorkspacePaths.from_config(self.config).virtual_mode:
+            if parsed_skill is not None:
+                skill_name = parsed_skill[0]
+                WorkspaceSkillMirror(self.config, workspace).sync_specific(skill_name)
+            # If no skill addressed, skip sync (skills are synced on-demand via middleware)
+
+        skill_env = (
+            None
+            if clarification_answer
+            else SkillCatalog(
+                self.config,
+                workspace=str(workspace) if workspace else None,
+            ).try_expand_slash_line(goal)
+        )
+        if skill_env is not None:
+            goal_user_submission = goal
+            skill_context = skill_env.skill_context or None
+            # state.goal carries only user instruction; body goes via <SKILL_REFERENCE>
+            user_args = parsed_skill[1] if parsed_skill else ""
+            execution_goal = (
+                user_args.strip()
+                if user_args.strip()
+                else f"Execute skill: {parsed_skill[0] if parsed_skill else 'unknown'}"
+            )
+            slash_invoked_skill_name = parsed_skill[0] if parsed_skill else None
+            slash_invoked_skill_body = skill_env.skill_context
+        elif parsed_skill is not None:
+            logger.warning(
+                "[StrangeLoop] /skill: user line did not expand (missing skill on this host "
+                "or unreadable SKILL.md); CoreAgent will see the raw line: %s",
+                log_preview(goal, 120),
+            )
+
+        # A `/skill:` submission owns execution: the skill body drives CoreAgent,
+        # so drop any specialist routing hint before it reaches loop state,
+        # routing, or the runtime context.
+        if parsed_skill is not None and (preferred_subagent or routing_classification):
+            logger.info(
+                "[Intent] Slash skill submitted; ignoring specialist routing hint (%s)",
+                preferred_subagent,
+            )
+            preferred_subagent = None
+            routing_classification = None
+
+        return _GoalSubmission(
+            execution_goal=execution_goal,
+            goal_user_submission=goal_user_submission,
+            skill_context=skill_context,
+            slash_invoked_skill_name=slash_invoked_skill_name,
+            slash_invoked_skill_body=slash_invoked_skill_body,
+            preferred_subagent=preferred_subagent,
+            routing_classification=routing_classification,
+        )
+
+    async def _recover_goal_run(
+        self,
+        state_manager: StrangeLoopStateManager,
+        main_thread_id: str,
+        execution_goal: str,
+        *,
+        goal: str,
+        goal_user_submission: str | None,
+        max_iterations: int,
+        resume_interrupted: bool,
+        clarification_answer: bool,
+    ) -> _RecoveryOutcome:
+        """Segment 2 of `run_with_progress`: the checkpoint recovery state machine.
+
+        Loads the loop checkpoint and classifies the turn into one of:
+        in-place recovery (running), interrupted-goal resume (idle),
+        clarification-answer parked-goal reuse, or a fresh goal. Mutates
+        nothing outside the state manager.
+        """
+        checkpoint: Any = None
+        goal_record: Any = None
+        iteration = 0
+        recovery_valid_resume = False
+        checkpoint = await state_manager.load()
+
+        # Try to recover from checkpoint (RFC-216: loop-scoped).
+
+        if checkpoint is not None:
+            checkpoint_normalized = False
+            if checkpoint.current_thread_id != main_thread_id:
+                checkpoint.current_thread_id = main_thread_id
+                checkpoint_normalized = True
+            if checkpoint_normalized:
+                await state_manager.save(checkpoint)
+                logger.info(
+                    "Normalized checkpoint thread identity to loop_id: loop=%s current_thread_id=%s",
+                    state_manager.loop_id,
+                    main_thread_id,
+                )
+        # valid resume of a running checkpoint (structural plan-bootstrap guard)
+        recovery_valid_resume = False
+        goal_record = None
+        iteration = 0
+
+        if checkpoint and checkpoint.status == STATUS_RUNNING:
+            current_goal_index = checkpoint.current_goal_index
+            if 0 <= current_goal_index < len(checkpoint.goal_history):
+                goal_record = checkpoint.goal_history[current_goal_index]
+                exec_cp = checkpoint.execution_checkpoint or {}
+                iteration = int(exec_cp.get("iteration") or 0)
+                recovery_valid_resume = True
+                logger.info(
+                    "Recovering from checkpoint at iteration %d (goal: %s)",
+                    iteration,
+                    goal_record.goal_id,
+                )
+            elif checkpoint.goal_history and any(
+                g.status in (STATUS_COMPLETED, STATUS_FAILED, STATUS_CANCELLED)
+                for g in checkpoint.goal_history
+            ):
+                # RFC-225: daemon's pre-query metadata write can clobber `status`
+                # from "idle" back to "running" while `current_goal_index` stays
+                # at -1 (left by finalize_goal). Goal history still holds prior
+                # completed goals — treat as idle continuation: append a new goal,
+                # seed from prior, preserve history.
+                logger.info(
+                    "Checkpoint status=running but current_goal_index=%d with %d prior goal(s); "
+                    "treating as idle continuation (loop=%s)",
+                    current_goal_index,
+                    len(checkpoint.goal_history),
+                    state_manager.loop_id,
+                )
+                # Restore the logical "idle" status before calling start_new_goal
+                # (which refuses to start a goal when status=="running").
+                checkpoint.status = STATUS_IDLE
+                checkpoint.current_thread_id = main_thread_id
+                goal_record = state_manager.start_new_goal(execution_goal, max_iterations)
+                # RFC-624 Phase 4 Step 3: seeding removed — CE ledger spans all goals
+                await state_manager.begin_goal(checkpoint, goal_record)
+                iteration = 0
+                recovery_valid_resume = False
+            else:
+                logger.warning(
+                    "Checkpoint has invalid goal index %d (history length: %d), re-initializing",
+                    current_goal_index,
+                    len(checkpoint.goal_history),
+                )
+                checkpoint = await state_manager.initialize(main_thread_id, max_iterations)
+                goal_record = state_manager.start_new_goal(execution_goal, max_iterations)
+                await state_manager.begin_goal(checkpoint, goal_record)
+                iteration = 0
+                recovery_valid_resume = False
+
+        elif checkpoint and checkpoint.status == STATUS_IDLE:
+            checkpoint.current_thread_id = main_thread_id
+            user_line_early = resolve_submission_line(goal_user_submission, goal)
+            # After cancel, interrupt touch may leave status=idle while the
+            # StrangeLoop goal index entry is still running. Resume that goal in place
+            # when the user sends retry/continue/resume instead of start_new_goal("retry").
+            if (
+                not resume_interrupted
+                and not clarification_answer
+                and has_resumable_interrupted_goal(checkpoint)
+                and is_loop_control_signal(user_line_early)
+            ):
+                goal_record = checkpoint.goal_history[checkpoint.current_goal_index]
+                if goal_record.status in (STATUS_CANCELLED, STATUS_INTERRUPTED):
+                    # Re-activate a cancelled (hard kill) or interrupted
+                    # (user cancel via mark_goal_interrupted) goal so the
+                    # loop resumes in place from the persisted iteration
+                    # cursor rather than starting a fresh goal.
+                    await state_manager.reactivate_goal(checkpoint, goal_record)
+                exec_cp = checkpoint.execution_checkpoint or {}
+                iteration = int(exec_cp.get("iteration") or 0)
+                recovery_valid_resume = True
+                logger.info(
+                    "Resuming interrupted goal after idle touch: loop=%s goal=%s iter=%d",
+                    state_manager.loop_id,
+                    goal_record.goal_id,
+                    iteration,
+                )
+            elif clarification_answer and has_parked_goal_record(checkpoint):
+                # A clarification answer resumes the parked goal in place —
+                # never mint a new goal record. The relay inbox entry and
+                # the scratch projection are tagged with the parked goal's
+                # id; a new record (…_goal_1) changes the id and the relay's
+                # stale-goal filters drop the parked clarification + scratch
+                # on hydration, leaving execute without a decision
+                # (goal_id discontinuity across clarification resume).
+                goal_record = checkpoint.goal_history[checkpoint.current_goal_index]
+                await state_manager.reactivate_goal(checkpoint, goal_record)
+                exec_cp = checkpoint.execution_checkpoint or {}
+                iteration = int(exec_cp.get("iteration") or 0)
+                recovery_valid_resume = True
+                logger.info(
+                    "Clarification resume reuses parked goal in place: loop=%s goal=%s iter=%d",
+                    state_manager.loop_id,
+                    goal_record.goal_id,
+                    iteration,
+                )
+            else:
+                goal_record = state_manager.start_new_goal(execution_goal, max_iterations)
+                # RFC-624 Phase 4 Step 3: seeding removed — CE ledger spans all goals
+                # via ce.load() which restores prior DAG + ledger state.
+                await state_manager.begin_goal(checkpoint, goal_record)
+                iteration = 0
+                logger.info(
+                    "continued loop %s: new goal id=%s idx=%d",
+                    state_manager.loop_id,
+                    goal_record.goal_id,
+                    checkpoint.current_goal_index,
+                )
+
+        else:
+            if checkpoint is not None:
+                logger.info(
+                    "Starting fresh StrangeLoop checkpoint (prior status=%s loop_id=%s)",
+                    checkpoint.status,
+                    state_manager.loop_id,
+                )
+            checkpoint = await state_manager.initialize(main_thread_id, max_iterations)
+            goal_record = state_manager.start_new_goal(execution_goal, max_iterations)
+
+            logger.debug(
+                "created goal: id=%s idx=%d obj=%d",
+                goal_record.goal_id,
+                len(checkpoint.goal_history),
+                id(goal_record),
+            )
+
+            await state_manager.begin_goal(checkpoint, goal_record)
+        return _RecoveryOutcome(
+            checkpoint=checkpoint,
+            goal_record=goal_record,
+            iteration=iteration,
+            recovery_valid_resume=recovery_valid_resume,
+        )
+
+    async def _assemble_loop_state(
+        self,
+        *,
+        goal: str,
+        execution_goal: str,
+        goal_user_submission: str | None,
+        skill_context: str | None,
+        slash_invoked_skill_name: str | None,
+        slash_invoked_skill_body: str | None,
+        workspace: str | None,
+        max_iterations: int,
+        routing_classification: Any | None,
+        approved_plan_path: str | None,
+        resume_interrupted: bool,
+        clarification_answer: bool,
+        checkpoint: Any,
+        goal_record: Any,
+        iteration: int,
+        recovery_valid_resume: bool,
+        main_thread_id: str,
+        state_manager: StrangeLoopStateManager,
+    ) -> _LoopStateAssembly:
+        """Segment 3 of `run_with_progress`: LoopState assembly.
+
+        Decides interrupt-resume-in-place vs fresh-goal bootstrap from the
+        submission line, assembles the `LoopState` (working memory, logs,
+        resume-topic persistence), and derives `continue_loop_mode`.
+        """
+        user_submission_line = resolve_submission_line(goal_user_submission, goal)
+        # Interrupt-resume keywords resume the same goal in place. Idle-loop
+        # continue keywords (without recovery) still bootstrap a new goal.
+        interrupt_resume_in_place = (
+            (not resume_interrupted)
+            and recovery_valid_resume
+            and is_loop_control_signal(user_submission_line)
+        )
+        force_continue_loop = (
+            (not resume_interrupted)
+            and is_continue_keyword(user_submission_line)
+            and not interrupt_resume_in_place
+        )
+        if interrupt_resume_in_place and goal_record is not None:
+            if goal_record.status == STATUS_CANCELLED:
+                if checkpoint is not None:
+                    await state_manager.reactivate_goal(checkpoint, goal_record)
+            logger.info(
+                "[Goal] interrupt resume in place (goal=%s iter=%d signal=%s)",
+                goal_record.goal_id,
+                iteration,
+                log_preview(user_submission_line, 40),
+            )
+
+        # RFC-225: continue_loop when prior goal(s) exist beside the active one.
+        continue_loop_mode = len(checkpoint.goal_history) >= 2
+
+        state = LoopState(
+            goal=execution_goal,
+            goal_user_submission=goal_user_submission,
+            skill_context=skill_context,
+            slash_invoked_skill_name=slash_invoked_skill_name,
+            slash_invoked_skill_body=slash_invoked_skill_body,
+            thread_id=main_thread_id,
+            workspace=workspace,
+            iteration=iteration,  # Use recovered or initial iteration
+            max_iterations=max_iterations,
+            routing_classification=routing_classification,
+            loop_messages=[],  # RFC-624 Phase 4 Stage 2: CE ledger spans all goals
+            approved_plan_path=approved_plan_path,
+        )
+
+        # RFC-225: propagate continue_loop_mode onto LoopState for executor wiring
+        state.continue_loop = continue_loop_mode
+
+        wm_cfg = self.config.agent.loop.working_memory
+        if wm_cfg.enabled:
+            state.working_memory = LoopWorkingMemory(
+                thread_id=main_thread_id,
+                max_inline_chars=wm_cfg.max_inline_chars,
+                max_entry_chars_before_spill=wm_cfg.max_entry_chars_before_spill,
+            )
+
+        if clarification_answer:
+            logger.info(
+                "[Goal] clarification resume (max_iterations=%d, iteration=%d, "
+                "continue_loop=%s); restoring original goal from CE",
+                max_iterations,
+                state.iteration,
+                continue_loop_mode,
+            )
+        else:
+            logger.info(
+                "[Goal] %s (max_iterations=%d, iteration=%d, continue_loop=%s)",
+                log_preview(execution_goal, 80),
+                max_iterations,
+                state.iteration,
+                continue_loop_mode,
+            )
+
+        from soothe.sloop.state.resume_topic import schedule_resume_topic_persistence
+        from soothe.sloop.utils.goal_text import resolve_user_request
+
+        if not clarification_answer:
+            schedule_resume_topic_persistence(
+                config=self.config,
+                loop_id=state_manager.loop_id,
+                goal_text=resolve_user_request(state),
+                is_first_loop_goal=checkpoint.total_goals_completed == 0,
+            )
+
+        return _LoopStateAssembly(
+            state=state,
+            interrupt_resume_in_place=interrupt_resume_in_place,
+            force_continue_loop=force_continue_loop,
+            continue_loop_mode=continue_loop_mode,
+        )
+
+    async def _ensure_context_engine(
+        self,
+        *,
+        state: Any,
+        emit: Any,
+        checkpoint: Any,
+        state_manager: StrangeLoopStateManager,
+        execution_goal: str,
+        clarification_answer: bool,
+        clarification_answers: list[str] | None,
+        force_continue_loop: bool,
+        interrupt_resume_in_place: bool,
+        recovery_valid_resume: bool,
+        resume_interrupted: bool,
+        max_iterations: int,
+    ) -> _CeBinding:
+        """Segment 4 of `run_with_progress`: CE lifecycle + goal restore-or-create.
+
+        Loads (or reuses) the loop-scoped ContextEngine, reconciles the goal
+        index, restores the CE goal for clarification/interrupt resumes, or
+        creates one from the planning goal — then binds CE to the LoopState
+        and wraps the step plan manager. The pre-graph CE save and the
+        "ContextEngine active" log close the segment.
+        """
+        plan_manager: Any
+
+        plan_manager: Any
+
+        # RFC-624 Phase 4: ContextEngine is always active
+        from soothe.context import StepPlanManagerAdapter
+        from soothe.context.engine import ContextEngine as _ContextEngine
+        from soothe.context.store_factory import (
+            resolve_context_engine_persistence,
+        )
+
+        persistence_backend = self.config.persistence.default_backend
+
+        persistence = resolve_context_engine_persistence(
+            self.config,
+            state_manager.loop_id,
+        )
+
+        # RFC-624 Phase 4: Loop-scoped CE lifecycle. Create once per
+        # loop_id, persist across goals. On subsequent calls, reuse the
+        # existing instance, load prior DAG, and add a new goal.
+        if self._ce is None:
+            self._ce = _ContextEngine(persistence=persistence)
+
+        exec_ledger_cfg = self.config.agent.loop.execute_prompt_ledger
+        self._ce.execute_ai_ledger_max_tokens = exec_ledger_cfg.execute_ai_ledger_max_tokens
+        self._ce.ledger.max_archived_entries = self.config.agent.loop.ledger_max_archived_entries
+
+        ce_instance = self._ce
+
+        loaded = await ce_instance.load()
+
+        if isinstance(loaded, Exception):
+            logger.warning("[CE] load() failed: %s", loaded, exc_info=True)
+            loaded = False
+        if loaded:
+            logger.info(
+                "ContextEngine loaded prior state (goals=%d, backend=%s)",
+                len(ce_instance.get_all_goals()),
+                persistence_backend,
+            )
+            # RFC-SDK-003 §6: reconcile checkpoint goal index status from
+            # CE as the sole source of truth. CE GoalNode.status is
+            # authoritative; GoalIndexEntry.status is a derived cache.
+            # Persist the corrected cache so a consumer reading the
+            # checkpoint directly (history/recovery) sees the same value.
+            if _reconcile_goal_index_from_ce(checkpoint, ce_instance):
+                await state_manager.save(checkpoint, include_goal_history=True)
+
+        if force_continue_loop and loaded:
+            for prior in ce_instance.get_all_goals():
+                if prior.status == "active":
+                    await ce_instance.cancel_goal(prior.id, reason="continue_keyword")
+            await ce_instance.save()
+
+        from soothe.sloop.utils.goal_text import (
+            apply_clarification_resume_goal_text,
+            resolve_clarification_resume_ce_goal,
+            resolve_interrupt_resume_ce_goal,
+            resolve_planning_goal,
+        )
+
+        ce_goal: Any = None
+        if clarification_answer:
+            ce_goal = resolve_clarification_resume_ce_goal(
+                ce_instance, loop_id=state_manager.loop_id
+            )
+            if ce_goal is not None:
+                original = apply_clarification_resume_goal_text(state, ce_goal)
+                goal_status = getattr(ce_goal, "status", None)
+                if goal_status == STATUS_AWAITING_CLARIFICATION:
+                    # The goal was parked for user input (plan-mode review /
+                    # ask_user). Transition it back to `pending` so the
+                    # graph can re-activate it via `activate_goal`. This
+                    # happens when a worker crashed/restarted while the
+                    # goal was parked — the CE persisted the
+                    # `awaiting_clarification` status, and the
+                    # clarification-resume turn must unpark it.
+                    await ce_instance.answer_clarification(
+                        ce_goal.id, answers=tuple(clarification_answers or [])
+                    )
+                    await ce_instance.activate_goal(ce_goal.id, loop_id=state_manager.loop_id)
+                elif goal_status == "pending":
+                    await ce_instance.activate_goal(ce_goal.id, loop_id=state_manager.loop_id)
+                elif getattr(ce_goal, "assigned_loop_id", None) != state_manager.loop_id:
+                    ce_goal.assigned_loop_id = state_manager.loop_id
+                logger.info(
+                    "[Goal] clarification resume reused CE goal %s: %s",
+                    ce_goal.id,
+                    log_preview(original or "(empty)", 80),
+                )
+                # Surface the restored original goal so the runner
+                # retitles step cards with it instead of the answer text
+                # that drove this turn's input. Internal display event —
+                # the runner consumes it and never forwards it.
+                if (original or "").strip():
+                    await emit("goal_restored", {"goal": original.strip()})
+            else:
+                logger.warning(
+                    "[Goal] clarification resume found no active CE goal for loop=%s; "
+                    "creating a new CE goal from restored state",
+                    state_manager.loop_id,
+                )
+
+        # resume interrupted work on the same CE goal + step DAG.
+        if ce_goal is None and (
+            interrupt_resume_in_place or (recovery_valid_resume and resume_interrupted)
+        ):
+            ce_goal = resolve_interrupt_resume_ce_goal(ce_instance, loop_id=state_manager.loop_id)
+            if ce_goal is not None:
+                try:
+                    await ce_instance.resume_interrupted_goal(
+                        ce_goal.id, loop_id=state_manager.loop_id
+                    )
+                except Exception:
+                    logger.warning(
+                        "[Goal] CE resume_interrupted_goal failed for %s; falling back",
+                        getattr(ce_goal, "id", None),
+                        exc_info=True,
+                    )
+                    ce_goal = None
+                else:
+                    original = apply_clarification_resume_goal_text(state, ce_goal)
+                    _hydrate_previous_plan_from_ce(state, ce_goal)
+                    logger.info(
+                        "[Goal] interrupt resume reused CE goal %s: %s",
+                        ce_goal.id,
+                        log_preview(original or "(empty)", 80),
+                    )
+
+        if ce_goal is None:
+            # IG-812 seed invariant: never create a CE goal with an
+            # empty description. A clarification-answer turn deliberately
+            # carries no goal text (`execution_goal = ""` above) and the
+            # CE restore may find no resumable goal (bf99: the origin
+            # goal completed underneath the pending ask) — in that case
+            # seed from the loop's most recent prior goal so downstream
+            # consumers (decompose / executor / veritas) still see the
+            # original request instead of an empty one.
+            ce_description = resolve_planning_goal(state) or execution_goal
+            if not ce_description:
+                ce_description = await _latest_prior_goal_description(
+                    ce_instance, loop_id=state_manager.loop_id
+                )
+                if ce_description:
+                    logger.info(
+                        "[Goal] seeded CE goal description from the loop's prior goal (loop=%s)",
+                        state_manager.loop_id,
+                    )
+            if not ce_description:
+                logger.error(
+                    "[Goal] creating CE goal with empty description (loop=%s): no "
+                    "planning goal, execution goal, or restorable prior goal — "
+                    "downstream consumers will see an empty original request",
+                    state_manager.loop_id,
+                )
+            ce_goal = await ce_instance.create_goal(
+                ce_description,
+                generating_reasoning="StrangeLoop goal",
+                source="user",
+                max_iterations=max_iterations,
+            )
+            await ce_instance.activate_goal(ce_goal.id, loop_id=state_manager.loop_id)
+
+        # Persist CE before the graph can park on `await_user` (plan review
+        # / ask_user). Without this, clarification resume loads an
+        # empty DAG and fabricates a blank CE goal.
+        try:
+            await ce_instance.save()
+        except Exception:
+            logger.warning(
+                "[CE] save after goal activate failed (loop=%s goal=%s)",
+                state_manager.loop_id,
+                getattr(ce_goal, "id", None),
+                exc_info=True,
+            )
+
+        # RFC-624 Phase 4 Step 3: bind CE to LoopState
+        state.bind_ce(ce_instance, ce_goal.id)
+
+        plan_manager = StepPlanManagerAdapter(
+            subengine=ce_instance.planning.step,
+            goal_id=ce_goal.id,
+        )
+
+        logger.info(
+            "ContextEngine active (goal_id=%s, backend=%s)",
+            ce_goal.id,
+            persistence_backend,
+        )
+
+        return _CeBinding(
+            ce_instance=ce_instance,
+            ce_goal=ce_goal,
+            plan_manager=plan_manager,
+            persistence_backend=persistence_backend,
+        )
+
     async def run_with_progress(
         self,
         goal: str,
@@ -471,62 +1115,20 @@ class StrangeLoop:
         Yields:
             `(event_type, event_data)` tuples for progress updates.
         """
-        from soothe_nano.skills.catalog import SkillCatalog, SlashSkillLine
-        from soothe_nano.skills.workspace_sync import WorkspaceSkillMirror
-        from soothe_nano.workspace.workspace_paths import WorkspacePaths
-
-        goal_user_submission: str | None = None
-        skill_context: str | None = None
-        slash_invoked_skill_name: str | None = None
-        slash_invoked_skill_body: str | None = None
-        # Clarification answers are resume payloads only — never the turn goal text.
-        # Original planning goal is restored from CE after load (below).
-        execution_goal = "" if clarification_answer else goal
-
-        # Targeted skill sync - only sync the addressed skill
-        parsed_skill = None if clarification_answer else SlashSkillLine.parse(goal)
-        if workspace and WorkspacePaths.from_config(self.config).virtual_mode:
-            if parsed_skill is not None:
-                skill_name = parsed_skill[0]
-                WorkspaceSkillMirror(self.config, workspace).sync_specific(skill_name)
-            # If no skill addressed, skip sync (skills are synced on-demand via middleware)
-
-        skill_env = (
-            None
-            if clarification_answer
-            else SkillCatalog(
-                self.config,
-                workspace=str(workspace) if workspace else None,
-            ).try_expand_slash_line(goal)
+        submission = self._parse_goal_submission(
+            goal,
+            workspace=workspace,
+            preferred_subagent=preferred_subagent,
+            routing_classification=routing_classification,
+            clarification_answer=clarification_answer,
         )
-        if skill_env is not None:
-            goal_user_submission = goal
-            skill_context = skill_env.skill_context or None
-            # state.goal carries only user instruction; body goes via <SKILL_REFERENCE>
-            user_args = parsed_skill[1] if parsed_skill else ""
-            execution_goal = (
-                user_args.strip()
-                if user_args.strip()
-                else f"Execute skill: {parsed_skill[0] if parsed_skill else 'unknown'}"
-            )
-            slash_invoked_skill_name = parsed_skill[0] if parsed_skill else None
-            slash_invoked_skill_body = skill_env.skill_context
-        elif parsed_skill is not None:
-            logger.warning(
-                "[StrangeLoop] /skill: user line did not expand (missing skill on this host "
-                "or unreadable SKILL.md); CoreAgent will see the raw line: %s",
-                log_preview(goal, 120),
-            )
-
-        # A `/skill:` submission owns execution: the skill body drives CoreAgent, so drop any
-        # specialist routing hint before it reaches loop state, routing, or the runtime context.
-        if parsed_skill is not None and (preferred_subagent or routing_classification):
-            logger.info(
-                "[Intent] Slash skill submitted; ignoring specialist routing hint (%s)",
-                preferred_subagent,
-            )
-            preferred_subagent = None
-            routing_classification = None
+        goal_user_submission = submission.goal_user_submission
+        skill_context = submission.skill_context
+        slash_invoked_skill_name = submission.slash_invoked_skill_name
+        slash_invoked_skill_body = submission.slash_invoked_skill_body
+        execution_goal = submission.execution_goal
+        preferred_subagent = submission.preferred_subagent
+        routing_classification = submission.routing_classification
 
         # Initialize StrangeLoop state manager (RFC-205, loop_id parameter, config)
         # Pass shared_pool for high-concurrency support
@@ -565,235 +1167,45 @@ class StrangeLoop:
                     loop_id=state_manager.loop_id,
                 )
 
-            checkpoint = await state_manager.load()
-
-            # Try to recover from checkpoint (RFC-216: loop-scoped).
-
-            if checkpoint is not None:
-                checkpoint_normalized = False
-                if checkpoint.current_thread_id != main_thread_id:
-                    checkpoint.current_thread_id = main_thread_id
-                    checkpoint_normalized = True
-                if checkpoint_normalized:
-                    await state_manager.save(checkpoint)
-                    logger.info(
-                        "Normalized checkpoint thread identity to loop_id: loop=%s current_thread_id=%s",
-                        state_manager.loop_id,
-                        main_thread_id,
-                    )
-            # valid resume of a running checkpoint (structural plan-bootstrap guard)
-            recovery_valid_resume = False
-            goal_record = None
-            iteration = 0
-
-            if checkpoint and checkpoint.status == STATUS_RUNNING:
-                current_goal_index = checkpoint.current_goal_index
-                if 0 <= current_goal_index < len(checkpoint.goal_history):
-                    goal_record = checkpoint.goal_history[current_goal_index]
-                    exec_cp = checkpoint.execution_checkpoint or {}
-                    iteration = int(exec_cp.get("iteration") or 0)
-                    recovery_valid_resume = True
-                    logger.info(
-                        "Recovering from checkpoint at iteration %d (goal: %s)",
-                        iteration,
-                        goal_record.goal_id,
-                    )
-                elif checkpoint.goal_history and any(
-                    g.status in (STATUS_COMPLETED, STATUS_FAILED, STATUS_CANCELLED)
-                    for g in checkpoint.goal_history
-                ):
-                    # RFC-225: daemon's pre-query metadata write can clobber `status`
-                    # from "idle" back to "running" while `current_goal_index` stays
-                    # at -1 (left by finalize_goal). Goal history still holds prior
-                    # completed goals — treat as idle continuation: append a new goal,
-                    # seed from prior, preserve history.
-                    logger.info(
-                        "Checkpoint status=running but current_goal_index=%d with %d prior goal(s); "
-                        "treating as idle continuation (loop=%s)",
-                        current_goal_index,
-                        len(checkpoint.goal_history),
-                        state_manager.loop_id,
-                    )
-                    # Restore the logical "idle" status before calling start_new_goal
-                    # (which refuses to start a goal when status=="running").
-                    checkpoint.status = STATUS_IDLE
-                    checkpoint.current_thread_id = main_thread_id
-                    goal_record = state_manager.start_new_goal(execution_goal, max_iterations)
-                    # RFC-624 Phase 4 Step 3: seeding removed — CE ledger spans all goals
-                    await state_manager.begin_goal(checkpoint, goal_record)
-                    iteration = 0
-                    recovery_valid_resume = False
-                else:
-                    logger.warning(
-                        "Checkpoint has invalid goal index %d (history length: %d), re-initializing",
-                        current_goal_index,
-                        len(checkpoint.goal_history),
-                    )
-                    checkpoint = await state_manager.initialize(main_thread_id, max_iterations)
-                    goal_record = state_manager.start_new_goal(execution_goal, max_iterations)
-                    await state_manager.begin_goal(checkpoint, goal_record)
-                    iteration = 0
-                    recovery_valid_resume = False
-
-            elif checkpoint and checkpoint.status == STATUS_IDLE:
-                checkpoint.current_thread_id = main_thread_id
-                user_line_early = resolve_submission_line(goal_user_submission, goal)
-                # After cancel, interrupt touch may leave status=idle while the
-                # StrangeLoop goal index entry is still running. Resume that goal in place
-                # when the user sends retry/continue/resume instead of start_new_goal("retry").
-                if (
-                    not resume_interrupted
-                    and not clarification_answer
-                    and has_resumable_interrupted_goal(checkpoint)
-                    and is_loop_control_signal(user_line_early)
-                ):
-                    goal_record = checkpoint.goal_history[checkpoint.current_goal_index]
-                    if goal_record.status in (STATUS_CANCELLED, STATUS_INTERRUPTED):
-                        # Re-activate a cancelled (hard kill) or interrupted
-                        # (user cancel via mark_goal_interrupted) goal so the
-                        # loop resumes in place from the persisted iteration
-                        # cursor rather than starting a fresh goal.
-                        await state_manager.reactivate_goal(checkpoint, goal_record)
-                    exec_cp = checkpoint.execution_checkpoint or {}
-                    iteration = int(exec_cp.get("iteration") or 0)
-                    recovery_valid_resume = True
-                    logger.info(
-                        "Resuming interrupted goal after idle touch: loop=%s goal=%s iter=%d",
-                        state_manager.loop_id,
-                        goal_record.goal_id,
-                        iteration,
-                    )
-                elif clarification_answer and has_parked_goal_record(checkpoint):
-                    # A clarification answer resumes the parked goal in place —
-                    # never mint a new goal record. The relay inbox entry and
-                    # the scratch projection are tagged with the parked goal's
-                    # id; a new record (…_goal_1) changes the id and the relay's
-                    # stale-goal filters drop the parked clarification + scratch
-                    # on hydration, leaving execute without a decision
-                    # (goal_id discontinuity across clarification resume).
-                    goal_record = checkpoint.goal_history[checkpoint.current_goal_index]
-                    await state_manager.reactivate_goal(checkpoint, goal_record)
-                    exec_cp = checkpoint.execution_checkpoint or {}
-                    iteration = int(exec_cp.get("iteration") or 0)
-                    recovery_valid_resume = True
-                    logger.info(
-                        "Clarification resume reuses parked goal in place: loop=%s goal=%s iter=%d",
-                        state_manager.loop_id,
-                        goal_record.goal_id,
-                        iteration,
-                    )
-                else:
-                    goal_record = state_manager.start_new_goal(execution_goal, max_iterations)
-                    # RFC-624 Phase 4 Step 3: seeding removed — CE ledger spans all goals
-                    # via ce.load() which restores prior DAG + ledger state.
-                    await state_manager.begin_goal(checkpoint, goal_record)
-                    iteration = 0
-                    logger.info(
-                        "continued loop %s: new goal id=%s idx=%d",
-                        state_manager.loop_id,
-                        goal_record.goal_id,
-                        checkpoint.current_goal_index,
-                    )
-
-            else:
-                if checkpoint is not None:
-                    logger.info(
-                        "Starting fresh StrangeLoop checkpoint (prior status=%s loop_id=%s)",
-                        checkpoint.status,
-                        state_manager.loop_id,
-                    )
-                checkpoint = await state_manager.initialize(main_thread_id, max_iterations)
-                goal_record = state_manager.start_new_goal(execution_goal, max_iterations)
-
-                logger.debug(
-                    "created goal: id=%s idx=%d obj=%d",
-                    goal_record.goal_id,
-                    len(checkpoint.goal_history),
-                    id(goal_record),
-                )
-
-                await state_manager.begin_goal(checkpoint, goal_record)
-
-            user_submission_line = resolve_submission_line(goal_user_submission, goal)
-            # Interrupt-resume keywords resume the same goal in place. Idle-loop
-            # continue keywords (without recovery) still bootstrap a new goal.
-            interrupt_resume_in_place = (
-                (not resume_interrupted)
-                and recovery_valid_resume
-                and is_loop_control_signal(user_submission_line)
+            recovery = await self._recover_goal_run(
+                state_manager,
+                main_thread_id,
+                execution_goal,
+                goal=goal,
+                goal_user_submission=goal_user_submission,
+                max_iterations=max_iterations,
+                resume_interrupted=resume_interrupted,
+                clarification_answer=clarification_answer,
             )
-            force_continue_loop = (
-                (not resume_interrupted)
-                and is_continue_keyword(user_submission_line)
-                and not interrupt_resume_in_place
-            )
-            if interrupt_resume_in_place and goal_record is not None:
-                if goal_record.status == STATUS_CANCELLED:
-                    if checkpoint is not None:
-                        await state_manager.reactivate_goal(checkpoint, goal_record)
-                logger.info(
-                    "[Goal] interrupt resume in place (goal=%s iter=%d signal=%s)",
-                    goal_record.goal_id,
-                    iteration,
-                    log_preview(user_submission_line, 40),
-                )
+            checkpoint = recovery.checkpoint
+            goal_record = recovery.goal_record
+            iteration = recovery.iteration
+            recovery_valid_resume = recovery.recovery_valid_resume
 
-            # RFC-225: continue_loop when prior goal(s) exist beside the active one.
-            continue_loop_mode = len(checkpoint.goal_history) >= 2
-
-            state = LoopState(
-                goal=execution_goal,
+            assembly = await self._assemble_loop_state(
+                goal=goal,
+                execution_goal=execution_goal,
                 goal_user_submission=goal_user_submission,
                 skill_context=skill_context,
                 slash_invoked_skill_name=slash_invoked_skill_name,
                 slash_invoked_skill_body=slash_invoked_skill_body,
-                thread_id=main_thread_id,
                 workspace=workspace,
-                iteration=iteration,  # Use recovered or initial iteration
                 max_iterations=max_iterations,
                 routing_classification=routing_classification,
-                loop_messages=[],  # RFC-624 Phase 4 Stage 2: CE ledger spans all goals
                 approved_plan_path=approved_plan_path,
+                resume_interrupted=resume_interrupted,
+                clarification_answer=clarification_answer,
+                checkpoint=checkpoint,
+                goal_record=goal_record,
+                iteration=iteration,
+                recovery_valid_resume=recovery_valid_resume,
+                main_thread_id=main_thread_id,
+                state_manager=state_manager,
             )
-
-            # RFC-225: propagate continue_loop_mode onto LoopState for executor wiring
-            state.continue_loop = continue_loop_mode
-
-            wm_cfg = self.config.agent.loop.working_memory
-            if wm_cfg.enabled:
-                state.working_memory = LoopWorkingMemory(
-                    thread_id=main_thread_id,
-                    max_inline_chars=wm_cfg.max_inline_chars,
-                    max_entry_chars_before_spill=wm_cfg.max_entry_chars_before_spill,
-                )
-
-            if clarification_answer:
-                logger.info(
-                    "[Goal] clarification resume (max_iterations=%d, iteration=%d, "
-                    "continue_loop=%s); restoring original goal from CE",
-                    max_iterations,
-                    state.iteration,
-                    continue_loop_mode,
-                )
-            else:
-                logger.info(
-                    "[Goal] %s (max_iterations=%d, iteration=%d, continue_loop=%s)",
-                    log_preview(execution_goal, 80),
-                    max_iterations,
-                    state.iteration,
-                    continue_loop_mode,
-                )
-
-            from soothe.sloop.state.resume_topic import schedule_resume_topic_persistence
-            from soothe.sloop.utils.goal_text import resolve_user_request
-
-            if not clarification_answer:
-                schedule_resume_topic_persistence(
-                    config=self.config,
-                    loop_id=state_manager.loop_id,
-                    goal_text=resolve_user_request(state),
-                    is_first_loop_goal=checkpoint.total_goals_completed == 0,
-                )
+            state = assembly.state
+            interrupt_resume_in_place = assembly.interrupt_resume_in_place
+            force_continue_loop = assembly.force_continue_loop
+            continue_loop_mode = assembly.continue_loop_mode
 
             queue: asyncio.Queue[Any] = asyncio.Queue()
             _graph_sentinel = object()
@@ -808,199 +1220,23 @@ class StrangeLoop:
 
             bind_clarification_emit(clarification_policy, emit)
 
-            plan_manager: Any
-
-            # RFC-624 Phase 4: ContextEngine is always active
-            from soothe.context import StepPlanManagerAdapter
-            from soothe.context.engine import ContextEngine as _ContextEngine
-            from soothe.context.store_factory import (
-                resolve_context_engine_persistence,
+            ce_binding = await self._ensure_context_engine(
+                state=state,
+                emit=emit,
+                checkpoint=checkpoint,
+                state_manager=state_manager,
+                execution_goal=execution_goal,
+                clarification_answer=clarification_answer,
+                clarification_answers=clarification_answers,
+                force_continue_loop=force_continue_loop,
+                interrupt_resume_in_place=interrupt_resume_in_place,
+                recovery_valid_resume=recovery_valid_resume,
+                resume_interrupted=resume_interrupted,
+                max_iterations=max_iterations,
             )
-
-            persistence_backend = self.config.persistence.default_backend
-
-            persistence = resolve_context_engine_persistence(
-                self.config,
-                state_manager.loop_id,
-            )
-
-            # RFC-624 Phase 4: Loop-scoped CE lifecycle. Create once per
-            # loop_id, persist across goals. On subsequent calls, reuse the
-            # existing instance, load prior DAG, and add a new goal.
-            if self._ce is None:
-                self._ce = _ContextEngine(persistence=persistence)
-
-            exec_ledger_cfg = self.config.agent.loop.execute_prompt_ledger
-            self._ce.execute_ai_ledger_max_tokens = exec_ledger_cfg.execute_ai_ledger_max_tokens
-            self._ce.ledger.max_archived_entries = (
-                self.config.agent.loop.ledger_max_archived_entries
-            )
-
-            ce_instance = self._ce
-
-            loaded = await ce_instance.load()
-
-            if isinstance(loaded, Exception):
-                logger.warning("[CE] load() failed: %s", loaded, exc_info=True)
-                loaded = False
-            if loaded:
-                logger.info(
-                    "ContextEngine loaded prior state (goals=%d, backend=%s)",
-                    len(ce_instance.get_all_goals()),
-                    persistence_backend,
-                )
-                # RFC-SDK-003 §6: reconcile checkpoint goal index status from
-                # CE as the sole source of truth. CE GoalNode.status is
-                # authoritative; GoalIndexEntry.status is a derived cache.
-                # Persist the corrected cache so a consumer reading the
-                # checkpoint directly (history/recovery) sees the same value.
-                if _reconcile_goal_index_from_ce(checkpoint, ce_instance):
-                    await state_manager.save(checkpoint, include_goal_history=True)
-
-            if force_continue_loop and loaded:
-                for prior in ce_instance.get_all_goals():
-                    if prior.status == "active":
-                        await ce_instance.cancel_goal(prior.id, reason="continue_keyword")
-                await ce_instance.save()
-
-            from soothe.sloop.utils.goal_text import (
-                apply_clarification_resume_goal_text,
-                resolve_clarification_resume_ce_goal,
-                resolve_interrupt_resume_ce_goal,
-                resolve_planning_goal,
-            )
-
-            ce_goal: Any = None
-            if clarification_answer:
-                ce_goal = resolve_clarification_resume_ce_goal(
-                    ce_instance, loop_id=state_manager.loop_id
-                )
-                if ce_goal is not None:
-                    original = apply_clarification_resume_goal_text(state, ce_goal)
-                    goal_status = getattr(ce_goal, "status", None)
-                    if goal_status == STATUS_AWAITING_CLARIFICATION:
-                        # The goal was parked for user input (plan-mode review /
-                        # ask_user). Transition it back to `pending` so the
-                        # graph can re-activate it via `activate_goal`. This
-                        # happens when a worker crashed/restarted while the
-                        # goal was parked — the CE persisted the
-                        # `awaiting_clarification` status, and the
-                        # clarification-resume turn must unpark it.
-                        await ce_instance.answer_clarification(
-                            ce_goal.id, answers=tuple(clarification_answers or [])
-                        )
-                        await ce_instance.activate_goal(ce_goal.id, loop_id=state_manager.loop_id)
-                    elif goal_status == "pending":
-                        await ce_instance.activate_goal(ce_goal.id, loop_id=state_manager.loop_id)
-                    elif getattr(ce_goal, "assigned_loop_id", None) != state_manager.loop_id:
-                        ce_goal.assigned_loop_id = state_manager.loop_id
-                    logger.info(
-                        "[Goal] clarification resume reused CE goal %s: %s",
-                        ce_goal.id,
-                        log_preview(original or "(empty)", 80),
-                    )
-                    # Surface the restored original goal so the runner
-                    # retitles step cards with it instead of the answer text
-                    # that drove this turn's input. Internal display event —
-                    # the runner consumes it and never forwards it.
-                    if (original or "").strip():
-                        await emit("goal_restored", {"goal": original.strip()})
-                else:
-                    logger.warning(
-                        "[Goal] clarification resume found no active CE goal for loop=%s; "
-                        "creating a new CE goal from restored state",
-                        state_manager.loop_id,
-                    )
-
-            # resume interrupted work on the same CE goal + step DAG.
-            if ce_goal is None and (
-                interrupt_resume_in_place or (recovery_valid_resume and resume_interrupted)
-            ):
-                ce_goal = resolve_interrupt_resume_ce_goal(
-                    ce_instance, loop_id=state_manager.loop_id
-                )
-                if ce_goal is not None:
-                    try:
-                        await ce_instance.resume_interrupted_goal(
-                            ce_goal.id, loop_id=state_manager.loop_id
-                        )
-                    except Exception:
-                        logger.warning(
-                            "[Goal] CE resume_interrupted_goal failed for %s; falling back",
-                            getattr(ce_goal, "id", None),
-                            exc_info=True,
-                        )
-                        ce_goal = None
-                    else:
-                        original = apply_clarification_resume_goal_text(state, ce_goal)
-                        _hydrate_previous_plan_from_ce(state, ce_goal)
-                        logger.info(
-                            "[Goal] interrupt resume reused CE goal %s: %s",
-                            ce_goal.id,
-                            log_preview(original or "(empty)", 80),
-                        )
-
-            if ce_goal is None:
-                # IG-812 seed invariant: never create a CE goal with an
-                # empty description. A clarification-answer turn deliberately
-                # carries no goal text (`execution_goal = ""` above) and the
-                # CE restore may find no resumable goal (bf99: the origin
-                # goal completed underneath the pending ask) — in that case
-                # seed from the loop's most recent prior goal so downstream
-                # consumers (decompose / executor / veritas) still see the
-                # original request instead of an empty one.
-                ce_description = resolve_planning_goal(state) or execution_goal
-                if not ce_description:
-                    ce_description = await _latest_prior_goal_description(
-                        ce_instance, loop_id=state_manager.loop_id
-                    )
-                    if ce_description:
-                        logger.info(
-                            "[Goal] seeded CE goal description from the loop's prior "
-                            "goal (loop=%s)",
-                            state_manager.loop_id,
-                        )
-                if not ce_description:
-                    logger.error(
-                        "[Goal] creating CE goal with empty description (loop=%s): no "
-                        "planning goal, execution goal, or restorable prior goal — "
-                        "downstream consumers will see an empty original request",
-                        state_manager.loop_id,
-                    )
-                ce_goal = await ce_instance.create_goal(
-                    ce_description,
-                    generating_reasoning="StrangeLoop goal",
-                    source="user",
-                    max_iterations=max_iterations,
-                )
-                await ce_instance.activate_goal(ce_goal.id, loop_id=state_manager.loop_id)
-
-            # Persist CE before the graph can park on `await_user` (plan review
-            # / ask_user). Without this, clarification resume loads an
-            # empty DAG and fabricates a blank CE goal.
-            try:
-                await ce_instance.save()
-            except Exception:
-                logger.warning(
-                    "[CE] save after goal activate failed (loop=%s goal=%s)",
-                    state_manager.loop_id,
-                    getattr(ce_goal, "id", None),
-                    exc_info=True,
-                )
-
-            # RFC-624 Phase 4 Step 3: bind CE to LoopState
-            state.bind_ce(ce_instance, ce_goal.id)
-
-            plan_manager = StepPlanManagerAdapter(
-                subengine=ce_instance.planning.step,
-                goal_id=ce_goal.id,
-            )
-
-            logger.info(
-                "ContextEngine active (goal_id=%s, backend=%s)",
-                ce_goal.id,
-                persistence_backend,
-            )
+            ce_instance = ce_binding.ce_instance
+            ce_goal = ce_binding.ce_goal
+            plan_manager = ce_binding.plan_manager
 
             # RFC-222 §Goal-Report-Pair Projection: seed ancestor (user, ai)
             # pairs into the CE ledger as a preamble transcript before the
