@@ -519,6 +519,49 @@ class RailBuiltinExecutor:
             self._persist_rail_state_unlocked(state)
         return ann
 
+    async def _spawn_annotated(
+        self,
+        brief: str,
+        job_id: str,
+        *,
+        tags: list[str],
+        role: str,
+        priority: int,
+        branch_id: str | None = None,
+        depends_on: list[str] | None = None,
+        informs: list[str] | None = None,
+        workspace: str | None = None,
+        intake_scope: str | None = None,
+        branch_status: str | None = None,
+    ) -> GoalNode:
+        """Create a `source="decomposition"` rail child and annotate it.
+
+        Single owner of the create_goal + annotate_goal pair every builtin
+        verb previously spelled out (18 sites). `create_goal` drops None
+        kwargs, so omitted options and explicit None are identical.
+        """
+        state = await self._require(job_id)
+        goal = await self._ce.create_goal(
+            brief,
+            parent_id=job_id,
+            depends_on=depends_on,
+            source="decomposition",
+            priority=priority,
+            informs=informs,
+            workspace=workspace,
+            rail_id=state.rail_id,
+            intake_scope=intake_scope,
+        )
+        await self.annotate_goal(
+            goal.id,
+            job_id,
+            tags=tags,
+            role=role,
+            branch_id=branch_id,
+            branch_status=branch_status,
+        )
+        return goal
+
     def _sync_goal_fields(
         self,
         goal_id: str,
@@ -927,21 +970,15 @@ class RailBuiltinExecutor:
         tags = list(DEFAULT_VERB_TAGS["plan_milestones"])
         role = DEFAULT_VERB_ROLES["plan_milestones"]
         ws = _job_workspace(self._ce, job_id)
-        arch = await self._ce.create_goal(
+        arch = await self._spawn_annotated(
             brief,
-            parent_id=job_id,
-            source="decomposition",
-            priority=80,
-            workspace=str(ws) if ws else None,
-            rail_id=state.rail_id,
-            intake_scope="minimal",
-        )
-        await self.annotate_goal(
-            arch.id,
             job_id,
             tags=tags,
             role=role,
+            priority=80,
             branch_id=job_id,
+            workspace=str(ws) if ws else None,
+            intake_scope="minimal",
         )
         await self._add_root_depends(job_id, [arch.id])
 
@@ -978,19 +1015,13 @@ class RailBuiltinExecutor:
                 )
             else:
                 description = raw_desc or scout_explore_brief(job_id=job_id, domain_index=i + 1)
-            goal = await self._ce.create_goal(
+            goal = await self._spawn_annotated(
                 description,
-                parent_id=job_id,
-                source="decomposition",
-                priority=int(spec.get("priority", 60)),
-                rail_id=state.rail_id,
-            )
-            await self.annotate_goal(
-                goal.id,
                 job_id,
                 tags=tags,
-                branch_id=job_id,
                 role=str(spec.get("role") or "scout"),
+                priority=int(spec.get("priority", 60)),
+                branch_id=job_id,
             )
             created.append(goal.id)
         return BuiltinResult(
@@ -1004,30 +1035,26 @@ class RailBuiltinExecutor:
     ) -> BuiltinResult:
         state = await self._require(job_id)
         informs = self._completed_annotated_ids(state, where=lambda a: "exploration" in a.tags)
-        plan = await self._ce.create_goal(
+        plan = await self._spawn_annotated(
             plan_implementation_brief(job_id=job_id),
-            parent_id=job_id,
-            depends_on=informs or None,
-            source="decomposition",
+            job_id,
+            tags=["planning"],
+            role="planner",
             priority=70,
+            branch_id=job_id,
+            depends_on=informs or None,
             informs=informs,
-            rail_id=state.rail_id,
-        )
-        await self.annotate_goal(
-            plan.id, job_id, tags=["planning"], role="planner", branch_id=job_id
         )
 
-        impl = await self._ce.create_goal(
+        impl = await self._spawn_annotated(
             implement_goal_brief(job_id=job_id),
-            parent_id=job_id,
-            depends_on=[plan.id],
-            source="decomposition",
+            job_id,
+            tags=["implementation"],
+            role="maker",
             priority=75,
+            branch_id=job_id,
+            depends_on=[plan.id],
             informs=informs,
-            rail_id=state.rail_id,
-        )
-        await self.annotate_goal(
-            impl.id, job_id, tags=["implementation"], role="maker", branch_id=job_id
         )
         return BuiltinResult(
             status="success",
@@ -1068,20 +1095,14 @@ class RailBuiltinExecutor:
         )
         if not isinstance(role, str) or not role:
             role = DEFAULT_VERB_ROLES["plan_milestones"]
-        arch = await self._ce.create_goal(
+        arch = await self._spawn_annotated(
             planner_brief,
-            parent_id=job_id,
-            source="decomposition",
-            priority=80,
-            workspace=str(ws) if ws else None,
-            rail_id=state.rail_id,
-        )
-        await self.annotate_goal(
-            arch.id,
             job_id,
             tags=[str(t) for t in tags],
             role=role,
+            priority=80,
             branch_id=job_id,
+            workspace=str(ws) if ws else None,
         )
         await self._add_root_depends(job_id, [arch.id])
         return BuiltinResult(
@@ -1441,24 +1462,18 @@ class RailBuiltinExecutor:
                 branch=branch,
                 job_branch=job_br,
             )
-            goal = await self._ce.create_goal(
-                desc,
-                parent_id=job_id,
-                depends_on=depends or None,
-                source="decomposition",
-                priority=priority,
-                workspace=maker_ws,
-                rail_id=state.rail_id,
-            )
             maker_tags = ["implementation", "maker", slug, f"slice:{slug}", *extra_tags]
             seen_tags: set[str] = set()
             maker_tags = [t for t in maker_tags if not (t in seen_tags or seen_tags.add(t))]
-            await self.annotate_goal(
-                goal.id,
+            goal = await self._spawn_annotated(
+                desc,
                 job_id,
                 tags=maker_tags,
                 role="maker",
+                priority=priority,
                 branch_id=branch,
+                depends_on=depends or None,
+                workspace=maker_ws,
             )
             state.spawned_slices[slice_id] = goal.id
             created.append(goal.id)
@@ -1491,25 +1506,19 @@ class RailBuiltinExecutor:
             makers = [trigger_goal_id]
         ws = _job_workspace(self._ce, job_id)
         job_br = state.job_branch or RailJobState.default_job_branch(job_id)
-        goal = await self._ce.create_goal(
+        goal = await self._spawn_annotated(
             (
                 f"Integrate makers for job {job_id} into {job_br}. "
                 "Prefer host merge when available; resolve remaining conflicts "
                 "and leave a clean tree. Do not start unrelated features."
             ),
-            parent_id=job_id,
-            depends_on=makers or None,
-            source="decomposition",
-            priority=78,
-            workspace=str(ws) if ws else None,
-            rail_id=state.rail_id,
-        )
-        await self.annotate_goal(
-            goal.id,
             job_id,
             tags=["integrate"],
             role="integrator",
+            priority=78,
             branch_id=job_br,
+            depends_on=makers or None,
+            workspace=str(ws) if ws else None,
         )
         return BuiltinResult(
             status="success",
@@ -1529,26 +1538,20 @@ class RailBuiltinExecutor:
             deps = integrates
         ws = _job_workspace(self._ce, job_id)
         job_br = state.job_branch or RailJobState.default_job_branch(job_id)
-        goal = await self._ce.create_goal(
+        goal = await self._spawn_annotated(
             (
                 f"Commit milestone for job {job_id} on {job_br}. "
                 "Create one or more atomic git commits covering merged slices. "
                 "Do not push unless asked. Leave `git log` / `git show` "
                 "evidence for the following review goal."
             ),
-            parent_id=job_id,
-            depends_on=deps or None,
-            source="decomposition",
-            priority=79,
-            workspace=str(ws) if ws else None,
-            rail_id=state.rail_id,
-        )
-        await self.annotate_goal(
-            goal.id,
             job_id,
             tags=["commit", "milestone"],
             role="committer",
+            priority=79,
             branch_id=job_br,
+            depends_on=deps or None,
+            workspace=str(ws) if ws else None,
         )
         return BuiltinResult(
             status="success",
@@ -1571,16 +1574,16 @@ class RailBuiltinExecutor:
         )
         if not review_brief:
             return BuiltinResult(status="error", detail="review brief missing")
-        goal = await self._ce.create_goal(
+        goal = await self._spawn_annotated(
             review_brief,
-            parent_id=job_id,
-            depends_on=deps or None,
-            source="decomposition",
+            job_id,
+            tags=["review"],
+            role="checker",
             priority=80,
+            branch_id=job_id,
+            depends_on=deps or None,
             workspace=str(ws) if ws else None,
-            rail_id=state.rail_id,
         )
-        await self.annotate_goal(goal.id, job_id, tags=["review"], role="checker", branch_id=job_id)
         return BuiltinResult(
             status="success",
             detail="spawned review",
@@ -1589,19 +1592,18 @@ class RailBuiltinExecutor:
 
     async def _do_qa_verify(self, *, job_id: str, trigger_goal_id: str | None) -> BuiltinResult:
         deps = [trigger_goal_id] if trigger_goal_id else []
-        state = await self._require(job_id)
         ws = _job_workspace(self._ce, job_id)
         qa_text = self._qa_verify_brief(job_id)
-        goal = await self._ce.create_goal(
+        goal = await self._spawn_annotated(
             qa_text,
-            parent_id=job_id,
-            depends_on=deps or None,
-            source="decomposition",
+            job_id,
+            tags=["qa"],
+            role="qa",
             priority=85,
+            branch_id=job_id,
+            depends_on=deps or None,
             workspace=str(ws) if ws else None,
-            rail_id=state.rail_id,
         )
-        await self.annotate_goal(goal.id, job_id, tags=["qa"], role="qa", branch_id=job_id)
         return BuiltinResult(
             status="success",
             detail="spawned qa",
@@ -1647,7 +1649,7 @@ class RailBuiltinExecutor:
         if trigger_goal_id and trigger_goal_id != job_id:
             base_deps = [trigger_goal_id]
 
-        diagnose = await self._ce.create_goal(
+        diagnose = await self._spawn_annotated(
             (
                 f"Feedback round {round_n} diagnose for job {job_id}. "
                 "Systematic debugging: reproduce gaps, gather evidence, "
@@ -1656,43 +1658,31 @@ class RailBuiltinExecutor:
                 "Produce a concrete defect list; do not implement fixes here.\n\n"
                 f"{self._acceptance_brief_for_job(job_id)}"
             ),
-            parent_id=job_id,
-            depends_on=base_deps or None,
-            source="decomposition",
-            priority=82,
-            workspace=ws_str,
-            rail_id=state.rail_id,
-        )
-        await self.annotate_goal(
-            diagnose.id,
             job_id,
             tags=["feedback", "diagnose", f"feedback-{round_n}"],
             role="diagnoser",
+            priority=82,
             branch_id=job_id,
+            depends_on=base_deps or None,
+            workspace=ws_str,
         )
 
-        optimize = await self._ce.create_goal(
+        optimize = await self._spawn_annotated(
             apply_maker_discipline(
                 f"Feedback round {round_n} optimize for job {job_id}. "
                 "Fix and optimize against the diagnose findings. Prefer "
                 "minimal targeted changes; do not expand scope beyond gaps."
             ),
-            parent_id=job_id,
-            depends_on=[diagnose.id],
-            source="decomposition",
-            priority=78,
-            workspace=ws_str,
-            rail_id=state.rail_id,
-        )
-        await self.annotate_goal(
-            optimize.id,
             job_id,
             tags=["feedback", "optimize", "implementation", f"feedback-{round_n}"],
             role="maker",
+            priority=78,
             branch_id=job_id,
+            depends_on=[diagnose.id],
+            workspace=ws_str,
         )
 
-        verify = await self._ce.create_goal(
+        verify = await self._spawn_annotated(
             ensure_qa_verify_discipline(
                 f"Feedback round {round_n} verify for job {job_id}. "
                 "Re-run acceptance checks / golden tests against diagnose "
@@ -1700,19 +1690,13 @@ class RailBuiltinExecutor:
                 "do not re-implement.\n\n"
                 f"{self._acceptance_brief_for_job(job_id)}"
             ),
-            parent_id=job_id,
-            depends_on=[optimize.id],
-            source="decomposition",
-            priority=85,
-            workspace=ws_str,
-            rail_id=state.rail_id,
-        )
-        await self.annotate_goal(
-            verify.id,
             job_id,
             tags=["feedback", "verify", "qa", f"feedback-{round_n}"],
             role="qa",
+            priority=85,
             branch_id=job_id,
+            depends_on=[optimize.id],
+            workspace=ws_str,
         )
 
         return BuiltinResult(
@@ -1778,26 +1762,19 @@ class RailBuiltinExecutor:
             job_branch=state.job_branch or RailJobState.default_job_branch(job_id),
             retry=True,
         )
-        replacement = await self._ce.create_goal(
+        replacement = await self._spawn_annotated(
             desc,
-            parent_id=job_id,
-            depends_on=arch_ids or None,
-            source="decomposition",
+            job_id,
+            tags=["implementation", "maker", slug, f"slice:{slug}", "replant"],
+            role="maker",
             priority=75,
+            branch_id=branch,
+            depends_on=arch_ids or None,
             workspace=maker_ws,
-            rail_id=state.rail_id,
             informs=[trigger_goal_id],
         )
-        new_tags = ["implementation", "maker", slug, f"slice:{slug}", "replant"]
         state.spawned_slices[slug] = replacement.id
         await self._persist_job(state)
-        await self.annotate_goal(
-            replacement.id,
-            job_id,
-            tags=new_tags,
-            role="maker",
-            branch_id=branch,
-        )
 
         await self._add_root_depends(job_id, [replacement.id], drop=(trigger_goal_id,))
 
@@ -1870,6 +1847,8 @@ class RailBuiltinExecutor:
             await self.annotate_goal(goal.id, job_id, branch_status="pruned")
             pruned.append(goal.id)
 
+        # Manual pair (not _spawn_annotated): branch_id is the goal's own id,
+        # known only after create_goal returns.
         replacement = await self._ce.create_goal(
             f"Replanted branch for job {job_id}",
             parent_id=job_id,
@@ -1996,22 +1975,16 @@ class RailBuiltinExecutor:
             f"leave {job_branch} containing the slice tip, then complete. "
             "Do not re-implement features."
         )
-        resolve = await self._ce.create_goal(
+        resolve = await self._spawn_annotated(
             brief,
-            parent_id=job_id,
-            depends_on=[maker_id],
-            source="decomposition",
-            priority=85,
-            workspace=workspace,
-            rail_id=state.rail_id,
-        )
-        await self.annotate_goal(
-            resolve.id,
             job_id,
             tags=["resolve", "merge", "implementation"],
             role="resolver",
+            priority=85,
             branch_id=branch,
             branch_status="conflict",
+            depends_on=[maker_id],
+            workspace=workspace,
         )
         await self.annotate_goal(maker_id, job_id, branch_status="conflict")
         await self._add_root_depends(job_id, [resolve.id])
@@ -2160,25 +2133,19 @@ class RailBuiltinExecutor:
         await self._persist_job(state)
 
         # Per-maker review (does not block unrelated makers).
-        review = await self._ce.create_goal(
+        review = await self._spawn_annotated(
             (
                 f"Review merged slice for maker {maker_id[:8]} on "
                 f"{state.job_branch or 'job branch'}. Diff-scoped review only; "
                 "do not block unrelated slices."
             ),
-            parent_id=job_id,
-            depends_on=[maker_id],
-            source="decomposition",
-            priority=80,
-            workspace=str(repo) if repo else None,
-            rail_id=state.rail_id,
-        )
-        await self.annotate_goal(
-            review.id,
             job_id,
             tags=["review"],
             role="reviewer",
+            priority=80,
             branch_id=state.job_branch or job_id,
+            depends_on=[maker_id],
+            workspace=str(repo) if repo else None,
         )
         created.append(review.id)
 
@@ -2220,24 +2187,18 @@ class RailBuiltinExecutor:
         )
         await self._persist_job(state)
         if result.conflict:
-            resolve = await self._ce.create_goal(
+            resolve = await self._spawn_annotated(
                 (
                     f"Resolve land conflict merging {state.job_branch} into "
                     f"{state.base_branch} for job {job_id}."
                 ),
-                parent_id=job_id,
-                source="decomposition",
-                priority=90,
-                workspace=str(repo),
-                rail_id=state.rail_id,
-            )
-            await self.annotate_goal(
-                resolve.id,
                 job_id,
                 tags=["resolve", "land"],
                 role="resolver",
+                priority=90,
                 branch_id=state.job_branch,
                 branch_status="conflict",
+                workspace=str(repo),
             )
             return BuiltinResult(
                 status="success",
