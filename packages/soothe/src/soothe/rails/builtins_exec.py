@@ -1360,6 +1360,61 @@ class RailBuiltinExecutor:
                 detail=f"max_slices={state.effective_max_slices()} reached",
             )
 
+        selected = self._ready_wave_slices(state, job_id)
+        if isinstance(selected, BuiltinResult):
+            return selected
+        ready, source = selected
+
+        arch_ids = self._completed_annotated_ids(state, where=lambda a: "architecture" in a.tags)
+
+        repo = _job_workspace(self._ce, job_id)
+        self._ensure_job_git_base(state, job_id, repo)
+
+        spec_by_slice: dict[str, dict[str, Any]] = {}
+        for spec in self._catalog_specs(state):
+            key = str(spec.get("slice") or "").strip()
+            if key:
+                spec_by_slice[key] = spec
+
+        created: list[str] = []
+        logger.info(
+            "spawn_wave_makers (spawn-ready) job=%s ready=%s spawned=%s budget=%s",
+            job_id[:8],
+            ready,
+            list(state.spawned_slices),
+            state.effective_max_slices(),
+        )
+
+        for index, slice_id in enumerate(ready):
+            created.append(
+                await self._spawn_one_slice_maker(
+                    state, job_id, repo, slice_id, index, arch_ids, spec_by_slice
+                )
+            )
+
+        # Trace counter only (not a spawn gate).
+        if created:
+            state.wave_index += 1
+        await self._persist_job(state)
+
+        if created:
+            await self._add_root_depends(job_id, created)
+
+        detail = f"spawned {len(created)} ready makers slices={ready} source={source}"
+        return BuiltinResult(
+            status="success",
+            detail=detail,
+            created_goal_ids=created,
+        )
+
+    def _ready_wave_slices(
+        self, state: RailJobState, job_id: str
+    ) -> tuple[list[str], str] | BuiltinResult:
+        """Resolve the wave plan and pick spawn-ready slices within budget.
+
+        Returns `(ready slice ids, plan source)`, or a skip result when the
+        plan is missing/empty or nothing is spawn-ready.
+        """
         resolution = resolve_fanout_slices(
             wave_slices=state.wave_slices,
             decompose_plan=state.decompose_plan,
@@ -1391,107 +1446,91 @@ class RailBuiltinExecutor:
                 status="skipped",
                 detail="no ready unspawned slices",
             )
+        return ready, resolution.source
 
-        arch_ids = self._completed_annotated_ids(state, where=lambda a: "architecture" in a.tags)
+    def _ensure_job_git_base(self, state: RailJobState, job_id: str, repo: Path | None) -> None:
+        """Detect base/job branches and ensure the job branch exists."""
+        if not self._worktree_support(state, repo):
+            return
+        if not state.base_branch:
+            state.base_branch = worktree_ops.detect_base_branch(repo)
+        if not state.job_branch:
+            # Avoid git ref nesting under maker branches job/<id>/<slug>.
+            state.job_branch = RailJobState.default_job_branch(job_id)
+        ensured = worktree_ops.ensure_job_branch(
+            repo,
+            job_branch=state.job_branch,
+            base_branch=state.base_branch,
+        )
+        if not ensured.ok:
+            logger.warning("ensure job branch failed job=%s: %s", job_id[:8], ensured.detail)
 
-        repo = _job_workspace(self._ce, job_id)
+    async def _spawn_one_slice_maker(
+        self,
+        state: RailJobState,
+        job_id: str,
+        repo: Path | None,
+        slice_id: str,
+        maker_index: int,
+        arch_ids: list[str],
+        spec_by_slice: dict[str, dict[str, Any]],
+    ) -> str:
+        """Spawn one catalog slice's maker and register it on state.
+
+        Returns the new goal id (also recorded in `state.spawned_slices`).
+        """
+        slug = "".join(c if c.isalnum() or c in "-_" else "-" for c in slice_id)[:48]
+        slug = slug.strip("-") or f"slice-{maker_index + 1}"
+        maker_ws: str | None = str(repo) if repo else None
+        branch = f"job/{job_id[:8]}/{slug}"
         if self._worktree_support(state, repo):
-            if not state.base_branch:
-                state.base_branch = worktree_ops.detect_base_branch(repo)
-            if not state.job_branch:
-                # Avoid git ref nesting under maker branches job/<id>/<slug>.
-                state.job_branch = RailJobState.default_job_branch(job_id)
-            ensured = worktree_ops.ensure_job_branch(
-                repo,
-                job_branch=state.job_branch,
-                base_branch=state.base_branch,
+            wt = repo / ".soothe" / "worktrees" / slug
+            start = state.job_branch or "HEAD"
+            ensured_wt = worktree_ops.ensure_worktree(
+                repo, branch=branch, worktree_path=wt, start_point=start
             )
-            if not ensured.ok:
-                logger.warning("ensure job branch failed job=%s: %s", job_id[:8], ensured.detail)
+            if ensured_wt is not None:
+                maker_ws = str(ensured_wt)
 
-        spec_by_slice: dict[str, dict[str, Any]] = {}
-        for spec in self._catalog_specs(state):
-            key = str(spec.get("slice") or "").strip()
-            if key:
-                spec_by_slice[key] = spec
-
-        created: list[str] = []
-        logger.info(
-            "spawn_wave_makers (spawn-ready) job=%s ready=%s spawned=%s budget=%s",
-            job_id[:8],
-            ready,
-            list(state.spawned_slices),
-            state.effective_max_slices(),
+        spec = spec_by_slice.get(slice_id) or spec_by_slice.get(slug) or {}
+        ownership = str(spec.get("description") or "").strip()
+        if not ownership:
+            ownership = f"Implement only the '{slug}' slice ownership."
+        priority = int(spec.get("priority") or 75)
+        extra_tags = [
+            str(t).strip()
+            for t in (spec.get("tags") or [])
+            if str(t).strip() and str(t).strip() not in {"implementation", "maker"}
+        ]
+        # CE depends: architecture + completed slice-dep makers.
+        depends = list(arch_ids)
+        for dep_slice in spec.get("depends_on") or []:
+            dep_gid = state.spawned_slices.get(str(dep_slice).strip())
+            if dep_gid and dep_gid not in depends:
+                depends.append(dep_gid)
+        job_br = state.job_branch or RailJobState.default_job_branch(job_id)
+        desc = slice_maker_brief(
+            job_id=job_id,
+            slug=slug,
+            ownership=ownership,
+            branch=branch,
+            job_branch=job_br,
         )
-
-        for slice_id in ready:
-            slug = "".join(c if c.isalnum() or c in "-_" else "-" for c in slice_id)[:48]
-            slug = slug.strip("-") or f"slice-{len(created) + 1}"
-            maker_ws: str | None = str(repo) if repo else None
-            branch = f"job/{job_id[:8]}/{slug}"
-            if self._worktree_support(state, repo):
-                wt = repo / ".soothe" / "worktrees" / slug
-                start = state.job_branch or "HEAD"
-                ensured_wt = worktree_ops.ensure_worktree(
-                    repo, branch=branch, worktree_path=wt, start_point=start
-                )
-                if ensured_wt is not None:
-                    maker_ws = str(ensured_wt)
-
-            spec = spec_by_slice.get(slice_id) or spec_by_slice.get(slug) or {}
-            ownership = str(spec.get("description") or "").strip()
-            if not ownership:
-                ownership = f"Implement only the '{slug}' slice ownership."
-            priority = int(spec.get("priority") or 75)
-            extra_tags = [
-                str(t).strip()
-                for t in (spec.get("tags") or [])
-                if str(t).strip() and str(t).strip() not in {"implementation", "maker"}
-            ]
-            # CE depends: architecture + completed slice-dep makers.
-            depends = list(arch_ids)
-            for dep_slice in spec.get("depends_on") or []:
-                dep_gid = state.spawned_slices.get(str(dep_slice).strip())
-                if dep_gid and dep_gid not in depends:
-                    depends.append(dep_gid)
-            job_br = state.job_branch or RailJobState.default_job_branch(job_id)
-            desc = slice_maker_brief(
-                job_id=job_id,
-                slug=slug,
-                ownership=ownership,
-                branch=branch,
-                job_branch=job_br,
-            )
-            maker_tags = ["implementation", "maker", slug, f"slice:{slug}", *extra_tags]
-            seen_tags: set[str] = set()
-            maker_tags = [t for t in maker_tags if not (t in seen_tags or seen_tags.add(t))]
-            goal = await self._spawn_annotated(
-                desc,
-                job_id,
-                tags=maker_tags,
-                role="maker",
-                priority=priority,
-                branch_id=branch,
-                depends_on=depends or None,
-                workspace=maker_ws,
-            )
-            state.spawned_slices[slice_id] = goal.id
-            created.append(goal.id)
-
-        # Trace counter only (not a spawn gate).
-        if created:
-            state.wave_index += 1
-        await self._persist_job(state)
-
-        if created:
-            await self._add_root_depends(job_id, created)
-
-        detail = f"spawned {len(created)} ready makers slices={ready} source={resolution.source}"
-        return BuiltinResult(
-            status="success",
-            detail=detail,
-            created_goal_ids=created,
+        maker_tags = ["implementation", "maker", slug, f"slice:{slug}", *extra_tags]
+        seen_tags: set[str] = set()
+        maker_tags = [t for t in maker_tags if not (t in seen_tags or seen_tags.add(t))]
+        goal = await self._spawn_annotated(
+            desc,
+            job_id,
+            tags=maker_tags,
+            role="maker",
+            priority=priority,
+            branch_id=branch,
+            depends_on=depends or None,
+            workspace=maker_ws,
         )
+        state.spawned_slices[slice_id] = goal.id
+        return goal.id
 
     async def _do_spawn_integrate(
         self, *, job_id: str, trigger_goal_id: str | None
@@ -2000,55 +2039,18 @@ class RailBuiltinExecutor:
         """
         state = await self._require(job_id)
 
-        maker_id: str | None = None
-        if trigger_goal_id:
-            # Resolve completion → retry merge for its maker.
-            resolved_maker = self._maker_id_for_resolve_trigger(state, trigger_goal_id)
-            if resolved_maker is not None:
-                maker_id = resolved_maker
-            else:
-                ann = state.annotations.get(trigger_goal_id)
-                if (
-                    ann is not None
-                    and "implementation" in (ann.tags or [])
-                    and "resolve" not in (ann.tags or [])
-                    and "feedback" not in (ann.tags or [])
-                    and ann.branch_status not in {"merged", "pruned"}
-                ):
-                    maker = self._ce._dag.get_goal(trigger_goal_id)
-                    if maker is not None and maker.status == "completed":
-                        maker_id = trigger_goal_id
-
+        maker_id = self._merge_target_maker(state, job_id, trigger_goal_id)
         if maker_id is None:
-            # dag_idle / non-maker trigger: pick oldest unmerged without resolve inflight.
-            for cand in self.unmerged_maker_ids(job_id):
-                if self.resolve_inflight_for_maker(job_id, cand) is None:
-                    maker_id = cand
-                    break
-            if maker_id is None:
-                return BuiltinResult(
-                    status="skipped",
-                    detail="no unmerged maker ready (resolve inflight or none)",
-                )
-
-        ann = state.annotations.get(maker_id)
-        if ann is None or "implementation" not in ann.tags:
-            return BuiltinResult(status="skipped", detail="trigger is not an implementation maker")
-        if ann.branch_status in {"merged", "pruned"}:
-            return BuiltinResult(status="skipped", detail=f"already {ann.branch_status}")
-        maker = self._ce._dag.get_goal(maker_id)
-        if maker is None or maker.status != "completed":
-            return BuiltinResult(status="skipped", detail="maker not completed")
-
-        # Skip while a resolve worker is already active (completed resolve → not inflight).
-        inflight = self.resolve_inflight_for_maker(job_id, maker_id)
-        if inflight is not None:
             return BuiltinResult(
                 status="skipped",
-                detail=f"resolve inflight for maker: {inflight[:8]}",
-                created_goal_ids=[inflight],
+                detail="no unmerged maker ready (resolve inflight or none)",
             )
+        skip = self._merge_maker_guards(state, job_id, maker_id)
+        if skip is not None:
+            return skip
 
+        ann = state.annotations.get(maker_id)
+        maker = self._ce._dag.get_goal(maker_id)
         created: list[str] = []
         repo = _job_workspace(self._ce, job_id)
         branch = ann.branch_id
@@ -2085,51 +2087,13 @@ class RailBuiltinExecutor:
                 )
             merge_detail = result.detail
             # Refresh other active maker worktrees.
-            for gid, other in state.annotations.items():
-                if gid == maker_id or "implementation" not in other.tags:
-                    continue
-                if other.branch_status in {"merged", "pruned", "conflict"}:
-                    continue
-                g = self._ce._dag.get_goal(gid)
-                if g is None or not g.workspace:
-                    continue
-                wt = Path(g.workspace)
-                if wt.exists():
-                    await asyncio.to_thread(
-                        worktree_ops.refresh_worktree_onto,
-                        wt,
-                        onto_branch=state.job_branch,
-                    )
+            await self._refresh_peer_worktrees(state, maker_id)
         else:
             # Non-git / worktrees disabled: still mark merged for streaming spawn.
             merge_detail = "annotated merged (git worktrees disabled or unavailable)"
 
         await self.annotate_goal(maker_id, job_id, branch_status="merged")
-        # Recycle the maker's worktree now that its branch is merged into the
-        # job branch — the slice worktree is dead weight after merge. Gated by
-        # the rail-declared worktree lifecycle policy (worktrees.recycle_on_merge)
-        # and the global agent.rail.lifecycle_worktree_recycle_enabled off-switch.
-        if (
-            self._worktree_support(state, repo)
-            and self._recycle_allowed(state, on="merge")
-            and maker.workspace
-        ):
-            maker_wt_path = Path(maker.workspace)
-            if maker_wt_path.is_dir() and ".soothe" in Path(maker.workspace).parts:
-                try:
-                    recycle = worktree_ops.remove_worktree(repo, maker_wt_path)
-                    if recycle.ok:
-                        logger.info(
-                            "merge_branches: recycled worktree %s (%s)",
-                            maker_wt_path.name,
-                            recycle.detail,
-                        )
-                except Exception:
-                    logger.warning(
-                        "merge_branches: worktree recycle failed for %s",
-                        maker_wt_path,
-                        exc_info=True,
-                    )
+        self._recycle_maker_worktree(state, repo, maker)
         await self._persist_job(state)
 
         # Per-maker review (does not block unrelated makers).
@@ -2164,6 +2128,105 @@ class RailBuiltinExecutor:
             detail=f"{merge_detail}; spawn={spawn.detail}",
             created_goal_ids=created,
         )
+
+    def _merge_target_maker(
+        self, state: RailJobState, job_id: str, trigger_goal_id: str | None
+    ) -> str | None:
+        """Pick the maker to merge: the resolve-trigger's maker, else oldest unmerged."""
+        if trigger_goal_id:
+            # Resolve completion → retry merge for its maker.
+            resolved_maker = self._maker_id_for_resolve_trigger(state, trigger_goal_id)
+            if resolved_maker is not None:
+                return resolved_maker
+            ann = state.annotations.get(trigger_goal_id)
+            if (
+                ann is not None
+                and "implementation" in (ann.tags or [])
+                and "resolve" not in (ann.tags or [])
+                and "feedback" not in (ann.tags or [])
+                and ann.branch_status not in {"merged", "pruned"}
+            ):
+                maker = self._ce._dag.get_goal(trigger_goal_id)
+                if maker is not None and maker.status == "completed":
+                    return trigger_goal_id
+        # dag_idle / non-maker trigger: pick oldest unmerged without resolve inflight.
+        for cand in self.unmerged_maker_ids(job_id):
+            if self.resolve_inflight_for_maker(job_id, cand) is None:
+                return cand
+        return None
+
+    def _merge_maker_guards(
+        self, state: RailJobState, job_id: str, maker_id: str
+    ) -> BuiltinResult | None:
+        """Skip conditions before a host merge, or None when the merge may run."""
+        ann = state.annotations.get(maker_id)
+        if ann is None or "implementation" not in ann.tags:
+            return BuiltinResult(status="skipped", detail="trigger is not an implementation maker")
+        if ann.branch_status in {"merged", "pruned"}:
+            return BuiltinResult(status="skipped", detail=f"already {ann.branch_status}")
+        maker = self._ce._dag.get_goal(maker_id)
+        if maker is None or maker.status != "completed":
+            return BuiltinResult(status="skipped", detail="maker not completed")
+
+        # Skip while a resolve worker is already active (completed resolve → not inflight).
+        inflight = self.resolve_inflight_for_maker(job_id, maker_id)
+        if inflight is not None:
+            return BuiltinResult(
+                status="skipped",
+                detail=f"resolve inflight for maker: {inflight[:8]}",
+                created_goal_ids=[inflight],
+            )
+        return None
+
+    async def _refresh_peer_worktrees(self, state: RailJobState, maker_id: str) -> None:
+        """Rebase other active maker worktrees onto the merged job branch."""
+        for gid, other in state.annotations.items():
+            if gid == maker_id or "implementation" not in other.tags:
+                continue
+            if other.branch_status in {"merged", "pruned", "conflict"}:
+                continue
+            g = self._ce._dag.get_goal(gid)
+            if g is None or not g.workspace:
+                continue
+            wt = Path(g.workspace)
+            if wt.exists():
+                await asyncio.to_thread(
+                    worktree_ops.refresh_worktree_onto,
+                    wt,
+                    onto_branch=state.job_branch,
+                )
+
+    def _recycle_maker_worktree(
+        self, state: RailJobState, repo: Path | None, maker: GoalNode
+    ) -> None:
+        """Remove the maker's worktree after merge (policy-gated, best-effort).
+
+        Gated by the rail-declared worktree lifecycle policy
+        (worktrees.recycle_on_merge) and the global
+        agent.rail.lifecycle_worktree_recycle_enabled off-switch.
+        """
+        if not (
+            self._worktree_support(state, repo)
+            and self._recycle_allowed(state, on="merge")
+            and maker.workspace
+        ):
+            return
+        maker_wt_path = Path(maker.workspace)
+        if maker_wt_path.is_dir() and ".soothe" in Path(maker.workspace).parts:
+            try:
+                recycle = worktree_ops.remove_worktree(repo, maker_wt_path)
+                if recycle.ok:
+                    logger.info(
+                        "merge_branches: recycled worktree %s (%s)",
+                        maker_wt_path.name,
+                        recycle.detail,
+                    )
+            except Exception:
+                logger.warning(
+                    "merge_branches: worktree recycle failed for %s",
+                    maker_wt_path,
+                    exc_info=True,
+                )
 
     async def _do_land_job_branch(
         self, *, job_id: str, trigger_goal_id: str | None

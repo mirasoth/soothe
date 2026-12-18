@@ -62,6 +62,34 @@ class _NormalizedRule:
     allow_multiple: bool = False
 
 
+@dataclass(frozen=True)
+class _GuardInputs:
+    """Evidence bundle one guard evaluation runs against."""
+
+    trigger_tags: list[str]
+    tags_by_goal: dict[str, list[str]]
+    sibling_statuses: dict[str, str]
+    structural: StructuralFacts
+
+
+def _condition_label(rail: RailDefinition, when: Any) -> tuple[str | None, str]:
+    """Resolve a `when` clause to (condition name, prompt text).
+
+    Named conditions take their YAML prose as text; bare strings fall back
+    to themselves (NL or inline condition name).
+    """
+    if isinstance(when, str) and when in rail.conditions:
+        return when, rail.conditions[when]
+    if isinstance(when, str) and when.startswith("$conditions."):
+        name = when.removeprefix("$conditions.")
+        return name, rail.conditions.get(name, when)
+    if isinstance(when, str):
+        if when in rail.conditions:
+            return when, rail.conditions[when]
+        return None, when
+    return None, str(when)
+
+
 class LoopRailInterpreter:
     """Job-scoped rail policy engine.
 
@@ -318,23 +346,7 @@ class LoopRailInterpreter:
                     return False, gr, "&".join(labels)
             return True, GuardResult(matched=True, reasoning="all matched"), "&".join(labels)
 
-        condition_name: str | None = None
-        condition_text: str
-        if isinstance(when, str) and when in rail.conditions:
-            condition_name = when
-            condition_text = rail.conditions[when]
-        elif isinstance(when, str) and when.startswith("$conditions."):
-            condition_name = when.removeprefix("$conditions.")
-            condition_text = rail.conditions.get(condition_name, when)
-        elif isinstance(when, str):
-            # Bare NL or condition name used inline
-            if when in rail.conditions:
-                condition_name = when
-                condition_text = rail.conditions[when]
-            else:
-                condition_text = when
-        else:
-            condition_text = str(when)
+        condition_name, condition_text = _condition_label(rail, when)
 
         if self._guards is None:
             # Fail closed without evaluator
@@ -345,6 +357,29 @@ class LoopRailInterpreter:
             )
 
         goal = await self._ce.get_goal(event.goal_id) if event.goal_id else None
+        inputs = await self._gather_guard_inputs(event, goal)
+        ctx = GuardContext(
+            job_id=event.job_id,
+            event=event.name,
+            goal_id=event.goal_id,
+            condition_name=condition_name,
+            condition_text=condition_text,
+            goal_summary=(goal.description if goal else "")[:500],
+            sibling_statuses=inputs.sibling_statuses,
+            tags_by_goal=inputs.tags_by_goal,
+            retry_count=int(goal.retry_count) if goal else 0,
+            extras={"trigger_tags": inputs.trigger_tags, "structural": inputs.structural},
+        )
+        result = await self._guards.evaluate(ctx)
+        return result.matched, result, condition_name or condition_text
+
+    async def _gather_guard_inputs(self, event: RailEvent, goal: Any) -> _GuardInputs:
+        """Gather the evidence one guard evaluation runs against.
+
+        Hydrates trigger tags (fail-closed repair from CE), derives the
+        per-tag goal id lists from the job's descendants, and assembles the
+        CE structural facts — the full prompt-facing evidence in one pass.
+        """
         descendants = await self._builtins.descendant_goals(event.job_id)
         siblings = {g.id: g.status for g in descendants}
         tags_by_goal = await self._builtins.tags_by_goal(event.job_id)
@@ -516,20 +551,12 @@ class LoopRailInterpreter:
             ),
             trigger_findings=list(goal.findings) if goal else [],
         )
-        ctx = GuardContext(
-            job_id=event.job_id,
-            event=event.name,
-            goal_id=event.goal_id,
-            condition_name=condition_name,
-            condition_text=condition_text,
-            goal_summary=(goal.description if goal else "")[:500],
-            sibling_statuses=siblings,
+        return _GuardInputs(
+            trigger_tags=trigger_tags,
             tags_by_goal=tags_by_goal,
-            retry_count=int(goal.retry_count) if goal else 0,
-            extras={"trigger_tags": trigger_tags, "structural": structural},
+            sibling_statuses=siblings,
+            structural=structural,
         )
-        result = await self._guards.evaluate(ctx)
-        return result.matched, result, condition_name or condition_text
 
 
 def _rule_event(entry: dict[str, Any]) -> str:
