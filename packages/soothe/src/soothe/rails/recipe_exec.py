@@ -255,14 +255,7 @@ class RecipeRunner:
         gids = [g for g in gids if g and g != ctx.job_id]
         if not gids:
             return
-        root = await self._ex._ce.get_goal(ctx.job_id)
-        if root is None:
-            return
-        deps = list(root.depends_on or [])
-        for gid in gids:
-            if gid not in deps:
-                deps.append(gid)
-        await self._ex._ce.update_dependencies(ctx.job_id, deps)
+        await self._ex._add_root_depends(ctx.job_id, gids)
 
     async def _op_pause_job(self, spec: Any, ctx: _RecipeCtx) -> None:
         del spec

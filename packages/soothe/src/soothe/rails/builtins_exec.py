@@ -210,6 +210,41 @@ def safe_job_dirname(job_id: str) -> str | None:
     return safe
 
 
+def default_scout_plan(state: RailJobState, job_id: str) -> list[dict[str, Any]]:
+    """The synthetic scout plan used when a job carries no decompose plan.
+
+    Single source for the goal-mode and step-mode variants (previously a
+    copy-pasted pair a scout-plan change could fork).
+    """
+    return [
+        {
+            "description": scout_explore_brief(job_id=job_id, domain_index=i + 1),
+            "tags": ["exploration"],
+            "role": "scout",
+        }
+        for i in range(state.effective_scout_count())
+    ]
+
+
+def is_wave_maker_ann(ann: GoalAnnotation) -> bool:
+    """Base wave-maker membership: an implementation branch, feedback excluded.
+
+    Single source of the maker predicate's shared clauses — six sites
+    previously spelled "implementation in tags" with drifting exclusion
+    subsets, and a maker missed by one subset is a maker the rail forgets
+    to merge. Call sites layer only their genuinely distinct extras: not a
+    pruned retry (`is_mergeable_maker_ann`), not a resolve round, terminal
+    status, merge state.
+    """
+    tags = ann.tags or []
+    return "implementation" in tags and "feedback" not in tags
+
+
+def is_mergeable_maker_ann(ann: GoalAnnotation) -> bool:
+    """A wave maker whose branch is not a pruned retry."""
+    return is_wave_maker_ann(ann) and ann.branch_status != "pruned"
+
+
 def acceptance_latch_met(
     *,
     rail_acceptance_met: bool = False,
@@ -456,6 +491,49 @@ class RailBuiltinExecutor:
         async with self._lock:
             self._persist_rail_state_unlocked(state)
 
+    def _completed_annotated_ids(
+        self,
+        state: RailJobState,
+        *,
+        where: Callable[[GoalAnnotation], bool],
+    ) -> list[str]:
+        """Ids of completed goals carrying an annotation matching `where`.
+
+        Single owner of the "completed goals carrying tag X" scan (six
+        hand-copied comprehensions); each call site passes only its own
+        annotation filter so per-site exclusion sets stay behavior.
+        """
+        return [
+            gid
+            for gid, ann in state.annotations.items()
+            if where(ann)
+            and (g := self._ce._dag.get_goal(gid)) is not None
+            and g.status == "completed"
+        ]
+
+    async def _add_root_depends(
+        self,
+        job_id: str,
+        gids: list[str] | tuple[str, ...],
+        *,
+        drop: tuple[str, ...] = (),
+    ) -> None:
+        """Append goal ids to the job root's dependencies (single owner).
+
+        Optional `drop` removes ids first (the retry builtins detach the
+        failed trigger before wiring its replacement). No-op when the root
+        goal no longer exists. The eight previous hand-spelled copies are
+        gone; the YAML recipe path routes through this helper too.
+        """
+        root = await self._ce.get_goal(job_id)
+        if root is None:
+            return
+        deps = [d for d in (root.depends_on or []) if d not in drop]
+        for gid in gids:
+            if gid not in deps:
+                deps.append(gid)
+        await self._ce.update_dependencies(job_id, deps)
+
     def _rail_state_path(self, job_id: str) -> Path | None:
         if self._jobs_root is None:
             return None
@@ -624,6 +702,18 @@ class RailBuiltinExecutor:
                         ann.role = goal.role
                     self._persist_rail_state_unlocked(state)
             return list(ce_tags)
+
+    def _qa_verify_brief(self, job_id: str) -> str:
+        """The QA-verify goal brief with the job's acceptance contract.
+
+        Single source (goal-mode and step-mode QA builtins previously
+        copy-pasted the text; an edit in one would drift the other).
+        """
+        brief = self._acceptance_brief_for_job(job_id)
+        return ensure_qa_verify_discipline(
+            f"QA verify for job {job_id}. Run acceptance checks against "
+            f"the job contract and report pass/fail with evidence.\n\n{brief}"
+        )
 
     def _acceptance_brief_for_job(self, job_id: str) -> str:
         """Acceptance contract blurb for QA/verify goal descriptions."""
@@ -800,12 +890,7 @@ class RailBuiltinExecutor:
             role=role,
             branch_id=job_id,
         )
-        root = await self._ce.get_goal(job_id)
-        if root is not None:
-            deps = list(root.depends_on or [])
-            if arch.id not in deps:
-                deps.append(arch.id)
-            await self._ce.update_dependencies(job_id, deps)
+        await self._add_root_depends(job_id, [arch.id])
 
         logger.info(
             "plan_milestones verify existing WavePlan job=%s arch=%s source=%s "
@@ -824,16 +909,7 @@ class RailBuiltinExecutor:
         self, *, job_id: str, trigger_goal_id: str | None
     ) -> BuiltinResult:
         state = await self._require(job_id)
-        plan = state.decompose_plan
-        if plan is None:
-            plan = [
-                {
-                    "description": scout_explore_brief(job_id=job_id, domain_index=i + 1),
-                    "tags": ["exploration"],
-                    "role": "scout",
-                }
-                for i in range(state.effective_scout_count())
-            ]
+        plan = state.decompose_plan or default_scout_plan(state, job_id)
         created: list[str] = []
         for i, spec in enumerate(plan):
             tags = list(spec.get("tags") or ["exploration"])
@@ -874,13 +950,7 @@ class RailBuiltinExecutor:
         self, *, job_id: str, trigger_goal_id: str | None
     ) -> BuiltinResult:
         state = await self._require(job_id)
-        informs = [
-            gid
-            for gid, ann in state.annotations.items()
-            if "exploration" in ann.tags
-            and (g := self._ce._dag.get_goal(gid)) is not None
-            and g.status == "completed"
-        ]
+        informs = self._completed_annotated_ids(state, where=lambda a: "exploration" in a.tags)
         plan = await self._ce.create_goal(
             plan_implementation_brief(job_id=job_id),
             parent_id=job_id,
@@ -960,12 +1030,7 @@ class RailBuiltinExecutor:
             role=role,
             branch_id=job_id,
         )
-        root = await self._ce.get_goal(job_id)
-        if root is not None:
-            deps = list(root.depends_on or [])
-            if arch.id not in deps:
-                deps.append(arch.id)
-            await self._ce.update_dependencies(job_id, deps)
+        await self._add_root_depends(job_id, [arch.id])
         return BuiltinResult(
             status="success",
             detail="spawned architecture milestones",
@@ -1254,13 +1319,7 @@ class RailBuiltinExecutor:
                 detail="no ready unspawned slices",
             )
 
-        arch_ids = [
-            gid
-            for gid, ann in state.annotations.items()
-            if "architecture" in ann.tags
-            and (g := self._ce._dag.get_goal(gid)) is not None
-            and g.status == "completed"
-        ]
+        arch_ids = self._completed_annotated_ids(state, where=lambda a: "architecture" in a.tags)
 
         repo = _job_workspace(self._ce, job_id)
         if state.worktrees_enabled and repo is not None and _is_git_repo(repo):
@@ -1357,13 +1416,8 @@ class RailBuiltinExecutor:
             state.wave_index += 1
         await self._persist_job(state)
 
-        root = await self._ce.get_goal(job_id)
-        if root is not None and created:
-            deps = list(root.depends_on or [])
-            for gid in created:
-                if gid not in deps:
-                    deps.append(gid)
-            await self._ce.update_dependencies(job_id, deps)
+        if created:
+            await self._add_root_depends(job_id, created)
 
         detail = f"spawned {len(created)} ready makers slices={ready} source={resolution.source}"
         return BuiltinResult(
@@ -1380,15 +1434,7 @@ class RailBuiltinExecutor:
         Shipped greenfield/migration use host `merge_branches` instead.
         """
         state = await self._require(job_id)
-        makers = [
-            gid
-            for gid, ann in state.annotations.items()
-            if "implementation" in ann.tags
-            and "feedback" not in ann.tags
-            and ann.branch_status != "pruned"
-            and (g := self._ce._dag.get_goal(gid)) is not None
-            and g.status == "completed"
-        ]
+        makers = self._completed_annotated_ids(state, where=is_mergeable_maker_ann)
         if not makers and trigger_goal_id:
             makers = [trigger_goal_id]
         ws = _job_workspace(self._ce, job_id)
@@ -1426,13 +1472,7 @@ class RailBuiltinExecutor:
         state = await self._require(job_id)
         deps = [trigger_goal_id] if trigger_goal_id else []
         # Prefer integrate as dependency when present.
-        integrates = [
-            gid
-            for gid, ann in state.annotations.items()
-            if "integrate" in ann.tags
-            and (g := self._ce._dag.get_goal(gid)) is not None
-            and g.status == "completed"
-        ]
+        integrates = self._completed_annotated_ids(state, where=lambda a: "integrate" in a.tags)
         if integrates:
             deps = integrates
         ws = _job_workspace(self._ce, job_id)
@@ -1468,13 +1508,7 @@ class RailBuiltinExecutor:
         deps = [trigger_goal_id] if trigger_goal_id else []
         state = await self._require(job_id)
         # Prefer commit milestone as review base when available.
-        commits = [
-            gid
-            for gid, ann in state.annotations.items()
-            if "commit" in ann.tags
-            and (g := self._ce._dag.get_goal(gid)) is not None
-            and g.status == "completed"
-        ]
+        commits = self._completed_annotated_ids(state, where=lambda a: "commit" in a.tags)
         if commits:
             deps = commits[-1:]
         ws = _job_workspace(self._ce, job_id)
@@ -1504,12 +1538,8 @@ class RailBuiltinExecutor:
     async def _do_qa_verify(self, *, job_id: str, trigger_goal_id: str | None) -> BuiltinResult:
         deps = [trigger_goal_id] if trigger_goal_id else []
         state = await self._require(job_id)
-        brief = self._acceptance_brief_for_job(job_id)
         ws = _job_workspace(self._ce, job_id)
-        qa_text = ensure_qa_verify_discipline(
-            f"QA verify for job {job_id}. Run acceptance checks against "
-            f"the job contract and report pass/fail with evidence.\n\n{brief}"
-        )
+        qa_text = self._qa_verify_brief(job_id)
         goal = await self._ce.create_goal(
             qa_text,
             parent_id=job_id,
@@ -1664,13 +1694,7 @@ class RailBuiltinExecutor:
             await self._ce.cancel_goal(trigger_goal_id, reason="rail:retry_maker_replace")
         await self.annotate_goal(trigger_goal_id, job_id, branch_status="pruned")
 
-        arch_ids = [
-            gid
-            for gid, a in state.annotations.items()
-            if "architecture" in a.tags
-            and (g := self._ce._dag.get_goal(gid)) is not None
-            and g.status == "completed"
-        ]
+        arch_ids = self._completed_annotated_ids(state, where=lambda a: "architecture" in a.tags)
         repo = _job_workspace(self._ce, job_id)
         maker_ws: str | None = str(repo) if repo else None
         if not state.job_branch:
@@ -1723,12 +1747,7 @@ class RailBuiltinExecutor:
             branch_id=branch,
         )
 
-        root = await self._ce.get_goal(job_id)
-        if root is not None:
-            deps = [d for d in (root.depends_on or []) if d != trigger_goal_id]
-            if replacement.id not in deps:
-                deps.append(replacement.id)
-            await self._ce.update_dependencies(job_id, deps)
+        await self._add_root_depends(job_id, [replacement.id], drop=(trigger_goal_id,))
 
         return BuiltinResult(
             status="success",
@@ -1771,12 +1790,7 @@ class RailBuiltinExecutor:
             return result
 
         new_arch_id = result.created_goal_ids[0]
-        root = await self._ce.get_goal(job_id)
-        if root is not None:
-            deps = [d for d in (root.depends_on or []) if d != trigger_goal_id]
-            if new_arch_id not in deps:
-                deps.append(new_arch_id)
-            await self._ce.update_dependencies(job_id, deps)
+        await self._add_root_depends(job_id, [new_arch_id], drop=(trigger_goal_id,))
 
         return BuiltinResult(
             status="success",
@@ -1832,10 +1846,9 @@ class RailBuiltinExecutor:
             return []
         out: list[str] = []
         for gid, ann in state.annotations.items():
-            tags = ann.tags or []
-            if "implementation" not in tags or "feedback" in tags:
+            if not is_wave_maker_ann(ann):
                 continue
-            if "resolve" in tags:
+            if "resolve" in (ann.tags or []):
                 continue
             if ann.branch_status not in {"active", "conflict"}:
                 continue
@@ -1949,12 +1962,7 @@ class RailBuiltinExecutor:
             branch_status="conflict",
         )
         await self.annotate_goal(maker_id, job_id, branch_status="conflict")
-        root = await self._ce.get_goal(job_id)
-        if root is not None:
-            deps = list(root.depends_on or [])
-            if resolve.id not in deps:
-                deps.append(resolve.id)
-            await self._ce.update_dependencies(job_id, deps)
+        await self._add_root_depends(job_id, [resolve.id])
         return resolve.id
 
     async def _do_merge_branches(
@@ -2133,13 +2141,7 @@ class RailBuiltinExecutor:
         )
         created.extend(list(spawn.created_goal_ids or []))
 
-        root = await self._ce.get_goal(job_id)
-        if root is not None:
-            deps = list(root.depends_on or [])
-            for gid in created:
-                if gid not in deps:
-                    deps.append(gid)
-            await self._ce.update_dependencies(job_id, deps)
+        await self._add_root_depends(job_id, created)
 
         return BuiltinResult(
             status="success",
@@ -2400,16 +2402,7 @@ class RailBuiltinExecutor:
         root = await self._ensure_root_step(job_id, state)
         if root is None:
             return BuiltinResult(status="error", detail="goal root missing")
-        plan = state.decompose_plan
-        if plan is None:
-            plan = [
-                {
-                    "description": scout_explore_brief(job_id=job_id, domain_index=i + 1),
-                    "tags": ["exploration"],
-                    "role": "scout",
-                }
-                for i in range(state.effective_scout_count())
-            ]
+        plan = state.decompose_plan or default_scout_plan(state, job_id)
         subtasks: list[ProposedSubtask] = []
         for spec in plan:
             description = str(spec.get("description") or "").strip()
@@ -2593,11 +2586,7 @@ class RailBuiltinExecutor:
             ]
             if completed_actions:
                 deps.append(completed_actions[-1].id)
-        brief = self._acceptance_brief_for_job(job_id)
-        qa_text = ensure_qa_verify_discipline(
-            f"QA verify for job {job_id}. Run acceptance checks against "
-            f"the job contract and report pass/fail with evidence.\n\n{brief}"
-        )
+        qa_text = self._qa_verify_brief(job_id)
         qa = StepNode(
             id=f"{allocate_plan_id()}-01",
             description=qa_text,

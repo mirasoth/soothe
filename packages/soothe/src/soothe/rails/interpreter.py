@@ -16,6 +16,7 @@ from soothe.rails.builtins_exec import (
     RailBuiltinExecutor,
     RailJobState,
     acceptance_latch_met,
+    is_mergeable_maker_ann,
 )
 
 if TYPE_CHECKING:
@@ -303,18 +304,9 @@ class LoopRailInterpreter:
                 sub = _NormalizedRule(
                     rule_id=rule.rule_id,
                     event=rule.event,
-                    when=part
-                    if not isinstance(part, dict) or "nl" in part or "check" in part
-                    else part,
+                    when=part["nl"] if isinstance(part, dict) and "nl" in part else part,
                     then=rule.then,
                 )
-                if isinstance(part, dict) and "nl" in part:
-                    sub = _NormalizedRule(
-                        rule_id=rule.rule_id,
-                        event=rule.event,
-                        when=part["nl"],
-                        then=rule.then,
-                    )
                 matched, gr, label = await self._eval_when(rail, sub, event)
                 labels.append(label or "")
                 if not matched:
@@ -433,9 +425,12 @@ class LoopRailInterpreter:
 
         def _is_wave_maker(gid: str, tags: list[str]) -> bool:
             """Active wave maker — exclude feedback optimize and pruned retries."""
-            if "implementation" not in tags:
-                return False
-            if "feedback" in tags:
+            ann = job_state.annotations.get(gid) if job_state is not None else None
+            if ann is not None:
+                # Single-source maker predicate (builtins_exec).
+                return is_mergeable_maker_ann(ann)
+            # Annotation absent (state trimmed): fall back to tags + CE status.
+            if "implementation" not in tags or "feedback" in tags:
                 return False
             return _branch_status(gid) != "pruned"
 
