@@ -60,6 +60,8 @@ class ClarificationDetector:
         # the station policy skips its own veritas call (no double LLM).
         if value.get("gate_deferred"):
             metadata["gate_deferred"] = True
+            if value.get("gate_proposed"):
+                metadata["gate_proposed"] = True
             raw_kind = value.get("gate_deferred_kind")
             if isinstance(raw_kind, str) and raw_kind.strip():
                 metadata["gate_deferred_kind"] = raw_kind

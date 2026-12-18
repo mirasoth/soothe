@@ -9,7 +9,7 @@ from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import ContextT, ModelRequest, ModelResponse
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from soothe.config.constants import (
     DEFAULT_LOOKUP_CONVERGENCE_THRESHOLD,
@@ -17,6 +17,7 @@ from soothe.config.constants import (
 )
 from soothe.prompts import LOOKUP_CONVERGENCE_HINT, LOOKUP_SERIAL_WAVE_HINT
 from soothe.sloop.decompose import runtime as _decompose_runtime
+from soothe.sloop.middleware.system_addendum import append_system_addendum
 from soothe.sloop.utils.config_keys import SOOTHE_EVAL_STEP_ID_KEY
 
 logger = logging.getLogger(__name__)
@@ -96,20 +97,12 @@ def _limits(conf: dict[str, Any]) -> tuple[int, int]:
 
 
 def _with_addendum(request: ModelRequest[ContextT], addendum: str) -> ModelRequest[ContextT]:
-    """Append `addendum` to the system message, keeping str and block content forms."""
-    system = request.system_message
-    if system is None:
-        return request
-    content = system.content
-    if isinstance(content, str):
-        return request.override(system_message=SystemMessage(content=f"{content}\n\n{addendum}"))
-    if isinstance(content, list):
-        return request.override(
-            system_message=SystemMessage(
-                content=[*content, {"type": "text", "text": f"\n\n{addendum}"}]
-            )
-        )
-    return request
+    """Append `addendum` to the system message (shared helper, non-idempotent).
+
+    The request is rebuilt per middleware invocation, so the non-idempotent
+    form is correct here.
+    """
+    return append_system_addendum(request, addendum)
 
 
 class LookupGuidanceMiddleware(AgentMiddleware):

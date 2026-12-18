@@ -386,15 +386,7 @@ def handle_plan_mode_review_answer(
         ctx.scratch.plan_review_comments = None
         _record_plan_action_ledger(ctx, "Plan approved by operator.")
         logger.info("[PlanModeReview] Plan approved; follow-on exec goal enqueues on finalize")
-        return {
-            "relay_state": {
-                **_relay_state_answers_cleared(relay_state),
-                "inbox": [],
-                "scratch": {},
-            },
-            "intent_route": None,
-            "plan_approved_follow_on": True,
-        }
+        return _review_terminal(relay_state, "plan_approved_follow_on")
 
     if action == "reject":
         if path:
@@ -405,15 +397,7 @@ def handle_plan_mode_review_answer(
         ctx.scratch.plan_review_comments = None
         ctx.scratch.plan_rejected = True
         logger.info("[PlanModeReview] Plan rejected; terminating current goal without report")
-        return {
-            "relay_state": {
-                **_relay_state_answers_cleared(relay_state),
-                "inbox": [],
-                "scratch": {},
-            },
-            "intent_route": None,
-            "plan_rejected_terminal": True,
-        }
+        return _review_terminal(relay_state, "plan_rejected_terminal")
 
     if action == "refine":
         # Store the user's comments as refinement feedback for the next
@@ -449,18 +433,52 @@ async def _refine_plan(ctx: LoopRuntimeContext) -> str:
     prior = (getattr(ctx.scratch, "plan_draft_markdown", None) or "").strip()
     if not comments or not prior:
         return ""
-    strange_loop = ctx.strange_loop
-    synth_llm = strange_loop.goal_synthesis_model() or strange_loop._fast_llm
+    synth_llm = _synthesis_llm(ctx)
     if synth_llm is None:
         logger.warning("[PlanModeReview] No synthesis model for refinement")
         return ""
     return await synthesize_plan(
         ctx,
         llm=synth_llm,
-        config=strange_loop.config,
+        config=ctx.strange_loop.config,
         refinement_comments=comments,
         prior_plan=prior,
     )
+
+
+def _synthesis_llm(ctx: LoopRuntimeContext) -> Any:
+    """Resolve the plan-synthesis model (goal synthesis model, else fast LLM).
+
+    Single owner — the refinement and fresh-draft paths previously spelled
+    this resolution (and its None-warning contract) twice.
+    """
+    strange_loop = ctx.strange_loop
+    return strange_loop.goal_synthesis_model() or strange_loop._fast_llm
+
+
+def _token_usage(ctx: LoopRuntimeContext) -> dict[str, Any]:
+    """Token-usage sub-dict shared by the plan-review event payloads."""
+    return {
+        "total_tokens_used": ctx.loop_state.total_tokens_used,
+        "token_usage_source": ctx.loop_state.token_usage_source(),
+    }
+
+
+def _review_terminal(relay_state: dict[str, Any] | None, flag_key: str) -> dict[str, Any]:
+    """Close the review relay turn for an approve/reject terminal return.
+
+    Both terminals reset the inbox/scratch and clear answers — the protocol
+    previously spelled two hand-written copies.
+    """
+    return {
+        "relay_state": {
+            **_relay_state_answers_cleared(relay_state),
+            "inbox": [],
+            "scratch": {},
+        },
+        "intent_route": None,
+        flag_key: True,
+    }
 
 
 async def node_plan_review(ctx: LoopRuntimeContext, state: dict[str, Any]) -> dict[str, Any]:
@@ -486,8 +504,7 @@ async def node_plan_review(ctx: LoopRuntimeContext, state: dict[str, Any]) -> di
                 "plan_refinement_started",
                 {
                     "comments": comments[:200] if comments else "",
-                    "total_tokens_used": ctx.loop_state.total_tokens_used,
-                    "token_usage_source": ctx.loop_state.token_usage_source(),
+                    **_token_usage(ctx),
                 },
             )
             refined = await _refine_plan(ctx)
@@ -504,8 +521,7 @@ async def node_plan_review(ctx: LoopRuntimeContext, state: dict[str, Any]) -> di
                     "plan_refinement_completed",
                     {
                         "plan_chars": len(refined),
-                        "total_tokens_used": ctx.loop_state.total_tokens_used,
-                        "token_usage_source": ctx.loop_state.token_usage_source(),
+                        **_token_usage(ctx),
                     },
                 )
             else:
@@ -539,25 +555,18 @@ async def node_plan_review(ctx: LoopRuntimeContext, state: dict[str, Any]) -> di
         # Extraction failed: fall back to LLM-driven plan synthesis from
         # execute_step ledger evidence.
         strange_loop = ctx.strange_loop
-        synth_llm = strange_loop.goal_synthesis_model() or strange_loop._fast_llm
+        synth_llm = _synthesis_llm(ctx)
         if synth_llm is None:
             logger.warning("[PlanModeReview] No synthesis model available")
             plan_draft = ""
         else:
-            await ctx.emit(
-                "plan_synthesis_started",
-                {
-                    "total_tokens_used": ctx.loop_state.total_tokens_used,
-                    "token_usage_source": ctx.loop_state.token_usage_source(),
-                },
-            )
+            await ctx.emit("plan_synthesis_started", {**_token_usage(ctx)})
             plan_draft = await synthesize_plan(ctx, llm=synth_llm, config=strange_loop.config)
             await ctx.emit(
                 "plan_synthesis_completed",
                 {
                     "plan_chars": len(plan_draft),
-                    "total_tokens_used": ctx.loop_state.total_tokens_used,
-                    "token_usage_source": ctx.loop_state.token_usage_source(),
+                    **_token_usage(ctx),
                 },
             )
 

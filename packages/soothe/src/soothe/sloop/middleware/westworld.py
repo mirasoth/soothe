@@ -12,10 +12,11 @@ from langchain.agents.middleware.types import (
     ModelRequest,
     ModelResponse,
 )
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage
 
 from soothe.prompts import WESTWORLD_FANOUT_ADDENDUM
 from soothe.sloop.decompose import runtime as _decompose_runtime
+from soothe.sloop.middleware.system_addendum import append_system_addendum
 from soothe.sloop.orchestrator.runtime_context import READONLY_INTERACTION_MODES
 from soothe.sloop.utils.config_keys import (
     SOOTHE_DECOMPOSE_STEP_ID_KEY,
@@ -73,30 +74,14 @@ def _append_addenda(
     request: ModelRequest[ContextT],
     addenda: list[str],
 ) -> ModelRequest[ContextT]:
-    """Append trigger addenda to the system message (str + list content, idempotent)."""
+    """Append trigger addenda to the system message (idempotent shared helper).
+
+    The fan-out hook re-runs on replayed turns, so the combined block must
+    not be appended twice.
+    """
     if not addenda:
         return request
-    system = request.system_message
-    if system is None or not hasattr(system, "content"):
-        return request
-    content = system.content
-    combined = "\n\n".join(addenda)
-    if isinstance(content, str):
-        if combined in content:
-            return request
-        return request.override(system_message=SystemMessage(content=f"{content}\n\n{combined}"))
-    if isinstance(content, list):
-        # Idempotent: skip if the full combined block is already present.
-        existing_text = "\n".join(
-            block.get("text", "")
-            for block in content
-            if isinstance(block, dict) and "text" in block
-        )
-        if combined in existing_text:
-            return request
-        new_blocks = [*content, {"type": "text", "text": f"\n\n{combined}"}]
-        return request.override(system_message=SystemMessage(content=new_blocks))
-    return request
+    return append_system_addendum(request, "\n\n".join(addenda), idempotent=True)
 
 
 class WestWorldMiddleware(AgentMiddleware):

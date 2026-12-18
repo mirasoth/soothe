@@ -40,7 +40,9 @@ from soothe.sloop.clarification.directive_history import (
 from soothe.sloop.clarification.gate_kinds import (
     METADATA_AUTO_ANSWER,
     METADATA_AUTO_CONFIDENCE,
+    MODE_AUTO_CONFIRM,
     AskUserResumeMarker,
+    VeritasProposal,
     classify_gate,
     classify_veritas_result,
     veritas_answers,
@@ -50,6 +52,7 @@ from soothe.sloop.clarification.origins import ORIGIN_EXECUTE
 from soothe.sloop.clarification.protocol import (
     ClarificationRequest,
     LoopStateView,
+    decode_resume_answers,
 )
 from soothe.sloop.middleware.auto_mode_context import AutoModeContext
 from soothe.sloop.utils.config_keys import (
@@ -64,7 +67,7 @@ from soothe.utils.text import truncate_text
 logger = logging.getLogger(__name__)
 
 _ASK_USER_TOOL = "ask_user"
-GATE_KIND_AUTO_CONFIRM = "auto_confirm"
+GATE_KIND_AUTO_CONFIRM = MODE_AUTO_CONFIRM
 
 # Configurable key the executor writes the per-step LoopStateView under.
 _LOOP_VIEW_KEY = SOOTHE_VERITAS_LOOP_VIEW_KEY
@@ -226,11 +229,14 @@ class AskUserGateMiddleware(AgentMiddleware):
             if proposal is not None:
                 # Every deferred call is a confident answer awaiting the
                 # human's confirmation: the station proposes the whole set.
-                answers, confidence, rationale = proposal
-                payload["gate_deferred_kind"] = GATE_KIND_AUTO_CONFIRM
-                payload[METADATA_AUTO_ANSWER] = list(answers)
-                payload[METADATA_AUTO_CONFIDENCE] = confidence
-                payload["auto_rationale"] = rationale
+                # `gate_proposed` marks the proposal; `gate_deferred_kind`
+                # carries only a defer kind (a gate-mode token here previously
+                # leaked into the deferred-event taxonomy downstream).
+                payload["gate_proposed"] = True
+                payload["gate_deferred_kind"] = "explicit"
+                payload[METADATA_AUTO_ANSWER] = list(proposal.answers)
+                payload[METADATA_AUTO_CONFIDENCE] = proposal.confidence
+                payload["auto_rationale"] = proposal.rationale
             else:
                 payload["gate_deferred_kind"] = next(
                     (o.kind for _, _, o in deferred if o.kind), "explicit"
@@ -443,14 +449,13 @@ class AskUserGateMiddleware(AgentMiddleware):
         resumed: Any,
         answers_by_idx: dict[int, str],
     ) -> None:
-        """Map the resume payload's answers back onto the deferred calls."""
-        raw = resumed.get("answers", resumed) if isinstance(resumed, dict) else resumed
-        if isinstance(raw, str):
-            flat: list[str] = [raw]
-        elif isinstance(raw, list):
-            flat = [str(a) for a in raw]
-        else:
-            flat = []
+        """Map the resume payload's answers back onto the deferred calls.
+
+        Decoding goes through `protocol.decode_resume_answers` — the same
+        single owner the interactive policy uses (a missing-key dict and an
+        empty/absent payload are both "no answers"; the answers are stripped).
+        """
+        flat = decode_resume_answers(resumed) or []
         if not flat:
             return
         pos = 0
@@ -550,7 +555,11 @@ def _bundle_proposal(
         value = float(outcome.result.confidence)
         confidence = value if confidence is None else min(confidence, value)
         rationales.append(str(outcome.result.rationale or ""))
-    return tuple(answers), float(confidence or 0.0), " | ".join(r for r in rationales if r)
+    return VeritasProposal(
+        answers=tuple(answers),
+        confidence=float(confidence or 0.0),
+        rationale=" | ".join(r for r in rationales if r),
+    )
 
 
 __all__ = ["AskUserGateMiddleware"]

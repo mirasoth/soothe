@@ -116,37 +116,39 @@ class _CircuitBreakerClassifier:
                 status,
             )
 
-    def invoke(self, request: Any, **kwargs: Any) -> Any:
+    def _guarded(self, fn_name: str, *args: Any, **kwargs: Any) -> Any:
+        """Run one classifier call through the circuit breaker.
+
+        Single check→call→trip wrapper for every delegate method (the four
+        invoke/ainvoke/batch/abatch bodies previously repeated it verbatim).
+        """
         self._check_circuit()
         try:
-            return self._classifier.invoke(request, **kwargs)
+            return getattr(self._classifier, fn_name)(*args, **kwargs)
         except Exception as exc:
             self._maybe_trip(exc)
             raise
+
+    async def _guarded_async(self, fn_name: str, *args: Any, **kwargs: Any) -> Any:
+        """Async variant — the await must sit inside the guard's try block."""
+        self._check_circuit()
+        try:
+            return await getattr(self._classifier, fn_name)(*args, **kwargs)
+        except Exception as exc:
+            self._maybe_trip(exc)
+            raise
+
+    def invoke(self, request: Any, **kwargs: Any) -> Any:
+        return self._guarded("invoke", request, **kwargs)
 
     async def ainvoke(self, request: Any, **kwargs: Any) -> Any:
-        self._check_circuit()
-        try:
-            return await self._classifier.ainvoke(request, **kwargs)
-        except Exception as exc:
-            self._maybe_trip(exc)
-            raise
+        return await self._guarded_async("ainvoke", request, **kwargs)
 
     def batch(self, requests: list[Any], **kwargs: Any) -> list[Any]:
-        self._check_circuit()
-        try:
-            return self._classifier.batch(requests, **kwargs)
-        except Exception as exc:
-            self._maybe_trip(exc)
-            raise
+        return self._guarded("batch", requests, **kwargs)
 
     async def abatch(self, requests: list[Any], **kwargs: Any) -> list[Any]:
-        self._check_circuit()
-        try:
-            return await self._classifier.abatch(requests, **kwargs)
-        except Exception as exc:
-            self._maybe_trip(exc)
-            raise
+        return await self._guarded_async("abatch", requests, **kwargs)
 
 
 def resolve_classifier_provider(soothe_config: Any) -> tuple[str, dict[str, Any]] | None:

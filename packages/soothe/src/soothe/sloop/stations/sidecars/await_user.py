@@ -138,7 +138,9 @@ async def node_await_clarification(
     if resume_turn:
         # Tell the policy a human answer is already in flight so it consumes
         # the relay head instead of re-evaluating (and re-announcing) it.
-        request = replace(request, metadata={**request.metadata, "resume_turn": True})
+        # First-class field (legacy checkpoints carry it inside metadata;
+        # `request_from_state` backfills on load).
+        request = replace(request, resume_turn=True)
     if not resume_turn:
         await ctx.emit(_EVT_CLARIFICATION_REQUESTED, requested_payload)
         # The interactive policy pauses on a LangGraph ``interrupt`` below —

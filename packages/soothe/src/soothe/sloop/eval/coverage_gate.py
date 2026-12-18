@@ -134,6 +134,7 @@ def build_evidence(goal: Any, task_complexity: str | None = None) -> dict[str, A
     close_reports = [n.close_report for n in completed if n.close_report is not None]
     signals = _unconsumed_signals(goal)
     latest = signals[-1] if signals else None
+    audit_signal_list = list(audit_signals(goal))
     leaves = [
         n for n in completed if not any(child.parent_step_id == n.id for child in action_nodes)
     ]
@@ -142,7 +143,12 @@ def build_evidence(goal: Any, task_complexity: str | None = None) -> dict[str, A
     windowed_reports = [
         n.close_report for n in completed if n.close_report is not None and n.id in window_ids
     ]
+    # The scan results ride on the bundle so `_clean_evidence` and the
+    # decision chain reuse them instead of rescanning between two checks that
+    # cannot mutate in between (signals are consumed only at the end).
     return {
+        "unconsumed_signal_list": signals,
+        "audit_signal_list": audit_signal_list,
         "task_complexity": task_complexity,
         "structural_eval_required": bool(goal.steps.eval_required()),
         "action_count": len(action_nodes),
@@ -167,7 +173,7 @@ def build_evidence(goal: Any, task_complexity: str | None = None) -> dict[str, A
         "pce_signal_kinds": [s.kind for s in signals],
         "latest_signal_kind": latest.kind if latest is not None else None,
         "latest_signal_confidence": latest.confidence if latest is not None else None,
-        "audit_signal_count": len(audit_signals(goal)),
+        "audit_signal_count": len(audit_signal_list),
         "eval_round_count": len(eval_iterations),
     }
 
@@ -186,7 +192,7 @@ def _clean_evidence(goal: Any, evidence: dict[str, Any]) -> bool:
         return False
     return any(
         s.kind == "goal_likely_complete" and s.confidence >= GOAL_LIKELY_COMPLETE_AUDIT_BAR
-        for s in _unconsumed_signals(goal)
+        for s in evidence.get("unconsumed_signal_list") or ()
     )
 
 
@@ -241,7 +247,9 @@ async def decide_coverage_eval(
 
     complexity = _task_complexity(ctx)
     evidence = build_evidence(goal, complexity)
-    signals = _unconsumed_signals(goal)
+    # The bundle carries the scan results (no rescan between the checks —
+    # nothing mutates the goal until signals are consumed at the end).
+    signals = evidence["unconsumed_signal_list"]
 
     if complexity == TaskComplexity.MINIMAL.value:
         logger.info("[coverage_gate] minimal task; skip Eval")
@@ -256,7 +264,7 @@ async def decide_coverage_eval(
         return False
 
     hard_evidence = (
-        bool(audit_signals(goal))
+        bool(evidence["audit_signal_list"])
         or evidence["early_exit_count"] > 0
         or evidence["deferred_item_count"] > 0
         or bool(human_directive_ids)

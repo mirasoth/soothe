@@ -11,8 +11,9 @@ from langgraph.types import interrupt
 from soothe.events.catalog import CLARIFICATION_REQUESTED
 from soothe.sloop.clarification.gate_kinds import (
     METADATA_AUTO_ANSWER,
-    MODE_AUTO_CONFIRM,
     MODE_MANUAL,
+    VeritasProposal,
+    requested_payload_with_proposal,
 )
 from soothe.sloop.clarification.interrupt_kinds import INTERRUPT_TYPE_CLARIFICATION
 from soothe.sloop.clarification.origins import (
@@ -23,6 +24,7 @@ from soothe.sloop.clarification.protocol import (
     ClarificationAnswer,
     ClarificationDeferredError,
     ClarificationRequest,
+    decode_resume_answers,
     merge_answer_audit,
 )
 
@@ -78,14 +80,20 @@ class InteractiveClarificationPolicy:
         proposal and may apply it when the window expires.
         """
         self._escalated_rule_id = self._metadata_rule_id(request)
-        answer = await self._answer(
-            request,
-            announce=announce,
-            auto_answer=auto_answer,
-            auto_confidence=auto_confidence,
-            confirm_timeout_s=confirm_timeout_s,
-            auto_rationale=auto_rationale,
+        # The duck-typed boundary keeps its kwargs (the auto policy and the
+        # confirm-window tests call it); internally everything below this
+        # point carries one proposal object.
+        proposal = (
+            VeritasProposal(
+                answers=auto_answer,
+                confidence=auto_confidence,
+                rationale=auto_rationale,
+                confirm_timeout_s=confirm_timeout_s,
+            )
+            if auto_answer is not None
+            else None
         )
+        answer = await self._answer(request, announce=announce, proposal=proposal)
         return self._merge_escalated_rule_id(answer)
 
     @staticmethod
@@ -107,25 +115,21 @@ class InteractiveClarificationPolicy:
         request: ClarificationRequest,
         *,
         announce: bool,
-        auto_answer: tuple[str, ...] | None = None,
-        auto_confidence: float | None = None,
-        confirm_timeout_s: float = 0.0,
-        auto_rationale: str | None = None,
+        proposal: VeritasProposal | None = None,
     ) -> ClarificationAnswer:
-        proposing = auto_answer is not None and confirm_timeout_s > 0
+        proposing = proposal is not None and proposal.has_confirm_window
         if announce and self._emit is not None:
             payload: dict[str, Any] = {
                 "questions": list(request.questions),
                 "origin_node": request.origin_node,
-                "mode": MODE_AUTO_CONFIRM if proposing else MODE_MANUAL,
+                "mode": MODE_MANUAL,
                 "step_id": str((request.metadata or {}).get("step_id") or ""),
             }
             if proposing:
-                assert auto_answer is not None  # narrowed by `proposing`
-                payload[METADATA_AUTO_ANSWER] = list(auto_answer)
-                if auto_confidence is not None:
-                    payload["confidence"] = auto_confidence
-                payload["confirm_timeout_s"] = confirm_timeout_s
+                assert proposal is not None  # narrowed by `proposing`
+                # Single construction of the proposal keys (station parity
+                # through `requested_payload_with_proposal`).
+                requested_payload_with_proposal(payload, proposal)
             await self._emit(CLARIFICATION_REQUESTED, payload)
 
         interrupt_payload: dict[str, Any] = {
@@ -134,8 +138,8 @@ class InteractiveClarificationPolicy:
             "questions": list(request.questions),
         }
         if proposing:
-            assert auto_answer is not None  # narrowed by `proposing`
-            interrupt_payload[METADATA_AUTO_ANSWER] = list(auto_answer)
+            assert proposal is not None  # narrowed by `proposing`
+            interrupt_payload[METADATA_AUTO_ANSWER] = list(proposal.answers)
         payload = interrupt(interrupt_payload)
 
         answers = self._extract_answers(
@@ -150,9 +154,9 @@ class InteractiveClarificationPolicy:
 
         return self._answer_with_provenance(
             tuple(answers),
-            proposal=auto_answer if proposing else None,
-            confidence=auto_confidence,
-            rationale=auto_rationale,
+            proposal=proposal.answers if proposing else None,
+            confidence=proposal.confidence if proposal is not None else None,
+            rationale=proposal.rationale if proposal is not None else None,
         )
 
     @staticmethod
@@ -246,26 +250,12 @@ class InteractiveClarificationPolicy:
 
     @staticmethod
     def _normalize_payload(payload: Any) -> list[str] | None:
-        """Extract a raw answer list from an interrupt payload, or `None`."""
-        if payload is None:
-            return None
-        if isinstance(payload, str):
-            raw = [payload]
-        elif isinstance(payload, dict):
-            val = payload.get("answers", payload.get("answer"))
-            if val is None:
-                return None
-            if isinstance(val, str):
-                raw = [val]
-            elif isinstance(val, list):
-                raw = [str(a) for a in val]
-            else:
-                return None
-        elif isinstance(payload, list):
-            raw = [str(a) for a in payload]
-        else:
-            return None
-        return [a.strip() for a in raw]
+        """Extract a raw answer list from an interrupt payload, or `None`.
+
+        Single owner: `protocol.decode_resume_answers` (the inline gate's
+        distribution path parses the same shape through it).
+        """
+        return decode_resume_answers(payload)
 
 
 __all__ = ["EmitFn", "InteractiveClarificationPolicy"]

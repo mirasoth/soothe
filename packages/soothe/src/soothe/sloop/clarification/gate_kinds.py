@@ -16,6 +16,7 @@ else derives a mode.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from soothe.sloop.clarification.origins import (
@@ -31,6 +32,28 @@ if TYPE_CHECKING:
 
 GateKind = Literal["human", "auto_confirm", "auto"]
 ClarificationGateMode = Literal["manual", "auto_confirm", "auto"]
+
+
+@dataclass(frozen=True, slots=True)
+class VeritasProposal:
+    """A confident veritas answer proposed to the human for confirmation.
+
+    Single contract for the proposal as it hops from the inline gate to the
+    station policy to the interactive park — previously four incompatible
+    shapes (2-tuple, 3-tuple, 2-tuple + rationale kwarg, four loose kwargs)
+    that unpacked/repacked at every hop. `confirm_timeout_s <= 0` means no
+    confirm window: the proposal applies without a pause.
+    """
+
+    answers: tuple[str, ...]
+    confidence: float | None = None
+    rationale: str | None = None
+    confirm_timeout_s: float = 0.0
+
+    @property
+    def has_confirm_window(self) -> bool:
+        return self.confirm_timeout_s > 0
+
 
 HUMAN_GATE_ORIGINS: frozenset[str] = frozenset(
     {ORIGIN_PLAN_MODE_REVIEW, ORIGIN_RAIL_PAUSE, ORIGIN_COVERAGE_GATE}
@@ -172,12 +195,11 @@ def veritas_answers(result: VeritasAnswerSchema) -> tuple[str, ...] | None:
     return answers
 
 
-def auto_answer_from_metadata(metadata: Any) -> tuple[tuple[str, ...], float | None] | None:
+def auto_answer_from_metadata(metadata: Any) -> VeritasProposal | None:
     """Read a veritas proposal persisted on a request's metadata.
 
-    Returns:
-        `(answers, confidence)` when the metadata carries a well-formed
-        proposal, else `None`.
+    Returns the proposal (answers + confidence — the rationale and confirm
+    window are re-derived on the resume turn by the policy), else `None`.
     """
     if not isinstance(metadata, dict):
         return None
@@ -191,7 +213,7 @@ def auto_answer_from_metadata(metadata: Any) -> tuple[tuple[str, ...], float | N
     conf: float | None = None
     if isinstance(confidence, (int, float)) and not isinstance(confidence, bool):
         conf = float(confidence)
-    return answers, conf
+    return VeritasProposal(answers=answers, confidence=conf)
 
 
 def attach_auto_answer(
@@ -272,16 +294,34 @@ def build_requested_payload(
     proposal = auto_answer_from_metadata(request.metadata if request is not None else None)
     if proposal is None:
         return payload
-    answers, confidence = proposal
-    timeout = _confirm_timeout_of(policy)
-    if timeout <= 0:
+    windowed = VeritasProposal(
+        answers=proposal.answers,
+        confidence=proposal.confidence,
+        rationale=proposal.rationale,
+        confirm_timeout_s=_confirm_timeout_of(policy),
+    )
+    return requested_payload_with_proposal(payload, windowed)
+
+
+def requested_payload_with_proposal(
+    payload: dict[str, Any],
+    proposal: VeritasProposal,
+) -> dict[str, Any]:
+    """Attach an auto-confirm proposal to a `clarification_requested` payload.
+
+    Single construction of the proposal keys (`auto_answer` / `confidence` /
+    `confirm_timeout_s`) for both emitters — the station payload builder and
+    the interactive re-announce previously spelled them field-by-field. A
+    proposal without a confirm window degrades to `mode=auto`.
+    """
+    if not proposal.has_confirm_window:
         payload["mode"] = MODE_AUTO
         return payload
     payload["mode"] = MODE_AUTO_CONFIRM
-    payload[METADATA_AUTO_ANSWER] = list(answers)
-    if confidence is not None:
-        payload["confidence"] = confidence
-    payload["confirm_timeout_s"] = timeout
+    payload[METADATA_AUTO_ANSWER] = list(proposal.answers)
+    if proposal.confidence is not None:
+        payload["confidence"] = proposal.confidence
+    payload["confirm_timeout_s"] = proposal.confirm_timeout_s
     return payload
 
 
@@ -295,11 +335,13 @@ __all__ = [
     "AskUserResumeMarker",
     "ClarificationGateMode",
     "GateKind",
+    "VeritasProposal",
     "attach_auto_answer",
     "auto_answer_from_metadata",
     "build_requested_payload",
     "classify_gate",
     "classify_veritas_result",
     "human_attached_to",
+    "requested_payload_with_proposal",
     "veritas_answers",
 ]

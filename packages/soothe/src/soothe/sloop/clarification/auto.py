@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 
 from soothe.sloop.clarification.directive_history import VERITAS_RETRY_SENTINEL
 from soothe.sloop.clarification.gate_kinds import (
+    VeritasProposal,
     auto_answer_from_metadata,
     classify_gate,
     classify_veritas_result,
@@ -130,7 +131,7 @@ class AutoClarificationPolicy:
         # resume turn would answer the same question again (a wasted ~50s
         # round trip) before degrading to the relay that consumes the
         # recorded human answer anyway.
-        if request.metadata.get("resume_turn") and self.human_attached:
+        if (request.resume_turn or request.metadata.get("resume_turn")) and self.human_attached:
             logger.info(
                 "[clarification] resume replay (origin=%s); consuming human answer "
                 "(skipping veritas)",
@@ -254,7 +255,12 @@ class AutoClarificationPolicy:
                 self._confirm_timeout_s,
             )
             return await self._delegate_to_fallback(
-                request, proposal=(answers, result.confidence), rationale=result.rationale
+                request,
+                proposal=VeritasProposal(
+                    answers=answers,
+                    confidence=result.confidence,
+                    rationale=result.rationale,
+                ),
             )
 
         return ClarificationAnswer(
@@ -279,9 +285,14 @@ class AutoClarificationPolicy:
         card is not re-announced (the human answer is consumed in flight).
         """
         kind = str(request.metadata.get("gate_deferred_kind") or "explicit")
+        if kind not in _REASON_TEMPLATES:
+            # Legacy checkpoints wrote a gate-mode token here; only defer kinds
+            # belong in the deferred-event taxonomy (out-of-taxonomy values
+            # previously flowed onto the wire as `defer_kind`).
+            kind = "explicit"
         proposal = auto_answer_from_metadata(request.metadata)
         if self.human_attached:
-            announce = not request.metadata.get("resume_turn")
+            announce = not (request.resume_turn or request.metadata.get("resume_turn"))
             if announce:
                 logger.info(
                     "[clarification] ask_user gate %s (kind=%s); routing to human",
@@ -293,26 +304,34 @@ class AutoClarificationPolicy:
                     "[clarification] ask_user gate deferred (kind=%s); resume replay (no re-announce)",
                     kind,
                 )
+            full_proposal = (
+                VeritasProposal(
+                    answers=proposal.answers,
+                    confidence=proposal.confidence,
+                    rationale=(
+                        str(request.metadata.get("auto_rationale"))
+                        if request.metadata.get("auto_rationale")
+                        else None
+                    ),
+                    confirm_timeout_s=self._confirm_timeout_s,
+                )
+                if proposal is not None
+                else None
+            )
             return await self._delegate_to_fallback(
                 request,
                 announce=announce,
-                proposal=proposal,
-                rationale=(
-                    str(request.metadata.get("auto_rationale"))
-                    if request.metadata.get("auto_rationale")
-                    else None
-                ),
+                proposal=full_proposal,
             )
         if proposal is not None:
             # Nobody can confirm the proposal: the veritas answer stands.
             logger.info(
                 "[clarification] ask_user gate confident (kind=%s); applying veritas answer", kind
             )
-            answers, confidence = proposal
             return ClarificationAnswer(
-                answers=answers,
+                answers=proposal.answers,
                 source="veritas",
-                confidence=confidence,
+                confidence=proposal.confidence,
                 audit={"rationale": request.metadata.get("auto_rationale")},
             )
         if self._autopilot_retry_on_fail:
@@ -344,8 +363,7 @@ class AutoClarificationPolicy:
         request: ClarificationRequest,
         *,
         announce: bool = True,
-        proposal: tuple[tuple[str, ...], float | None] | None = None,
-        rationale: str | None = None,
+        proposal: VeritasProposal | None = None,
     ) -> ClarificationAnswer:
         """Route to the interactive relay with auto→manual re-announce.
 
@@ -360,14 +378,13 @@ class AutoClarificationPolicy:
         if callable(upgrade):
             if proposal is None:
                 return await upgrade(request, announce=announce)
-            answers, confidence = proposal
             return await upgrade(
                 request,
                 announce=announce,
-                auto_answer=answers,
-                auto_confidence=confidence,
-                confirm_timeout_s=self._confirm_timeout_s,
-                auto_rationale=rationale,
+                auto_answer=proposal.answers,
+                auto_confidence=proposal.confidence,
+                confirm_timeout_s=proposal.confirm_timeout_s or self._confirm_timeout_s,
+                auto_rationale=proposal.rationale,
             )
         return await fallback.answer(request)
 

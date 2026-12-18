@@ -19,26 +19,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Classify "is this a real answer" through one owner (`directive_history.is_real_answer`): the veritas-failure long sentinels previously lived as private copies in three writer files while every prior-answer filter recognized only the legacy short spellings, so an autopilot retry answer could be replayed as a real prior answer and even skip a coverage gate on it. All writers and filters now import the same constants, and retry/bypass provenance is excluded structurally.
-- Accept `source="retry"` in `ClarificationAnswer` (protocol, answered event): the autopilot honest-sentinel answer previously sat outside every Literal — `answer_from_state` would raise on a checkpointed retry answer and the runner silently renamed it `human`.
-- Pass the clarification confirm-window semantics through the runner: the `clarification_requested` wire event previously coerced `auto_confirm` to `manual` and dropped the `auto_answer` / `confidence` / `confirm_timeout_s` proposal keys, so a client surface could never start its confirm window.
-- Preserve a consumed inbox entry's `step_id` / `goal_id` across a consume rollback: the batch now carries full entries (`ConsumedAnswer`) so a parse-failure rollback no longer rebuilds planner-ask tickets without their entry fields — which the next goal-filtered hydration would silently drop, permanently losing the answer's dispatch target.
-- Rebuild a checkpointed inbox verbatim on hydration (`append_hydrated`) instead of routing restored entries through the new-capture duplicate suppression, so a pre-guard checkpoint's queued pair survives the restore.
-- Classify a step's clarification pause from its own captured interrupt or own queued ticket instead of the shared relay inbox head, so a sibling's pending question no longer parks completed steps as zombie `active` steps (loop 7e4b: `VKV-01` logged "completed" four times yet stayed active and re-dispatched).
-- Scope the clarification resume payload, ask_user resume marker, interrupted-thread reuse and prior duration to the consumed ticket's owner step, and exclude steps with a still-unanswered ticket from wave dispatch (loop 7e4b: `VKV-03` completed with `VKV-04`'s ticket duration; a second ticket `a904` stacked behind the unanswered `33cb`).
-- Suppress an unanswered duplicate clarification ticket for the same step and identical structural question signature (origin + normalized questions + action args) at enqueue.
-- Persist pause-segment snapshots as progress, not failure: `paused=True` with `error=None`, an explicit paused log line, `had_recoverable_tool_errors=False`, and segment-local durations so a step's prior segments sum exactly once instead of inheriting a shared resume ticket's prior duration.
-- Close the clarification-parked goal boundary on the answer turn with the original goal text and merged card segments, so a resumed turn no longer commits a ghost boundary whose goal text is the user's answer and step cards no longer duplicate per resume wave (loop 7e4b: goal_index 1–3 carried answer texts as goals).
-- Persist finished step outcomes when a wave parks for a clarification, so the resumed wave does not re-run completed siblings from scratch.
-- Base the clarification-history append on the graph channel instead of the per-run loop state, so a clarification resume turn no longer clobbers prior answers and renumbers `H1` mid-goal (loop 9ed4: `H1` meant "Cleanse then commit" and later "No, just verify").
-- Retain the human directive high-water mark when clarification history is trimmed, so a retired `Hn` id is never reused for a later directive.
-- Replay the prior answer for an execute-origin `ask_user` whose questions a human already answered, instead of parking the step and re-asking (loop 9ed4: the operator answered the same cleanse question twice with opposite choices).
-- Dedup eval continuation proposals per subtask against existing non-failed action steps, so the same scope cannot re-enter under a reworded title (loop 9ed4: the same scope ran three times).
-- Window the `early_exit`/`deferred` hard-trigger evidence to the latest Eval round and consume triggering monitor signals once the audit envelope is built, so a stale early exit or `coverage_gap` can no longer force an audit at every boundary while the stagnation guard never fires.
+- Mark a gate-proposed clarification with a dedicated flag so the deferred-event reason can no longer carry an out-of-taxonomy kind on legacy checkpoints.
+- Treat autopilot retry placeholders as non-answers when replaying prior clarification Q&A, so a retry sentinel can no longer be replayed as a real answer or skip a coverage gate.
+- Accept `retry` as a clarification answer source so checkpointed autopilot retry answers deserialize instead of failing.
+- Pass the auto-confirm proposal (answer, confidence, timeout) through to the clarification card so a client can start its confirm window.
+- Preserve a clarification ticket's step and goal tags across a consume rollback so a failed parse can no longer drop the answer's dispatch target.
+- Restore a checkpointed clarification queue verbatim instead of applying new-entry duplicate suppression to restored entries.
+- Classify a step's clarification pause from its own captured question only, so a sibling's pending answer no longer parks completed steps as permanently active.
+- Scope the clarification resume payload, resume marker, thread reuse and prior duration to the answered ticket's owner step, and hold steps with unanswered questions out of wave dispatch.
+- Suppress a duplicate clarification ticket for the same step and identical question instead of stacking a second ticket.
+- Persist paused step segments as progress, not failure, with segment-local durations.
+- Close the clarification-parked goal segment in place on the answer turn, keeping the original goal text instead of recording the answer as a new goal.
+- Persist finished step outcomes when a wave parks for a clarification, so the resumed wave does not re-run completed sibling steps.
+- Append clarification history to the graph channel so resume turns no longer clobber prior answers or renumber directive ids mid-goal.
+- Retain the directive id high-water mark across history trimming so a retired id is never reused.
+- Replay the prior human answer for an execute question already answered, instead of parking the step and re-asking.
+- Dedup eval continuation proposals against existing action steps so the same scope cannot re-enter under a reworded title.
+- Window hard-trigger audit evidence to the latest audit round and consume spent monitor signals, so a stale exit cannot force an audit at every boundary.
 
 ### Changed
 
-- Render eval-envelope step rows with bounded outcome previews instead of full outcome dicts, keeping close reports and verdict lineage full-fidelity (loop 9ed4: a one-tool verdict consumed 46.6k input tokens).
+- Bound eval-envelope step rows to outcome previews so a one-tool verdict no longer consumes tens of thousands of input tokens.
 
 ## [v1.5.0] - 2026-12-16
 

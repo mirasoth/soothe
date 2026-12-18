@@ -137,7 +137,11 @@ async def test_middleware_defers_a_confident_answer_as_a_proposal(monkeypatch) -
     assert len(captured) == 1
     payload = captured[0]
     assert payload["gate_deferred"] is True
-    assert payload["gate_deferred_kind"] == "auto_confirm"
+    # The proposal is marked by `gate_proposed`; `gate_deferred_kind`
+    # carries only a defer kind (a gate-mode token previously leaked into
+    # the deferred-event taxonomy downstream).
+    assert payload["gate_proposed"] is True
+    assert payload["gate_deferred_kind"] == "explicit"
     assert payload["auto_answer"] == ["pkg-a"]
     assert payload["auto_confidence"] == pytest.approx(0.9)
     assert payload["auto_rationale"] == "r"

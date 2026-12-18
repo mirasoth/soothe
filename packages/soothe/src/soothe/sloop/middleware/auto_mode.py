@@ -161,7 +161,7 @@ class AutoModeMiddleware(AgentMiddleware):
             if (
                 view is not None
                 and ctx.clarification_mode == "auto"
-                and not (ctx.bypass and not self._active_in_bypass)
+                and not self._bypass_gate_off(ctx)
             ):
                 for i, (idx, tc, verdict) in enumerate(verdicts):
                     if (
@@ -310,7 +310,7 @@ class AutoModeMiddleware(AgentMiddleware):
             args = {}
 
         # Bypass with gate deactivated → skip all evaluation.
-        if ctx.bypass and not self._active_in_bypass:
+        if self._bypass_gate_off(ctx):
             return _Verdict("allow")
 
         allowlist = list(ctx.allowlist)
@@ -373,6 +373,14 @@ class AutoModeMiddleware(AgentMiddleware):
         ):
             return _Verdict("escalate", result)
         return _Verdict("allow", result)
+
+    def _bypass_gate_off(self, ctx: AutoModeContext) -> bool:
+        """Single owner of "bypass mode with the gate deactivated".
+
+        The aafter_model guard and the per-call skip previously re-spelled
+        this conjunction; a one-site edit desynchronized the two.
+        """
+        return ctx.bypass and not self._active_in_bypass
 
     def _needs_human_for_ambiguous(self, ctx: AutoModeContext) -> bool:
         """Whether a rule-unresolved gated call still needs a human decision."""

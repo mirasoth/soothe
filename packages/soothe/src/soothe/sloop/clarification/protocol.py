@@ -59,6 +59,10 @@ class ClarificationRequest:
     """Origin-specific payload. For `tool_approval`:
     `{"action_requests": [...]}` so the approval pipeline can inspect tool
     names and args directly. Empty for other origins."""
+    resume_turn: bool = False
+    """True on a clarification-resume replay: the question's card already
+    exists, so the policy must not re-announce it (formerly read through
+    `metadata["resume_turn"]` at three sites)."""
 
 
 @dataclass(frozen=True)
@@ -170,6 +174,7 @@ def request_to_state(req: ClarificationRequest) -> dict[str, Any]:
         "origin_interrupt_id": req.origin_interrupt_id,
         "loop_state": _view_to_state(req.loop_state),
         "metadata": dict(req.metadata) if req.metadata else {},
+        "resume_turn": bool(req.resume_turn),
     }
 
 
@@ -200,6 +205,9 @@ def request_from_state(d: Mapping[str, Any]) -> ClarificationRequest:
         origin_interrupt_id=str(d.get("origin_interrupt_id", "")),
         loop_state=_view_from_state(d.get("loop_state", {})),
         metadata=dict(d.get("metadata", {}) or {}),
+        # Legacy checkpoints carry the flag inside metadata only.
+        resume_turn=bool(d.get("resume_turn", False))
+        or bool((d.get("metadata", {}) or {}).get("resume_turn")),
     )
 
 
@@ -227,6 +235,36 @@ def answer_from_state(d: Mapping[str, Any]) -> ClarificationAnswer:
         defer=bool(d.get("defer", False)),
         audit=dict(d.get("audit", {}) or {}),
     )
+
+
+def decode_resume_answers(payload: Any) -> list[str] | None:
+    """Decode a resume payload into its answer list, or `None`.
+
+    Single owner of the answer-carrier shape (`str`, `dict` with an
+    `answers` / `answer` key, or a bare `list`) — the interactive policy and
+    the inline ask_user gate previously hand-rolled this parse with drifting
+    edge behavior (missing-key dict, whitespace). Answers are always
+    stripped; `None` means the payload carries no answers.
+    """
+    if payload is None:
+        return None
+    if isinstance(payload, str):
+        raw: list[Any] = [payload]
+    elif isinstance(payload, dict):
+        val = payload.get("answers", payload.get("answer"))
+        if val is None:
+            return None
+        if isinstance(val, str):
+            raw = [val]
+        elif isinstance(val, list):
+            raw = val
+        else:
+            return None
+    elif isinstance(payload, list):
+        raw = payload
+    else:
+        return None
+    return [str(a).strip() for a in raw]
 
 
 def merge_answer_audit(answer: ClarificationAnswer, **extra: Any) -> ClarificationAnswer:
