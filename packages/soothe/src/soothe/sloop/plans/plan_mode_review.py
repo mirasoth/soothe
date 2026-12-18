@@ -481,72 +481,73 @@ def _review_terminal(relay_state: dict[str, Any] | None, flag_key: str) -> dict[
     }
 
 
-async def node_plan_review(ctx: LoopRuntimeContext, state: dict[str, Any]) -> dict[str, Any]:
-    """Plan review graph node: collect plan, write artifact, emit clarification.
+async def _handle_review_resume(
+    ctx: LoopRuntimeContext, state: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Handle a clarification-resume turn's review answer, or `None`.
 
-    When `interaction_mode == "plan"`, `route_after_root_eval` routes here
-    instead of `FINALIZE`. This node extracts the plan from the step's final
-    AI message, writes it to `.soothe/plans/`, records a `goal_completion`
-    Human-AI pair, and returns a pending clarification for approve/reject/refine.
-    On Refine with comments, re-synthesizes the plan via `synthesize_plan`.
+    Owns the resume half of `node_plan_review`: when the relay carries
+    recorded answers, apply them (approve/reject/refine) and run the
+    refinement loop when the user asked for it.
     """
-    # If this is a clarification-resume turn, handle the answer first.
-    _relay_state = state.get("relay_state") or {}
-    if isinstance(_relay_state, dict) and recorded_answers(_relay_state):
-        out = handle_plan_mode_review_answer(ctx, state)
-        # Refine with comments: re-synthesize the plan with the user's
-        # feedback before re-emitting the review. ``handle_plan_mode_review_answer``
-        # is sync (it stored the comments on scratch + flagged the return);
-        # the async synthesis happens here.
-        if out.get("plan_refinement_requested"):
-            comments = (getattr(ctx.scratch, "plan_review_comments", None) or "").strip()
+    relay_state = state.get("relay_state") or {}
+    if not (isinstance(relay_state, dict) and recorded_answers(relay_state)):
+        return None
+    out = handle_plan_mode_review_answer(ctx, state)
+    # Refine with comments: re-synthesize the plan with the user's
+    # feedback before re-emitting the review. ``handle_plan_mode_review_answer``
+    # is sync (it stored the comments on scratch + flagged the return);
+    # the async synthesis happens here.
+    if out.get("plan_refinement_requested"):
+        comments = (getattr(ctx.scratch, "plan_review_comments", None) or "").strip()
+        await ctx.emit(
+            "plan_refinement_started",
+            {
+                "comments": comments[:200] if comments else "",
+                **_token_usage(ctx),
+            },
+        )
+        refined = await _refine_plan(ctx)
+        if refined:
+            # Overwrite the draft + artifact; the pending payload built by
+            # ``handle_plan_mode_review_answer`` still references the *old*
+            # draft, so rebuild it from the revised plan.
+            path = save_plan_draft(ctx, refined)
+            if path:
+                _record_plan_completion_ledger(ctx, refined)
+                out = build_plan_mode_review_pending(ctx)
+            ctx.scratch.plan_review_comments = None
             await ctx.emit(
-                "plan_refinement_started",
+                "plan_refinement_completed",
                 {
-                    "comments": comments[:200] if comments else "",
+                    "plan_chars": len(refined),
                     **_token_usage(ctx),
                 },
             )
-            refined = await _refine_plan(ctx)
-            if refined:
-                # Overwrite the draft + artifact; the pending payload built by
-                # ``handle_plan_mode_review_answer`` still references the *old*
-                # draft, so rebuild it from the revised plan.
-                path = save_plan_draft(ctx, refined)
-                if path:
-                    _record_plan_completion_ledger(ctx, refined)
-                    out = build_plan_mode_review_pending(ctx)
-                ctx.scratch.plan_review_comments = None
-                await ctx.emit(
-                    "plan_refinement_completed",
-                    {
-                        "plan_chars": len(refined),
-                        **_token_usage(ctx),
-                    },
-                )
-            else:
-                # Synthesis failed (empty after retries or exception) — keep the
-                # old draft pending and clear the stale comments so a subsequent
-                # approve does not re-trigger. Emit the prior plan so the user
-                # can manually re-submit refinement comments.
-                logger.warning(
-                    "[PlanModeReview] Refinement synthesis failed after retries; "
-                    "re-emitting prior draft"
-                )
-                ctx.scratch.plan_review_comments = None
-                await ctx.emit(
-                    "plan_refinement_failed",
-                    {"reason": "empty_response_after_retries"},
-                )
-        return out
+        else:
+            # Synthesis failed (empty after retries or exception) — keep the
+            # old draft pending and clear the stale comments so a subsequent
+            # approve does not re-trigger. Emit the prior plan so the user
+            # can manually re-submit refinement comments.
+            logger.warning(
+                "[PlanModeReview] Refinement synthesis failed after retries; "
+                "re-emitting prior draft"
+            )
+            ctx.scratch.plan_review_comments = None
+            await ctx.emit(
+                "plan_refinement_failed",
+                {"reason": "empty_response_after_retries"},
+            )
+    return out
 
-    # Fresh plan review: prefer extracting the plan from the step's final AI
-    # message (the plan-mode addendum tells the agent to output the plan as its
-    # last message). Only fall back to LLM synthesis when extraction fails —
-    # this skips a full synthesis call + its input-token cost in the common
-    # case where the agent already produced a plan-shaped final message.
-    # If a draft is already on scratch (e.g. from a prior comment iteration),
-    # use it instead of re-extracting or synthesizing.
+
+async def _resolve_plan_draft(ctx: LoopRuntimeContext) -> str:
+    """Produce the review's plan draft (scratch → extraction → synthesis → placeholder).
+
+    Owns the fresh-review half of `node_plan_review`. Falls back to a
+    retry-inviting placeholder when every producer fails — never to raw step
+    output (narration/tool results, not a plan).
+    """
     plan_draft = (getattr(ctx.scratch, "plan_draft_markdown", None) or "").strip()
     if not plan_draft:
         plan_draft = _extract_plan_from_step_result(ctx)
@@ -554,14 +555,13 @@ async def node_plan_review(ctx: LoopRuntimeContext, state: dict[str, Any]) -> di
     if not plan_draft:
         # Extraction failed: fall back to LLM-driven plan synthesis from
         # execute_step ledger evidence.
-        strange_loop = ctx.strange_loop
         synth_llm = _synthesis_llm(ctx)
         if synth_llm is None:
             logger.warning("[PlanModeReview] No synthesis model available")
             plan_draft = ""
         else:
             await ctx.emit("plan_synthesis_started", {**_token_usage(ctx)})
-            plan_draft = await synthesize_plan(ctx, llm=synth_llm, config=strange_loop.config)
+            plan_draft = await synthesize_plan(ctx, llm=synth_llm, config=ctx.strange_loop.config)
             await ctx.emit(
                 "plan_synthesis_completed",
                 {
@@ -587,10 +587,26 @@ async def node_plan_review(ctx: LoopRuntimeContext, state: dict[str, Any]) -> di
         )
         logger.warning("[PlanModeReview] Plan synthesis failed; emitting placeholder")
 
-    # Strip sections whose body is a bare ``None`` / ``N/A`` placeholder.
-    # The templates instruct the LLM to omit inapplicable sections, but models
-    # sometimes emit a literal ``None`` instead. This keeps the plan compact.
-    plan_draft = strip_empty_plan_sections(plan_draft)
+    return plan_draft
+
+
+async def node_plan_review(ctx: LoopRuntimeContext, state: dict[str, Any]) -> dict[str, Any]:
+    """Plan review graph node: collect plan, write artifact, emit clarification.
+
+    When `interaction_mode == "plan"`, `route_after_root_eval` routes here
+    instead of `FINALIZE`. This node extracts the plan from the step's final
+    AI message, writes it to `.soothe/plans/`, records a `goal_completion`
+    Human-AI pair, and returns a pending clarification for approve/reject/refine.
+    On Refine with comments, re-synthesizes the plan via `synthesize_plan`.
+
+    The two phases are named segments: `_handle_review_resume` (resume turn)
+    and `_resolve_plan_draft` (fresh review).
+    """
+    out = await _handle_review_resume(ctx, state)
+    if out is not None:
+        return out
+
+    plan_draft = strip_empty_plan_sections(await _resolve_plan_draft(ctx))
 
     path = save_plan_draft(ctx, plan_draft)
     if not path:

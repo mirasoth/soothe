@@ -170,6 +170,35 @@ class AutoClarificationPolicy:
             kind="explicit",
         )
 
+    async def _route_veritas_failure(
+        self,
+        request: ClarificationRequest,
+        *,
+        reason: str,
+        kind: str,
+        context_label: str,
+    ) -> ClarificationAnswer:
+        """Shared veritas-failure ladder: degrade → autopilot retry → hard defer.
+
+        The kind-ladder and the empty-answers ladder in `_answer_veritas`
+        previously spelled this route twice with drifting log wording;
+        `context_label` carries the human-readable log subject (defer kind or
+        "empty answers") so the branch wording stays distinct.
+        """
+        if self._degrade_to_manual_on_failure and self.human_attached:
+            if kind == "structured_output_failed":
+                logger.warning("[veritas] %s; falling back to interactive relay", context_label)
+            else:
+                logger.info("[veritas] %s; degrading to interactive relay", context_label)
+            return await self._delegate_to_fallback(request)
+        if self._autopilot_retry_on_fail and self._interactive_fallback is None:
+            logger.info(
+                "[veritas] %s; autopilot retry (letting LLM try a different action)",
+                context_label,
+            )
+            return self._build_retry_answer(request)
+        raise ClarificationDeferredError(reason, request, kind=kind)
+
     async def _answer_veritas(self, request: ClarificationRequest) -> ClarificationAnswer:
         """Veritas LLM auto-answer with confidence-based fallback.
 
@@ -199,41 +228,19 @@ class AutoClarificationPolicy:
 
         if kind is not None:
             reason = self._reason_for(kind, result)
-            # Path 1: TUI — degrade to manual on any failure.
-            if self._degrade_to_manual_on_failure and self.human_attached:
-                if kind == "structured_output_failed":
-                    logger.warning(
-                        "[veritas] structured output failed; falling back to interactive relay"
-                    )
-                else:
-                    logger.info(
-                        "[veritas] %s; degrading to interactive relay",
-                        kind,
-                    )
-                return await self._delegate_to_fallback(request)
-
-            # Path 2: Autopilot — synthetic retry so the LLM tries again.
-            if self._autopilot_retry_on_fail and self._interactive_fallback is None:
-                logger.info(
-                    "[veritas] %s; autopilot retry (letting LLM try a different action)",
-                    kind,
-                )
-                return self._build_retry_answer(request)
-
-            # Path 3: hard defer.
-            raise ClarificationDeferredError(reason, request, kind=kind)
+            return await self._route_veritas_failure(
+                request, reason=reason, kind=kind, context_label=kind
+            )
 
         answers = veritas_answers(result)
         if answers is None:
-            # Empty answers — same fallback logic as above.
-            reason = "veritas returned empty answer(s)"
-            if self._degrade_to_manual_on_failure and self.human_attached:
-                logger.info("[veritas] empty answers; degrading to interactive relay")
-                return await self._delegate_to_fallback(request)
-            if self._autopilot_retry_on_fail and self._interactive_fallback is None:
-                logger.info("[veritas] empty answers; autopilot retry")
-                return self._build_retry_answer(request)
-            raise ClarificationDeferredError(reason, request, kind="explicit")
+            # Empty answers — the same fallback ladder, explicit defer kind.
+            return await self._route_veritas_failure(
+                request,
+                reason="veritas returned empty answer(s)",
+                kind="explicit",
+                context_label="empty answers",
+            )
 
         if request.origin_node == ORIGIN_TOOL_APPROVAL:
             answers = tool_approval_proposal_labels(request.questions, answers)

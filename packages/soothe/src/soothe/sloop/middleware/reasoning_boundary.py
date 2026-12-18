@@ -21,18 +21,12 @@ from langchain.agents.middleware.types import (
 )
 
 from soothe.events.catalog import LLM_CALL_BOUNDARY
+from soothe.sloop.middleware.observability import stream_observability_event
 
 
 def _emit_boundary() -> None:
     """Dispatch the boundary event via the LangGraph stream writer."""
-    try:
-        from langgraph.config import get_stream_writer  # type: ignore[import]
-
-        writer = get_stream_writer()
-        if callable(writer):
-            writer({"type": LLM_CALL_BOUNDARY})
-    except Exception:  # noqa: BLE001 — observability only, never fatal
-        pass
+    stream_observability_event({"type": LLM_CALL_BOUNDARY})
 
 
 class ReasoningBoundaryMiddleware(AgentMiddleware):

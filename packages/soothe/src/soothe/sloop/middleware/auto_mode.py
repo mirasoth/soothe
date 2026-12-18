@@ -38,6 +38,7 @@ from soothe.sloop.clarification.tool_approval_pipeline import (
     signature_for,
 )
 from soothe.sloop.middleware.auto_mode_context import AutoModeContext
+from soothe.sloop.middleware.observability import stream_observability_event
 from soothe.sloop.utils.config_keys import (
     SOOTHE_VERITAS_LOOP_ID_KEY,
     SOOTHE_VERITAS_LOOP_VIEW_KEY,
@@ -564,23 +565,16 @@ class AutoModeMiddleware(AgentMiddleware):
             truncate_text(sig or "", limit=_SIGNATURE_PREVIEW_CHARS),
             result.reason,
         )
-        try:
-            from langgraph.config import get_stream_writer  # type: ignore[import]
-
-            writer = get_stream_writer()
-            if callable(writer):
-                writer(
-                    {
-                        "type": TOOL_AUTO_GATE_REJECTED,
-                        "tool": tool_name,
-                        "stage": result.stage,
-                        "reason": result.reason,
-                        "rule_id": result.rule_id,
-                        "signature": truncate_text(sig or "", limit=_SIGNATURE_PREVIEW_CHARS),
-                    }
-                )
-        except Exception:  # noqa: BLE001 — observability only, never fatal
-            pass
+        stream_observability_event(
+            {
+                "type": TOOL_AUTO_GATE_REJECTED,
+                "tool": tool_name,
+                "stage": result.stage,
+                "reason": result.reason,
+                "rule_id": result.rule_id,
+                "signature": truncate_text(sig or "", limit=_SIGNATURE_PREVIEW_CHARS),
+            }
+        )
 
 
 __all__ = ["AutoModeMiddleware"]

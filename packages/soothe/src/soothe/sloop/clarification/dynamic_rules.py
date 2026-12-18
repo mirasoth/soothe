@@ -28,21 +28,31 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# Tool args fields that identify the action operand for allowlist signatures.
-_COMMAND_TOOLS = frozenset({"run_command"})
-_PATH_TOOLS = frozenset({"edit_file", "write_file", "delete"})
+# Tool-name families whose operand identifies the action for signatures and
+# user-rule matching. Single owner of the tool-name → args-field mapping.
+COMMAND_TOOLS = frozenset({"run_command"})
+PATH_TOOLS = frozenset({"edit_file", "write_file", "delete"})
 
 DEFAULT_GRANT_CAP = 256
 """Upper bound on middleware-instance grant records per loop (oldest evicted)."""
 
 
+def operand_of(tool_name: str, args: Mapping[str, Any]) -> str:
+    """The action's operand text (command or file path), or `""` for unknown tools.
+
+    Single owner of the tool-name → args-field mapping — the approval
+    pipeline's user-rule matcher previously spelled a drifting copy of it.
+    """
+    if tool_name in COMMAND_TOOLS:
+        return str(args.get("command") or "")
+    if tool_name in PATH_TOOLS:
+        return str(args.get("file_path") or args.get("path") or "")
+    return ""
+
+
 def signature_for(tool_name: str, args: Mapping[str, Any]) -> str | None:
     """Stable per-action signature (`command` or `file_path`), or `None`."""
-    if tool_name in _COMMAND_TOOLS:
-        return str(args.get("command") or "").strip() or None
-    if tool_name in _PATH_TOOLS:
-        return str(args.get("file_path") or args.get("path") or "").strip() or None
-    return None
+    return operand_of(tool_name, args).strip() or None
 
 
 def approval_record(tool_name: str, args: Mapping[str, Any]) -> dict[str, str] | None:
@@ -77,12 +87,12 @@ def remember_record(tool_name: str, args: Mapping[str, Any]) -> dict[str, str] |
     (parent directory). `None` when the action has no generalizable operand
     — the caller falls back to the exact `approval_record`.
     """
-    if tool_name in _COMMAND_TOOLS:
+    if tool_name in COMMAND_TOOLS:
         prefix = command_prefix(str(args.get("command") or ""))
         if prefix:
             return {"tool": tool_name, "prefix": prefix}
         return None
-    if tool_name in _PATH_TOOLS:
+    if tool_name in PATH_TOOLS:
         raw = str(args.get("file_path") or args.get("path") or "")
         parent = dir_of(raw)
         if parent is not None:
@@ -106,9 +116,9 @@ def grant_hit(
     prefix: str | None = None
     parent: str | None = None
     raw_path: str | None = None
-    if tool_name in _COMMAND_TOOLS:
+    if tool_name in COMMAND_TOOLS:
         prefix = command_prefix(str(args.get("command") or ""))
-    elif tool_name in _PATH_TOOLS:
+    elif tool_name in PATH_TOOLS:
         raw_path = str(args.get("file_path") or args.get("path") or "")
         parent = dir_of(raw_path)
 
@@ -204,7 +214,7 @@ class LoopGrantStore:
         rec: dict[str, Any] | None = None
         if rule_id:
             rec = {"rule": rule_id, "source": source}
-        elif tool_name in _COMMAND_TOOLS:
+        elif tool_name in COMMAND_TOOLS:
             prefix = command_prefix(str(args.get("command") or ""))
             if prefix:
                 rec = {"tool": tool_name, "prefix": prefix, "source": source}
@@ -231,12 +241,15 @@ class LoopGrantStore:
 
 
 __all__ = [
+    "COMMAND_TOOLS",
     "DEFAULT_GRANT_CAP",
     "LoopGrantStore",
+    "PATH_TOOLS",
     "approval_record",
     "command_prefix",
     "dir_of",
     "grant_hit",
+    "operand_of",
     "remember_record",
     "rule_approved",
     "signature_for",

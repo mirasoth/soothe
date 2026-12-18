@@ -251,6 +251,18 @@ async def decide_coverage_eval(
     # nothing mutates the goal until signals are consumed at the end).
     signals = evidence["unconsumed_signal_list"]
 
+    def _skip_and_consume() -> bool:
+        """Single owner of the skip-with-consumption side effects.
+
+        Every `False` branch whose reason means "the signals were weighed and
+        answered" (clean evidence, explicit LLM decision) consumes the spent
+        signals and flushes the deferred save — previously spelled at both
+        branches, so a third skip path could easily miss one.
+        """
+        consume_signals(goal, "root_eval", signals)
+        ctx.ce.defer_save()
+        return False
+
     if complexity == TaskComplexity.MINIMAL.value:
         logger.info("[coverage_gate] minimal task; skip Eval")
         return False
@@ -259,9 +271,7 @@ async def decide_coverage_eval(
         return False
     if _clean_evidence(goal, evidence) and not human_directive_ids:
         logger.info("[coverage_gate] clean close reports + high-confidence completion; skip Eval")
-        consume_signals(goal, "root_eval", signals)
-        ctx.ce.defer_save()
-        return False
+        return _skip_and_consume()
 
     hard_evidence = (
         bool(evidence["audit_signal_list"])
@@ -298,9 +308,7 @@ async def decide_coverage_eval(
         decision.reasoning,
     )
     if not decision.should_run_eval:
-        consume_signals(goal, "root_eval", signals)
-        ctx.ce.defer_save()
-        return False
+        return _skip_and_consume()
     return True
 
 

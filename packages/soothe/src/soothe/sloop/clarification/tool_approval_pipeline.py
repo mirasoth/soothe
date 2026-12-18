@@ -22,9 +22,12 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from soothe.sloop.clarification.dynamic_rules import (
+    COMMAND_TOOLS,
+    PATH_TOOLS,
     approval_record,
     command_prefix,
     grant_hit,
+    operand_of,
     rule_approved,
     signature_for,
 )
@@ -232,25 +235,20 @@ class ToolApprovalPipeline:
         workspace_root: str | None,
     ) -> Any | None:
         """Return the first user rule matching this action, or `None`."""
-        if tool_name == "run_command":
-            val = str(args.get("command") or "")
-            for rule in rules:
-                if rule.tool != tool_name:
-                    continue
+        # The tool-name families and operand extraction come from the shared
+        # vocabulary (a third family added there matches here automatically).
+        if tool_name not in COMMAND_TOOLS and tool_name not in PATH_TOOLS:
+            return None  # unknown tool type — no rule match
+        val = operand_of(tool_name, args)
+        for rule in rules:
+            if rule.tool != tool_name:
+                continue
+            if tool_name in COMMAND_TOOLS:
                 if match_command_rule(val, rule.pattern):
                     return rule
-            return None
-
-        if tool_name in ("edit_file", "write_file", "delete"):
-            val = str(args.get("file_path") or args.get("path") or "")
-            for rule in rules:
-                if rule.tool != tool_name:
-                    continue
-                if match_path_rule(val, rule.pattern, workspace_root):
-                    return rule
-            return None
-
-        return None  # unknown tool type — no rule match
+            elif match_path_rule(val, rule.pattern, workspace_root):
+                return rule
+        return None
 
 
 __all__ = [

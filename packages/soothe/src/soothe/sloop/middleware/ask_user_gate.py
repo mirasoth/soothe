@@ -55,6 +55,7 @@ from soothe.sloop.clarification.protocol import (
     decode_resume_answers,
 )
 from soothe.sloop.middleware.auto_mode_context import AutoModeContext
+from soothe.sloop.middleware.observability import stream_observability_event
 from soothe.sloop.utils.config_keys import (
     SOOTHE_ASK_USER_RESUME_KEY,
     SOOTHE_VERITAS_LOOP_ID_KEY,
@@ -82,49 +83,69 @@ _NO_ANSWER_SENTINEL = VERITAS_NO_ANSWER_SENTINEL
 
 
 class _GateOutcome:
-    """One ask_user call's gate outcome."""
+    """One ask_user call's gate outcome.
 
-    __slots__ = (
-        "questions",
-        "result",
-        "kind",
-        "failed",
-        "inline_retry",
-        "malformed",
-        "needs_confirm",
-    )
+    `state` is the single classification; the boolean dimensions consumers
+    read (confident / failed / inline_retry / malformed / needs_confirm) are
+    derived properties, so no consumer replays the flag-priority table the
+    four constructor booleans previously required. `kind` is companion data:
+    the defer kind on DEFERRED states, the failure detail on FAILED states.
+    """
+
+    CONFIDENT = "confident"
+    """Veritas answered above bar — resolves inline without a human."""
+    DEFERRED = "deferred"
+    """Parks on the human (gate interrupt); `kind` carries the defer kind."""
+    FAILED = "failed"
+    """Veritas call failed; `kind` carries the failure detail."""
+    INLINE_RETRY = "inline_retry"
+    """Honest retry sentinel rendered inline — never reaches the interrupt."""
+    MALFORMED = "malformed"
+    """Uncapturable ask_user args — must never reach the real tool."""
+    PASSTHROUGH = "passthrough"
+    """No gate leg ran (resume replay / non-auto mode)."""
+    # IG-816: a confident answer with a human attached rides on the
+    # deferred interrupt as a proposal instead of applying inline.
+    PROPOSAL = "proposal"
+    """Confident answer rides on the deferred interrupt for human confirm."""
+
+    __slots__ = ("questions", "result", "kind", "state")
 
     def __init__(
         self,
-        questions: list[dict[str, Any]] | None,
-        result: VeritasAnswerSchema | None,
-        kind: str | None,
-        *,
-        failed: bool = False,
-        inline_retry: bool = False,
-        malformed: bool = False,
-        needs_confirm: bool = False,
+        state: str,
+        questions: list[dict[str, Any]] | None = None,
+        result: VeritasAnswerSchema | None = None,
+        kind: str | None = None,
     ) -> None:
+        self.state = state
         self.questions = questions or []
         self.result = result
         self.kind = kind
-        self.failed = failed
-        self.inline_retry = inline_retry
-        self.malformed = malformed
-        # IG-816: veritas answered confidently and a human is attached —
-        # the answer rides on the deferred interrupt as a proposal instead of
-        # being applied inline.
-        self.needs_confirm = needs_confirm
 
     @property
     def confident(self) -> bool:
         """True when the outcome resolves inline without a human."""
-        return (
-            self.result is not None
-            and self.kind is None
-            and not self.failed
-            and not self.needs_confirm
-        )
+        return self.state == self.CONFIDENT and self.result is not None
+
+    @property
+    def failed(self) -> bool:
+        return self.state in (self.FAILED, self.INLINE_RETRY)
+
+    @property
+    def inline_retry(self) -> bool:
+        return self.state == self.INLINE_RETRY
+
+    @property
+    def malformed(self) -> bool:
+        return self.state == self.MALFORMED
+
+    # IG-816: veritas answered confidently and a human is attached —
+    # the answer rides on the deferred interrupt as a proposal instead of
+    # being applied inline.
+    @property
+    def needs_confirm(self) -> bool:
+        return self.state == self.PROPOSAL
 
 
 class AskUserGateMiddleware(AgentMiddleware):
@@ -199,16 +220,16 @@ class AskUserGateMiddleware(AgentMiddleware):
         for idx, tc in gated:
             questions = self._extract_questions(tc)
             if not questions:
-                outcomes.append((idx, tc, _GateOutcome(None, None, None, malformed=True)))
+                outcomes.append((idx, tc, _GateOutcome(_GateOutcome.MALFORMED)))
                 continue
             if resume_marker is not None:
-                outcomes.append((idx, tc, _GateOutcome(questions, None, None)))
+                outcomes.append((idx, tc, _GateOutcome(_GateOutcome.PASSTHROUGH, questions)))
             elif veritas_leg:
                 outcomes.append((idx, tc, await self._evaluate(tc, questions, ctx, view)))
             else:
                 # Non-auto mode: a valid ask_user passes through to the
                 # native human interrupt (manual relay / plan review).
-                outcomes.append((idx, tc, _GateOutcome(None, None, None)))
+                outcomes.append((idx, tc, _GateOutcome(_GateOutcome.PASSTHROUGH)))
 
         # Confident outcomes resolve inline; inline-retry outcomes never reach
         # the interrupt. Remaining deferred outcomes bundle into one gate
@@ -254,16 +275,24 @@ class AskUserGateMiddleware(AgentMiddleware):
                 revised.append(tc)
                 continue
             _, outcome = entry
+
+            def synthetic(content: str, *, status: str | None = None, _tc: Any = tc) -> ToolMessage:
+                """One shape for a gate-synthesized ask_user tool message."""
+                kwargs: dict[str, Any] = {
+                    "content": content,
+                    "name": _ASK_USER_TOOL,
+                    "tool_call_id": _tc["id"],
+                }
+                if status is not None:
+                    kwargs["status"] = status
+                return ToolMessage(**kwargs)
+
             if outcome.malformed:
                 artificial.append(
-                    ToolMessage(
-                        content=(
-                            "ask_user was called with malformed or empty "
-                            "questions; the call was not executed. Re-emit "
-                            "the tool call with at least one valid question."
-                        ),
-                        name=_ASK_USER_TOOL,
-                        tool_call_id=tc["id"],
+                    synthetic(
+                        "ask_user was called with malformed or empty "
+                        "questions; the call was not executed. Re-emit "
+                        "the tool call with at least one valid question.",
                         status="error",
                     )
                 )
@@ -272,13 +301,7 @@ class AskUserGateMiddleware(AgentMiddleware):
                 continue
             if outcome.confident:
                 content = self._render_answers(outcome.questions, list(outcome.result.answers))
-                artificial.append(
-                    ToolMessage(
-                        content=content,
-                        name=_ASK_USER_TOOL,
-                        tool_call_id=tc["id"],
-                    )
-                )
+                artificial.append(synthetic(content))
                 self._notify_answered(outcome)
                 changed = True
                 continue
@@ -290,34 +313,18 @@ class AskUserGateMiddleware(AgentMiddleware):
                 content = self._render_answers(
                     outcome.questions, [sentinel] * len(outcome.questions)
                 )
-                artificial.append(
-                    ToolMessage(
-                        content=content,
-                        name=_ASK_USER_TOOL,
-                        tool_call_id=tc["id"],
-                    )
-                )
+                artificial.append(synthetic(content))
                 self._notify_unanswered(outcome, "bypass" if ctx.bypass else "autopilot_retry", ctx)
                 changed = True
                 continue
             if idx in answers_by_idx:
-                artificial.append(
-                    ToolMessage(
-                        content=answers_by_idx[idx],
-                        name=_ASK_USER_TOOL,
-                        tool_call_id=tc["id"],
-                    )
-                )
+                artificial.append(synthetic(answers_by_idx[idx]))
                 changed = True
                 continue
             # Interrupted but no answer slice — treat as dismissal.
             if outcome.questions:
                 artificial.append(
-                    ToolMessage(
-                        content="Clarification dismissed without an answer. Decide how to proceed.",
-                        name=_ASK_USER_TOOL,
-                        tool_call_id=tc["id"],
-                    )
+                    synthetic("Clarification dismissed without an answer. Decide how to proceed.")
                 )
                 self._notify_unanswered(outcome, "dismissed", ctx)
                 changed = True
@@ -360,37 +367,27 @@ class AskUserGateMiddleware(AgentMiddleware):
             # predicate — a one-site change would desynchronize the two).
             if self._inline_retry_eligible(ctx):
                 return _GateOutcome(
-                    questions,
-                    None,
-                    "structured_output_failed",
-                    failed=True,
-                    inline_retry=True,
+                    _GateOutcome.INLINE_RETRY, questions, None, "structured_output_failed"
                 )
-            return _GateOutcome(questions, None, "structured_output_failed", failed=True)
+            return _GateOutcome(_GateOutcome.FAILED, questions, None, "structured_output_failed")
 
         kind = classify_veritas_result(result, min_confidence=self._min_confidence)
         if kind is None:
             if veritas_answers(result) is None:
-                return _GateOutcome(questions, None, "explicit")
+                return _GateOutcome(_GateOutcome.DEFERRED, questions, None, "explicit")
             # Bypass mode never parks on the human: the gate is `auto` there.
             gate = classify_gate(
                 request.origin_node, human_attached=ctx.human_attached and not ctx.bypass
             )
             if gate == "auto_confirm":
-                return _GateOutcome(questions, result, None, needs_confirm=True)
-            return _GateOutcome(questions, result, None)
+                return _GateOutcome(_GateOutcome.PROPOSAL, questions, result)
+            return _GateOutcome(_GateOutcome.CONFIDENT, questions, result)
 
         # Defer / failure: bypass or autopilot opt-in renders the honest
         # inline sentinel; anything else defers (park-capable) for the human.
         if self._inline_retry_eligible(ctx):
-            return _GateOutcome(
-                questions,
-                None,
-                kind,
-                failed=kind == "structured_output_failed",
-                inline_retry=True,
-            )
-        return _GateOutcome(questions, None, kind)
+            return _GateOutcome(_GateOutcome.INLINE_RETRY, questions, None, kind)
+        return _GateOutcome(_GateOutcome.DEFERRED, questions, None, kind)
 
     @staticmethod
     def _extract_questions(tool_call: Any) -> list[dict[str, Any]] | None:
@@ -487,22 +484,15 @@ class AskUserGateMiddleware(AgentMiddleware):
             outcome.result.confidence,
             preview,
         )
-        try:
-            from langgraph.config import get_stream_writer
-
-            writer = get_stream_writer()
-            if callable(writer):
-                writer(
-                    {
-                        "type": CLARIFICATION_AUTO_ANSWERED,
-                        "questions": outcome.questions,
-                        "answers": list(outcome.result.answers),
-                        "confidence": outcome.result.confidence,
-                        "source": "veritas",
-                    }
-                )
-        except Exception:  # noqa: BLE001 — observability only, never fatal
-            pass
+        stream_observability_event(
+            {
+                "type": CLARIFICATION_AUTO_ANSWERED,
+                "questions": outcome.questions,
+                "answers": list(outcome.result.answers),
+                "confidence": outcome.result.confidence,
+                "source": "veritas",
+            }
+        )
 
     def _notify_unanswered(self, outcome: _GateOutcome, kind: str, ctx: AutoModeContext) -> None:
         """Log and stream-emit a non-answer termination for observability."""
@@ -518,22 +508,15 @@ class AskUserGateMiddleware(AgentMiddleware):
             ctx.bypass,
             preview,
         )
-        try:
-            from langgraph.config import get_stream_writer
-
-            writer = get_stream_writer()
-            if callable(writer):
-                writer(
-                    {
-                        "type": CLARIFICATION_UNANSWERED,
-                        "kind": kind,
-                        "mode": ctx.clarification_mode,
-                        "bypass": ctx.bypass,
-                        "questions": outcome.questions,
-                    }
-                )
-        except Exception:  # noqa: BLE001 — observability only, never fatal
-            pass
+        stream_observability_event(
+            {
+                "type": CLARIFICATION_UNANSWERED,
+                "kind": kind,
+                "mode": ctx.clarification_mode,
+                "bypass": ctx.bypass,
+                "questions": outcome.questions,
+            }
+        )
 
 
 def _bundle_proposal(
