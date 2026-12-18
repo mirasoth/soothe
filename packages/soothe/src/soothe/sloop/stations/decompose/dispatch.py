@@ -13,14 +13,14 @@ from soothe.sloop.orchestrator.node_base import (
     _maybe_await,
 )
 from soothe.sloop.orchestrator.runtime_context import LoopRuntimeContext
-from soothe.sloop.orchestrator.stations import DISPATCH
+from soothe.sloop.orchestrator.stations import DISPATCH, EXECUTE, ROOT_EVAL, ROUTE_FATAL
 from soothe.sloop.state.schemas import (
     AgentDecision,
     PlanResult,
     StepAction,
     allocate_plan_id,
 )
-from soothe.sloop.utils.config_keys import positive_config_int
+from soothe.sloop.stations.decompose.root_eval import dispatch_wave_budget
 from soothe.sloop.utils.goal_text import (
     resolve_execution_goal_text,
     resolve_user_request,
@@ -45,10 +45,6 @@ def _forced_complexity(ctx: LoopRuntimeContext) -> str:
     routing = getattr(ctx.loop_state, "routing_classification", None)
     raw = getattr(routing, "task_complexity", None)
     return str(getattr(raw, "value", raw) or "").strip().lower()
-
-
-def _decompose_cfg(ctx: LoopRuntimeContext) -> Any:
-    return getattr(ctx.strange_loop.config.agent.loop, "decompose", None)
 
 
 def _step_action_from_node(node: StepNode) -> StepAction:
@@ -201,16 +197,13 @@ class DispatchNode(LoopNode):
 
         terminal = await enforce_loop_budget(ctx)
         if terminal is not None:
-            return NodeResult(payload={"dispatch_route": "fatal", "budget_terminal": terminal})
+            return NodeResult(payload={"dispatch_route": ROUTE_FATAL, "budget_terminal": terminal})
 
         # Grace budget applies once; subsequent DISPATCH waves re-check hard.
         if getattr(ctx, "recovery_valid_resume", False):
             ctx.recovery_valid_resume = False
 
-        cfg = _decompose_cfg(ctx)
-        max_waves = positive_config_int(getattr(cfg, "max_waves", 10) if cfg else 10, 10)
-        wave = positive_config_int(getattr(ctx.loop_state, "iteration", 0), 0, minimum=0)
-        waves_exhausted = wave >= max_waves
+        waves_exhausted, wave, max_waves = dispatch_wave_budget(ctx)
 
         await _ensure_root_step(ctx)
 
@@ -218,7 +211,7 @@ class DispatchNode(LoopNode):
         goal_id = ctx.ce_goal_id
         if ce is None or not goal_id:
             if waves_exhausted:
-                return NodeResult(payload={"dispatch_route": "root_eval", "max_waves": True})
+                return NodeResult(payload={"dispatch_route": ROOT_EVAL, "max_waves": True})
             # No CE: single-step fallback from goal text (tests / degraded).
             goal_text = resolve_execution_goal_text(ctx.loop_state)
             plan_id = allocate_plan_id()
@@ -250,11 +243,11 @@ class DispatchNode(LoopNode):
             ctx.loop_state.current_decision = decision
             ctx.loop_state.plan_id = plan_id
             _drop_stale_handoff_stash(ctx, [step.id])
-            return NodeResult(payload={"dispatch_route": "execute", "claimed": [step.id]})
+            return NodeResult(payload={"dispatch_route": EXECUTE, "claimed": [step.id]})
 
         goal = await _maybe_await(ce.get_goal(goal_id))
         if goal is None:
-            return NodeResult(payload={"dispatch_route": "fatal"})
+            return NodeResult(payload={"dispatch_route": ROUTE_FATAL})
 
         ready = sorted(goal.steps.ready_steps())
         if waves_exhausted:
@@ -266,11 +259,11 @@ class DispatchNode(LoopNode):
                     "[dispatch] max_waves=%d reached; routing to root_eval",
                     max_waves,
                 )
-                return NodeResult(payload={"dispatch_route": "root_eval", "max_waves": True})
+                return NodeResult(payload={"dispatch_route": ROOT_EVAL, "max_waves": True})
 
         if not ready:
             if goal.steps.tree_green():
-                return NodeResult(payload={"dispatch_route": "root_eval"})
+                return NodeResult(payload={"dispatch_route": ROOT_EVAL})
             # Active steps still running should not happen in sync graph; treat as idle.
             pending_or_active = [
                 n.id
@@ -280,9 +273,9 @@ class DispatchNode(LoopNode):
             if any(goal.steps.nodes[s].status == "active" for s in goal.steps.nodes):
                 logger.warning("[dispatch] no ready steps but active remain; root_eval")
             if not pending_or_active or goal.steps.tree_green():
-                return NodeResult(payload={"dispatch_route": "root_eval"})
+                return NodeResult(payload={"dispatch_route": ROOT_EVAL})
             logger.info("[dispatch] no claimable ready steps; root_eval")
-            return NodeResult(payload={"dispatch_route": "root_eval"})
+            return NodeResult(payload={"dispatch_route": ROOT_EVAL})
 
         claimed: list[StepAction] = []
         for sid in ready:
@@ -337,7 +330,7 @@ class DispatchNode(LoopNode):
             claimed_kinds={s.id: s.kind for s in claimed},
         )
         return NodeResult(
-            payload={"dispatch_route": "execute", "claimed": [s.id for s in claimed]},
+            payload={"dispatch_route": EXECUTE, "claimed": [s.id for s in claimed]},
             events=[
                 (
                     "plan_decision",
@@ -374,11 +367,11 @@ class DispatchNode(LoopNode):
             return RouteDecision(
                 kind="terminal",
                 state_patch={
-                    "dispatch_route": "fatal",
+                    "dispatch_route": ROUTE_FATAL,
                     "last_outcome": str(payload["budget_terminal"]),
                 },
             )
-        route = str(payload.get("dispatch_route") or "execute")
+        route = str(payload.get("dispatch_route") or EXECUTE)
         patch: dict[str, Any] = {"dispatch_route": route}
         return RouteDecision(kind="proceed", state_patch=patch)
 

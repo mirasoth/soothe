@@ -25,11 +25,20 @@ PLAN_REVIEW: Final = "plan_review"
 AWAIT_USER: Final = "await_user"
 DELEGATE: Final = "delegate"
 
+# Route payload values — station ids double as the route values every
+# station emits into the graph channels; "fatal" is the only route literal
+# without a station. Single source for every payload emit / router compare
+# (previously raw literals at ~12 sites).
+ROUTE_FATAL: Final = "fatal"
+
 # Wire-stable deliverable phases (wire contract — do not rename).
 PHASE_GOAL_COMPLETION: Final = "goal_completion"
 PHASE_EXECUTE_STEP: Final = "execute_step"
 PHASE_GOAL_INTERRUPTED: Final = "goal_interrupted"
 PHASE_PREAMBLE: Final = "preamble"
+
+# `after_record_route` values: the wire phase plays the goal-completion role.
+AFTER_RECORD_ROUTES: frozenset[str] = frozenset({FINALIZE, PHASE_GOAL_COMPLETION})
 
 # Ledger dual-read: historical plan-spine / intake ``phase`` tags (not live nodes).
 # Writers after RFC-904 use live station ids / wire phases only.
@@ -110,6 +119,7 @@ class LoopGraphState(TypedDict, total=False):
 
 
 __all__ = [
+    "AFTER_RECORD_ROUTES",
     "AWAIT_USER",
     "DELEGATE",
     "DISPATCH",
@@ -128,4 +138,5 @@ __all__ = [
     "RECONCILE",
     "RECORD_PROGRESS",
     "ROOT_EVAL",
+    "ROUTE_FATAL",
 ]

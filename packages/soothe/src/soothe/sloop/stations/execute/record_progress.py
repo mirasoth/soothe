@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from soothe.sloop.orchestrator.runtime_context import LoopRuntimeContext
+from soothe.sloop.orchestrator.stations import FINALIZE
 from soothe.sloop.utils.plan_action_text import resolve_plan_action_text
 
 logger = logging.getLogger(__name__)
@@ -257,5 +258,5 @@ async def node_record_iteration(ctx: LoopRuntimeContext, _state: dict[str, Any])
     # The iteration_gate will check iteration limit and route accordingly
     return {
         "last_outcome": "continue",
-        "after_record_route": "finalize" if terminal else "",
+        "after_record_route": FINALIZE if terminal else "",
     }

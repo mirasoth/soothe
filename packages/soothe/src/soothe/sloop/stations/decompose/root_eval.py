@@ -19,16 +19,16 @@ from soothe.sloop.orchestrator.node_base import (
     RouteDecision,
     _maybe_await,
 )
-from soothe.sloop.orchestrator.runtime_context import LoopRuntimeContext
-from soothe.sloop.orchestrator.stations import ROOT_EVAL
+from soothe.sloop.orchestrator.runtime_context import (
+    READONLY_INTERACTION_MODES,
+    LoopRuntimeContext,
+)
+from soothe.sloop.orchestrator.stations import DISPATCH, FINALIZE, ROOT_EVAL, ROUTE_FATAL
 from soothe.sloop.state.schemas import allocate_plan_id
 from soothe.sloop.utils.config_keys import positive_config_int
 from soothe.sloop.utils.goal_text import resolve_user_request
 
 logger = logging.getLogger(__name__)
-
-# Read-only interaction modes skip the coverage Eval.
-_READONLY_MODES = frozenset({"plan", "ask"})
 
 
 async def _record_ce_step_status(
@@ -120,7 +120,7 @@ async def _try_failed_step_retry(
     # Re-dispatch consumes a DISPATCH wave; when waves are exhausted, do not
     # spin the root_eval ↔ dispatch cycle (same rationale as the ready-steps
     # guard below) — fall through to fallback/finalize instead.
-    exhausted, wave, max_waves = _dispatch_waves_exhausted(ctx)
+    exhausted, wave, max_waves = dispatch_wave_budget(ctx)
     if exhausted:
         logger.warning(
             "[root_eval] step retry budget remains but dispatch waves exhausted "
@@ -162,13 +162,14 @@ async def _try_failed_step_retry(
     return NodeResult(payload={"root_eval_route": "dispatch"})
 
 
-def _dispatch_waves_exhausted(ctx: LoopRuntimeContext) -> tuple[bool, int, int]:
+def dispatch_wave_budget(ctx: LoopRuntimeContext) -> tuple[bool, int, int]:
     """Whether DISPATCH has hit its ``max_waves`` cap for the current goal.
 
-    Mirrors the wave check in ``DispatchNode.process`` so ROOT_EVAL can break
-    the ``DISPATCH → ROOT_EVAL → DISPATCH`` spin that otherwise burns the whole
-    LangGraph recursion budget on one goal when ``max_waves`` is reached while
-    the action tree still has ready (non-eval) steps.
+    Single source of the wave-budget check — ``DispatchNode.process`` calls
+    this too, so ROOT_EVAL's break-the-spin guard can never drift from the
+    cap DISPATCH itself enforces (the spin burns the whole LangGraph
+    recursion budget on one goal when ``max_waves`` is reached while the
+    action tree still has ready non-eval steps).
 
     Returns ``(exhausted, wave, max_waves)``.
     """
@@ -590,7 +591,7 @@ class RootEvalNode(LoopNode):
         messages: list,
     ) -> NodeResult:
         """Evaluate root goal completion: retry, dispatch, or finalize."""
-        if getattr(ctx, "interaction_mode", None) in _READONLY_MODES:
+        if getattr(ctx, "interaction_mode", None) in READONLY_INTERACTION_MODES:
             # Retry failed steps before finalizing in read-only modes.
             if ctx.ce is not None and ctx.ce_goal_id:
                 goal = await _maybe_await(ctx.ce.get_goal(ctx.ce_goal_id))
@@ -602,7 +603,7 @@ class RootEvalNode(LoopNode):
                 "[root_eval] %s interaction mode; skip Eval; finalize",
                 ctx.interaction_mode,
             )
-            return NodeResult(payload={"root_eval_route": "finalize"})
+            return NodeResult(payload={"root_eval_route": FINALIZE})
         if ctx.ce is not None and ctx.ce_goal_id:
             goal = await _maybe_await(ctx.ce.get_goal(ctx.ce_goal_id))
             if goal is not None:
@@ -619,7 +620,7 @@ class RootEvalNode(LoopNode):
                     fallback = await _try_auto_to_manual_fallback(ctx, goal)
                     if fallback is not None:
                         return fallback
-                    return NodeResult(payload={"root_eval_route": "fatal"})
+                    return NodeResult(payload={"root_eval_route": ROUTE_FATAL})
                 if not goal.steps.action_tree_green():
                     if goal.steps.ready_steps():
                         # When DISPATCH waves are exhausted, DISPATCH rejects
@@ -630,9 +631,9 @@ class RootEvalNode(LoopNode):
                         # the whole loop. When waves are exhausted, fall through
                         # to coverage Eval insertion / finalize so the goal is
                         # assessed from the work done so far instead of spinning.
-                        exhausted, wave, max_waves = _dispatch_waves_exhausted(ctx)
+                        exhausted, wave, max_waves = dispatch_wave_budget(ctx)
                         if not exhausted:
-                            return NodeResult(payload={"root_eval_route": "dispatch"})
+                            return NodeResult(payload={"root_eval_route": DISPATCH})
                         logger.info(
                             "[root_eval] action tree not green but waves exhausted "
                             "(%d>=%d); assess coverage via Eval instead of cycling "
@@ -643,7 +644,7 @@ class RootEvalNode(LoopNode):
                         # Fall through to Eval insertion below.
                     else:
                         logger.warning("[root_eval] action tree not green and no ready steps")
-                        return NodeResult(payload={"root_eval_route": "fatal"})
+                        return NodeResult(payload={"root_eval_route": ROUTE_FATAL})
 
                 # RFC-231 LoopRail: action tree is green and no pending action
                 # steps remain. Emit dag_idle so rail rules can trigger
@@ -665,11 +666,11 @@ class RootEvalNode(LoopNode):
                 latest = goal.steps.latest_eval()
                 if latest is not None:
                     if latest.status in ("pending", "active"):
-                        return NodeResult(payload={"root_eval_route": "dispatch"})
+                        return NodeResult(payload={"root_eval_route": DISPATCH})
                     if latest.status == "completed":
                         if _eval_verdict_complete(latest, human_directive_ids=human_directive_ids):
                             logger.info("[root_eval] latest Eval verdict=complete; finalize")
-                            return NodeResult(payload={"root_eval_route": "finalize"})
+                            return NodeResult(payload={"root_eval_route": FINALIZE})
                         logger.warning(
                             "[root_eval] latest Eval completed without an "
                             "acknowledging complete verdict (human directives=%s)",
@@ -698,10 +699,10 @@ class RootEvalNode(LoopNode):
                     human_directive_ids=human_directive_ids,
                 )
                 if evaluation is False:
-                    return NodeResult(payload={"root_eval_route": "finalize"})
+                    return NodeResult(payload={"root_eval_route": FINALIZE})
                 if evaluation == "stagnated":
                     logger.warning("[root_eval] no new evidence since last Eval; finalize")
-                    return NodeResult(payload={"root_eval_route": "finalize"})
+                    return NodeResult(payload={"root_eval_route": FINALIZE})
 
                 # IG-843: the triggering signals have now reached the auditor
                 # (rendered in the envelope) — mark them consumed so a stale
@@ -723,7 +724,7 @@ class RootEvalNode(LoopNode):
                 eval_round = sum(1 for node in goal.steps.nodes.values() if node.kind == "eval")
                 if eval_round >= max_rounds:
                     logger.warning("[root_eval] max Eval rounds reached")
-                    return NodeResult(payload={"root_eval_route": "fatal"})
+                    return NodeResult(payload={"root_eval_route": ROUTE_FATAL})
 
                 from soothe.context.models import StepNode
 
@@ -743,10 +744,10 @@ class RootEvalNode(LoopNode):
                 )
                 await _maybe_await(ctx.ce.add_step(ctx.ce_goal_id, eval_node))
                 logger.info("[root_eval] inserted Eval step %s", eval_node.id)
-                return NodeResult(payload={"root_eval_route": "dispatch"})
+                return NodeResult(payload={"root_eval_route": DISPATCH})
 
         logger.info("[root_eval] no CE; finalize")
-        return NodeResult(payload={"root_eval_route": "finalize"})
+        return NodeResult(payload={"root_eval_route": FINALIZE})
 
     def post(
         self,

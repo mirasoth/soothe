@@ -146,6 +146,7 @@ def test_rollback_consume_preserves_entry_fields() -> None:
     the entry, not on the ticket (planner-ask tickets are threadless and
     step-less by design), and must survive byte-for-byte or the next
     goal-filtered hydration silently drops the entry."""
+
     async def _noop_emit(_name: str, _payload: Any) -> None:
         pass
 

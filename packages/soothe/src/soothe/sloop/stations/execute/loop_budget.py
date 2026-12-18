@@ -29,49 +29,16 @@ def _get_rate_limit_threshold(ctx: LoopRuntimeContext) -> int:
 
 async def emit_rate_limit_terminal(ctx: LoopRuntimeContext) -> None:
     """Emit failure completion after consecutive rate limit errors."""
-    from datetime import UTC, datetime
+    from soothe.sloop.stations.execute.budget_terminal import emit_goal_failed_terminal
 
-    from soothe.sloop.engine.completion.goal_interrupt_record import (
-        append_goal_interrupted_ledger_pair,
-    )
-    from soothe.sloop.state.schemas import PlanResult
-    from soothe.sloop.utils.reflection import _default_agent_decision
-
-    state = ctx.loop_state
-    goal_record = ctx.goal_record
-    state_manager = ctx.state_manager
-    checkpoint = ctx.checkpoint
-
-    await append_goal_interrupted_ledger_pair(
+    await emit_goal_failed_terminal(
         ctx,
         reason="rate_limited",
         detail=(
-            f"{int(getattr(checkpoint.thread_health_metrics, 'consecutive_rate_limit_errors', 0) or 0)} "
+            f"{int(getattr(ctx.checkpoint.thread_health_metrics, 'consecutive_rate_limit_errors', 0) or 0)} "
             "consecutive rate-limit errors"
         ),
-    )
-
-    if goal_record is not None:
-        goal_record.status = "failed"
-        goal_record.completed_at = datetime.now(UTC)
-    checkpoint.status = "idle"
-    checkpoint.thread_health_metrics.last_goal_status = "failed"
-    await state_manager.save(checkpoint)
-
-    result = state.previous_plan or PlanResult(
-        status="replan",
-        plan_action="new",
-        decision=_default_agent_decision(state.goal),
-        evidence_summary=state.evidence_summary,
-        goal_progress="none",
         next_action="Rate limit reached; pausing to avoid wasting quota.",
-    )
-    await ctx.emit(
-        "completed",
-        {
-            "result": result,
-            "step_results_count": len(state.step_results),
-        },
     )
 
 

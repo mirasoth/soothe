@@ -15,7 +15,16 @@ _RESUMABLE_CE_STATUSES = frozenset(
 
 def resolve_user_request(state: LoopState) -> str:
     """Return the verbatim user submission line for this turn."""
-    return (getattr(state, "goal_user_submission", None) or state.goal or "").strip()
+    return resolve_submission_line(getattr(state, "goal_user_submission", None), state.goal)
+
+
+def resolve_submission_line(goal_user_submission: str | None, goal: str) -> str:
+    """`resolve_user_request` for callers holding the two fields, not the state.
+
+    Single source of the submission-fallback chain (`goal_user_submission or
+    goal`), whether the caller has the `LoopState` or just the fields.
+    """
+    return (goal_user_submission or goal or "").strip()
 
 
 def resolve_planning_goal(state: LoopState) -> str:
@@ -128,5 +137,6 @@ __all__ = [
     "resolve_execution_goal_text",
     "resolve_interrupt_resume_ce_goal",
     "resolve_planning_goal",
+    "resolve_submission_line",
     "resolve_user_request",
 ]

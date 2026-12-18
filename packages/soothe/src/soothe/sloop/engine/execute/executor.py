@@ -276,6 +276,26 @@ def _build_resume_ticket(
     return ticket
 
 
+def _stamp_retry_meta(
+    record: StepExecutionRecord,
+    *,
+    attempt: int,
+    prior_tool_calls: int,
+    prior_duration_ms: int,
+    recovered: bool,
+) -> None:
+    """Stamp retry-provenance metadata onto a terminal step record.
+
+    Single shape for both retry terminals — the recovered path passes
+    `recovered=record.success` (the final attempt decided it), the
+    attempts-exhausted path passes False (the retries did not recover).
+    """
+    record.retry_attempt = attempt
+    record.prior_attempts_tool_calls = prior_tool_calls
+    record.prior_attempts_duration_ms = prior_duration_ms
+    record.recovered_by_retry = recovered
+
+
 def _log_residual_steps(
     decision: AgentDecision,
     *,
@@ -2794,10 +2814,13 @@ class Executor:
                         # dispatch_retry_max retries inside the step stream, so
                         # this layer must not double-retry them.
                         if record is not None and attempt > 1:
-                            record.retry_attempt = attempt
-                            record.prior_attempts_tool_calls = prior_tool_calls
-                            record.prior_attempts_duration_ms = prior_duration_ms
-                            record.recovered_by_retry = record.success
+                            _stamp_retry_meta(
+                                record,
+                                attempt=attempt,
+                                prior_tool_calls=prior_tool_calls,
+                                prior_duration_ms=prior_duration_ms,
+                                recovered=record.success,
+                            )
                         if record is not None and not payload.paused_by_clarification:
                             completion_report_tasks[sid] = asyncio.create_task(
                                 self._step_report_card(step, payload, state)
@@ -2806,9 +2829,15 @@ class Executor:
                         return
                     # Failed record → retryable.
                     if attempt >= max_attempts:
-                        record.retry_attempt = attempt
-                        record.prior_attempts_tool_calls = prior_tool_calls
-                        record.prior_attempts_duration_ms = prior_duration_ms
+                        # Attempts exhausted and still failed: the retry did
+                        # NOT recover — `recovered_by_retry` stays False.
+                        _stamp_retry_meta(
+                            record,
+                            attempt=attempt,
+                            prior_tool_calls=prior_tool_calls,
+                            prior_duration_ms=prior_duration_ms,
+                            recovered=False,
+                        )
                         live_queue.put_nowait(_ParallelStepDone(sid, payload))
                         return
                     error_preview = (record.error or "Step failed").strip()[:200]

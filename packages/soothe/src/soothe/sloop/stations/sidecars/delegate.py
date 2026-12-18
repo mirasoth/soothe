@@ -367,7 +367,7 @@ async def node_invoke_wired_subagent(
     ctx: LoopRuntimeContext, state: dict[str, Any]
 ) -> dict[str, Any]:
     """Resolve wire and direct-invoke the intake-only specialist."""
-    goal_text = resolve_user_request(ctx.loop_state) or ctx.loop_state.goal
+    goal_text = resolve_user_request(ctx.loop_state)
 
     wire = resolve_user_requested_wire_subagent(
         routing_classification=ctx.loop_state.routing_classification,

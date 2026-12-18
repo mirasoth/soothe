@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from soothe.sloop.state.checkpoint import StrangeLoopCheckpoint
 from soothe.sloop.state.execution_checkpoint import GoalIndexEntry
@@ -19,7 +19,10 @@ from soothe.sloop.state.schemas import (
 from soothe.sloop.state.sloop_manager import (
     StrangeLoopStateManager,
 )
-from soothe.sloop.state.status_vocabulary import map_ce_to_index_status
+from soothe.sloop.state.status_vocabulary import (
+    STATUS_AWAITING_CLARIFICATION,
+    map_ce_to_index_status,
+)
 
 if TYPE_CHECKING:
     from soothe_nano.protocols.core_agent import CoreAgentProtocol
@@ -31,6 +34,16 @@ if TYPE_CHECKING:
     from soothe.utils.observability.langfuse import GoalLoopTrace
 
 logger = logging.getLogger(__name__)
+
+# Interaction modes — single source for the submission writer (enter_loop graph
+# channel + `ctx.interaction_mode`), every read-only guard, and the runner's
+# CLI mirror (previously raw spellings at 4+ sites across modules).
+INTERACTION_MODE_PLAN: Final = "plan"
+INTERACTION_MODE_ASK: Final = "ask"
+INTERACTION_MODE_AGENT: Final = "agent"
+READONLY_INTERACTION_MODES: frozenset[str] = frozenset(
+    {INTERACTION_MODE_PLAN, INTERACTION_MODE_ASK}
+)
 
 
 @dataclass
@@ -102,8 +115,13 @@ class LoopRuntimeContext:
     # _append_goal_completion_ledger_pair, launched after the ``completed``
     # emit so the wire event is not blocked by ledger work.
     ledger_reconciliation_task: asyncio.Task[None] | None = None
-    # RFC-904: queued DecompositionProposal objects awaiting RECONCILE.
-    decompose_proposals: list[Any] = field(default_factory=list)
+    # RFC-904: queued DecompositionProposal objects awaiting RECONCILE live on
+    # `scratch.decompose_proposals` (single store — it round-trips through the
+    # relay channel so a fresh node entry sees them). The executor's own queue
+    # is hoisted onto scratch by the execute station; RECONCILE's executor
+    # sniff only recovers proposals a fatal skipped the hoist for. There is
+    # deliberately no second ctx-level container — the former shadow store was
+    # never written.
     # RFC-231 LoopRail: job-scoped rail interpreter bound when an autopilot
     # goal carries a ``rail_id``. Stations read this to emit ``RailEvent``s
     # after CE mutations; the interpreter alone writes the trace. Constructed
@@ -146,13 +164,13 @@ class LoopRuntimeContext:
         ce = self.ce
         goal_id = self.ce_goal_id
         mark = getattr(ce, "mark_awaiting_clarification", None) if ce is not None else None
-        ce_status = "awaiting_clarification"
+        ce_status = STATUS_AWAITING_CLARIFICATION
         if callable(mark) and goal_id:
             # CE first: a failure here must leave the checkpoint untouched and
             # surface to the caller so it hard-defers instead of interrupting
             # on a goal the resume cannot unpark (loop 6e19).
             marked = await mark(goal_id, pending, reason=reason)
-            ce_status = getattr(marked, "status", None) or "awaiting_clarification"
+            ce_status = getattr(marked, "status", None) or STATUS_AWAITING_CLARIFICATION
 
         if goal_record is None:
             return
@@ -199,7 +217,7 @@ class LoopRuntimeContext:
                 else:
                     if (
                         goal is not None
-                        and getattr(goal, "status", None) == "awaiting_clarification"
+                        and getattr(goal, "status", None) == STATUS_AWAITING_CLARIFICATION
                     ):
                         try:
                             answered = await answer_fn(goal_id, list(answers))

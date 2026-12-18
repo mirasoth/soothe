@@ -342,6 +342,31 @@ class FollowOn(BaseModel):
     )
 
 
+def mint_follow_on(
+    goal_prompt: str,
+    *,
+    origin_mode: str,
+    plan_path: str | None = None,
+    confirmation: str = "user",
+) -> FollowOn:
+    """Mint a user-confirmed (or auto) exec follow-on handoff.
+
+    Single owner of the minting ritual — the ``fol_<hex>`` id format the
+    daemon stamps as ``_follow_on_id`` for consume-once idempotency, the
+    ``exec`` kind, and the mode/confirmation defaults. Previously spelled
+    field-by-field at three producer sites; a drifting id format would break
+    the daemon's idempotency stamping.
+    """
+    return FollowOn(
+        follow_on_id=f"fol_{uuid.uuid4().hex[:12]}",
+        kind="exec",
+        goal_prompt=goal_prompt,
+        plan_path=plan_path,
+        origin_mode=origin_mode,
+        confirmation=confirmation,
+    )
+
+
 class PlanResult(BaseModel):
     """Plan phase output with full reasoning chain.
 

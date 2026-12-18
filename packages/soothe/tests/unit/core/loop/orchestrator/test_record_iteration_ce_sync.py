@@ -73,7 +73,7 @@ async def test_tail_persistence_surfaces_ce_save_failure(caplog: pytest.LogCaptu
         persistence=SqliteContextPersistence(loop_id="test", db_path=Path(":memory:"))
     )
     ce.save = AsyncMock(side_effect=RuntimeError("disk full"))  # type: ignore[method-assign]
-    sm = Mock(finalize_goal=AsyncMock())
+    sm = Mock(finalize_goal=AsyncMock(), finalize_goal_in_memory=AsyncMock())
     sm._ensure_loop_writer = AsyncMock(return_value=None)
     sm._checkpoint = Mock()
     sm.save = AsyncMock()
@@ -90,5 +90,5 @@ async def test_tail_persistence_surfaces_ce_save_failure(caplog: pytest.LogCaptu
     assert any(
         "Goal-completion CE save failed for loop loop-abc" in r.message for r in caplog.records
     )
-    sm.finalize_goal.assert_awaited_once()
-    assert sm.finalize_goal.await_args.kwargs.get("skip_persist") is True
+    sm.finalize_goal_in_memory.assert_awaited_once()
+    sm.finalize_goal.assert_not_awaited()

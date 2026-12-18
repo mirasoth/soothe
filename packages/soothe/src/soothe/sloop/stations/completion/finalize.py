@@ -7,7 +7,6 @@ import contextlib
 import gc
 import logging
 import time
-import uuid
 from typing import Any
 
 from soothe.config.models import CompletionRulesConfig
@@ -20,8 +19,18 @@ from soothe.sloop.engine.completion.synthesis import (
     generate_user_fallback_summary,
 )
 from soothe.sloop.orchestrator.phase_status import emit_plan_phase_status
-from soothe.sloop.orchestrator.runtime_context import LoopRuntimeContext
-from soothe.sloop.state.schemas import FollowOn, LoopState
+from soothe.sloop.orchestrator.runtime_context import (
+    INTERACTION_MODE_AGENT,
+    INTERACTION_MODE_ASK,
+    INTERACTION_MODE_PLAN,
+    LoopRuntimeContext,
+)
+from soothe.sloop.orchestrator.stations import AFTER_RECORD_ROUTES
+from soothe.sloop.state.schemas import FollowOn, LoopState, mint_follow_on
+from soothe.sloop.state.status_vocabulary import (
+    STATUS_AWAITING_CLARIFICATION,
+    STATUS_COMPLETED,
+)
 from soothe.sloop.utils.goal_text import resolve_user_request
 from soothe.sloop.utils.messages import (
     LoopAIMessage,
@@ -37,6 +46,25 @@ from soothe.utils.goal_completion_stream import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _terminal_iteration_accounting(
+    state: LoopState, graph_state: dict[str, Any]
+) -> tuple[bool, int]:
+    """Terminal-bootstrap iteration accounting (single source).
+
+    `record_progress` already checkpointed this cycle when the last hop routed
+    to a terminal station (`after_record_route` in `AFTER_RECORD_ROUTES`), so
+    the terminal must not double-count. Returns
+    ``(iteration_already_recorded, iteration_completed)``; advances
+    `state.iteration` only on the not-yet-recorded path.
+    """
+    if graph_state.get("after_record_route") in AFTER_RECORD_ROUTES:
+        return True, max(state.iteration - 1, 0)
+    iteration_completed = state.iteration
+    state.iteration += 1
+    return False, iteration_completed
+
 
 _GOAL_FINALIZE_STATUS_LABEL = "Finalizing goal"
 
@@ -85,14 +113,14 @@ async def _finalize_ce_goal_if_unparked(ctx: LoopRuntimeContext) -> bool:
                 exc_info=True,
             )
             goal = None
-        if goal is not None and getattr(goal, "status", None) == "awaiting_clarification":
+        if goal is not None and getattr(goal, "status", None) == STATUS_AWAITING_CLARIFICATION:
             logger.warning(
                 "[goal_completion] CE goal %s is parked awaiting clarification; "
                 "refusing to complete — holding the park for the pending ask",
                 goal_id,
             )
             return True
-    await ce.finalize_goal(goal_id, status="completed")
+    await ce.finalize_goal(goal_id, status=STATUS_COMPLETED)
     return False
 
 
@@ -197,10 +225,7 @@ async def _goal_completion_tail_persistence(
     unified_pg = getattr(state_manager, "_backend_type", None) == "postgresql"
 
     try:
-        await state_manager.finalize_goal(
-            goal_record,
-            skip_persist=True,
-        )
+        await state_manager.finalize_goal_in_memory(goal_record)
     except Exception as exc:
         failures.append(f"checkpoint_finalize:{type(exc).__name__}")
         logger.warning(
@@ -413,15 +438,9 @@ async def _finalize_plan_mode_approve(
     )
 
     state.previous_plan = plan_result
-    iteration_already_recorded = graph_state.get("after_record_route") in (
-        "finalize",
-        "goal_completion",
+    iteration_already_recorded, iteration_completed = _terminal_iteration_accounting(
+        state, graph_state
     )
-    if iteration_already_recorded:
-        iteration_completed = max(state.iteration - 1, 0)
-    else:
-        iteration_completed = state.iteration
-        state.iteration += 1
 
     state.clear_goal_state()
     ctx.scratch.decision = None
@@ -652,15 +671,12 @@ def _answered_follow_on(
         "(apply these decisions; do not re-ask):\n" + "\n".join(blocks)
     )
     goal_prompt = f"{origin}\n\n{answer_block}" if origin else answer_block
-    mode = interaction_mode if interaction_mode in ("agent", "plan", "ask") else "agent"
-    return FollowOn(
-        follow_on_id=f"fol_{uuid.uuid4().hex[:12]}",
-        kind="exec",
-        goal_prompt=goal_prompt,
-        plan_path=None,
-        origin_mode=mode,
-        confirmation="user",
+    mode = (
+        interaction_mode
+        if interaction_mode in (INTERACTION_MODE_AGENT, INTERACTION_MODE_PLAN, INTERACTION_MODE_ASK)
+        else INTERACTION_MODE_AGENT
     )
+    return mint_follow_on(goal_prompt, origin_mode=mode)
 
 
 async def node_goal_completion(
@@ -722,19 +738,15 @@ async def node_goal_completion(
 
     state.previous_plan = plan_result
     # RFC-226 terminal bootstrap: record_iteration already checkpointed this cycle.
-    iteration_already_recorded = graph_state.get("after_record_route") in (
-        "finalize",
-        "goal_completion",
+    iteration_already_recorded, iteration_completed = _terminal_iteration_accounting(
+        state, graph_state
     )
     if iteration_already_recorded:
-        iteration_completed = max(state.iteration - 1, 0)
         logger.debug(
             "[goal_completion] Skipping duplicate iteration checkpoint (terminal bootstrap, iter=%d)",
             iteration_completed,
         )
     else:
-        iteration_completed = state.iteration
-        state.iteration += 1
         state.total_duration_ms += int((time.perf_counter() - perf_start) * 1000)
 
     # RFC-624 Phase 4 Stage 2: No longer snapshot/restore step_results.
@@ -859,7 +871,11 @@ async def node_goal_completion(
                     pce_signal_summary = (
                         f"kind={latest.kind} conf={latest.confidence:.2f} source={latest.source}"
                     )
-                    latest.consumed_by = "finalize"
+                    # Consume through the same signal API root_eval uses — no
+                    # side-channel mutation of the CE goal's signal list.
+                    from soothe.sloop.eval.coverage_gate import consume_signals
+
+                    consume_signals(_goal, "finalize", [latest])
                 report_valid = await validate_report_typesafe(
                     user_goal=state.goal or "",
                     step_output=final_output,
@@ -955,18 +971,11 @@ async def node_goal_completion(
     # decides. No prose sniffing — the operator is the decision authority.
     # origin_mode="ask" lets the client bar keep the plan-first ladder default.
     ask_follow_on: FollowOn | None = None
-    goal_mode = str(graph_state.get("interaction_mode") or "agent")
-    if goal_mode == "ask":
-        ask_prompt = (resolve_user_request(state) or state.goal or "").strip()
+    goal_mode = str(graph_state.get("interaction_mode") or INTERACTION_MODE_AGENT)
+    if goal_mode == INTERACTION_MODE_ASK:
+        ask_prompt = resolve_user_request(state)
         if ask_prompt:
-            ask_follow_on = FollowOn(
-                follow_on_id=f"fol_{uuid.uuid4().hex[:12]}",
-                kind="exec",
-                goal_prompt=ask_prompt,
-                plan_path=None,
-                origin_mode="ask",
-                confirmation="user",
-            )
+            ask_follow_on = mint_follow_on(ask_prompt, origin_mode=INTERACTION_MODE_ASK)
     updated_result = plan_result.model_copy(
         update={
             "full_output": final_output,

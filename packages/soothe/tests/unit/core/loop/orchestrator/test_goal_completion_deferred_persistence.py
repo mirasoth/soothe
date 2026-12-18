@@ -76,7 +76,8 @@ async def test_completed_emits_before_finalize_goal_persistence() -> None:
     sm = Mock()
     sm.loop_id = "test-loop-id"
     sm.record_iteration = AsyncMock()
-    sm.finalize_goal = AsyncMock(side_effect=_slow_finalize)
+    sm.finalize_goal_in_memory = AsyncMock(side_effect=_slow_finalize)
+    sm.finalize_goal = AsyncMock()
 
     # Add ledger content so LEDGER_DIRECT doesn't fall back to synthesis
     ce.ledger.record_message(
@@ -111,7 +112,7 @@ async def test_completed_emits_before_finalize_goal_persistence() -> None:
     await asyncio.wait_for(finalize_started.wait(), timeout=1.0)
     finalize_release.set()
     await ctx.tail_persistence_task
-    sm.finalize_goal.assert_awaited()
+    sm.finalize_goal_in_memory.assert_awaited()
     # JIU-02: drain ledger reconciliation background task.
     if ctx.ledger_reconciliation_task is not None:
         await ctx.ledger_reconciliation_task

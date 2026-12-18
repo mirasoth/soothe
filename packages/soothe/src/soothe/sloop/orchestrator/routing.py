@@ -9,7 +9,13 @@ from langgraph.graph import END
 
 from soothe.sloop.relay.channel import recorded_answers
 
+from .runtime_context import (
+    INTERACTION_MODE_ASK,
+    INTERACTION_MODE_PLAN,
+    READONLY_INTERACTION_MODES,
+)
 from .stations import (
+    AFTER_RECORD_ROUTES,
     AWAIT_USER,
     DELEGATE,
     DISPATCH,
@@ -19,6 +25,7 @@ from .stations import (
     RECONCILE,
     RECORD_PROGRESS,
     ROOT_EVAL,
+    ROUTE_FATAL,
 )
 
 logger = logging.getLogger(__name__)
@@ -57,10 +64,11 @@ def _read_only_mode(state: dict[str, Any]) -> str | None:
     """Return the goal's read-only interaction mode (`plan` / `ask`), if any.
 
     Reads the `interaction_mode` channel — the goal's authority for the mode
-    (RFC-LOOP-031 D1).
+    (RFC-LOOP-031 D1). The mode set is `READONLY_INTERACTION_MODES` — the
+    same single source every read-only guard reads.
     """
     mode = state.get("interaction_mode")
-    return mode if mode in ("plan", "ask") else None
+    return mode if mode in READONLY_INTERACTION_MODES else None
 
 
 def route_after_enter(state: dict[str, Any]) -> str:
@@ -81,16 +89,16 @@ def route_after_enter(state: dict[str, Any]) -> str:
 def route_after_dispatch(state: dict[str, Any]) -> str:
     """DISPATCH → EXECUTE | ROOT_EVAL | END (budget terminal)."""
     route = state.get("dispatch_route")
-    if route == "root_eval":
+    if route == ROOT_EVAL:
         return ROOT_EVAL
-    if route == "fatal" or state.get("last_outcome") == "fatal":
+    if route == ROUTE_FATAL or state.get("last_outcome") == "fatal":
         return END
     return EXECUTE
 
 
 def route_after_reconcile(state: dict[str, Any]) -> str:
     """RECONCILE → DISPATCH | ROOT_EVAL."""
-    if state.get("reconcile_route") == "dispatch":
+    if state.get("reconcile_route") == DISPATCH:
         return DISPATCH
     return ROOT_EVAL
 
@@ -106,20 +114,20 @@ def route_after_root_eval(state: dict[str, Any]) -> str:
     short-circuits to `finalize` for read-only modes, but this ordering
     keeps the invariant true even if that ever changes).
     """
-    if state.get("root_eval_route") == "fatal" or state.get("last_outcome") == "fatal":
+    if state.get("root_eval_route") == ROUTE_FATAL or state.get("last_outcome") == "fatal":
         logger.debug("[routing] route_after_root_eval → finalize (root_eval fatal)")
         return FINALIZE
     read_only = _read_only_mode(state)
-    if read_only == "plan":
+    if read_only == INTERACTION_MODE_PLAN:
         logger.debug("[routing] route_after_root_eval → plan_review (plan mode)")
         return PLAN_REVIEW
-    if read_only == "ask":
+    if read_only == INTERACTION_MODE_ASK:
         # RFC-LOOP-031 D3: ask is read-only, so it gets the same routing-level
         # guarantee plan has — `root_eval`'s context check is not the only
         # thing standing between an ask goal and mutating execution.
         logger.debug("[routing] route_after_root_eval → finalize (ask mode)")
         return FINALIZE
-    if state.get("root_eval_route") == "dispatch":
+    if state.get("root_eval_route") == DISPATCH:
         return DISPATCH
     return FINALIZE
 
@@ -149,7 +157,7 @@ def route_after_execute(state: dict[str, Any]) -> str:
     if _pending_clarification(state):
         logger.debug("[routing] route_after_execute → await_user")
         return AWAIT_USER
-    if state.get("execute_route") == "finalize":
+    if state.get("execute_route") == FINALIZE:
         logger.debug("[routing] route_after_execute → finalize (terminal fatal)")
         return FINALIZE
     logger.debug("[routing] route_after_execute → record_progress")
@@ -159,7 +167,7 @@ def route_after_execute(state: dict[str, Any]) -> str:
 def route_after_record_iteration(state: dict[str, Any]) -> str:
     """After record: RECONCILE, or FINALIZE for terminal one-shot fallbacks."""
     after = state.get("after_record_route")
-    if after in ("goal_completion", FINALIZE):
+    if after in AFTER_RECORD_ROUTES:
         return FINALIZE
     return RECONCILE
 

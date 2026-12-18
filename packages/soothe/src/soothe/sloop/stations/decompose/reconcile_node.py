@@ -16,23 +16,23 @@ from soothe.sloop.orchestrator.node_base import (
     _maybe_await,
 )
 from soothe.sloop.orchestrator.runtime_context import LoopRuntimeContext
-from soothe.sloop.orchestrator.stations import RECONCILE
+from soothe.sloop.orchestrator.stations import DISPATCH, RECONCILE, ROOT_EVAL
 
 logger = logging.getLogger(__name__)
 
 
 def _collect_proposals(ctx: LoopRuntimeContext) -> list[Any]:
-    """Drain proposals from scratch and any executor-like sinks."""
+    """Drain proposals from scratch, then any executor sinks.
+
+    `scratch.decompose_proposals` is the single persistent store (round-trips
+    through the relay channel; the execute station hoists the executor's queue
+    onto it). The executor sniff below is recovery-only — a wave that ended on
+    a fatal skips the hoist, and its proposals must still reach RECONCILE.
+    """
     proposals: list[Any] = []
     if ctx.scratch.decompose_proposals:
         proposals.extend(list(ctx.scratch.decompose_proposals))
         ctx.scratch.decompose_proposals.clear()
-
-    for holder_name in ("decompose_proposals",):
-        queued = getattr(ctx, holder_name, None)
-        if isinstance(queued, list) and queued is not ctx.scratch.decompose_proposals:
-            proposals.extend(list(queued))
-            queued.clear()
 
     # Executor instances attach to strange_loop during tests / optional wiring.
     _executor_holders = (
@@ -157,14 +157,14 @@ class ReconcileNode(LoopNode):
                 ctx.ce_goal_id,
             )
 
-        route = "root_eval"
+        route = ROOT_EVAL
         if ctx.ce is not None and ctx.ce_goal_id:
             goal = await _maybe_await(ctx.ce.get_goal(ctx.ce_goal_id))
             if goal is not None:
                 if goal.steps.ready_steps():
-                    route = "dispatch"
+                    route = DISPATCH
                 else:
-                    route = "root_eval"
+                    route = ROOT_EVAL
 
         return NodeResult(payload={"reconcile_route": route})
 
@@ -178,7 +178,7 @@ class ReconcileNode(LoopNode):
         payload = result.payload if isinstance(result.payload, dict) else {}
         return RouteDecision(
             kind="proceed",
-            state_patch={"reconcile_route": str(payload.get("reconcile_route") or "root_eval")},
+            state_patch={"reconcile_route": str(payload.get("reconcile_route") or ROOT_EVAL)},
         )
 
 

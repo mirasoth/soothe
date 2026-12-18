@@ -55,6 +55,8 @@ async def _drive_intake(
         return_value=MagicMock(status="idle", goal_history=[], thread_ids=[])
     )
     mock_sm.start_new_goal = MagicMock(return_value=MagicMock(goal_id="g1", iteration=0))
+    mock_sm.begin_goal = AsyncMock()
+    mock_sm.reactivate_goal = AsyncMock()
     mock_sm.save = AsyncMock()
     mock_sm.close = AsyncMock()
 

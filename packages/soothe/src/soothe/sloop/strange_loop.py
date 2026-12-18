@@ -17,8 +17,18 @@ from soothe.sloop.state.schemas import (
     PlanResult,
 )
 from soothe.sloop.state.sloop_manager import StrangeLoopStateManager
+from soothe.sloop.state.status_vocabulary import (
+    STATUS_AWAITING_CLARIFICATION,
+    STATUS_CANCELLED,
+    STATUS_COMPLETED,
+    STATUS_FAILED,
+    STATUS_IDLE,
+    STATUS_INTERRUPTED,
+    STATUS_RUNNING,
+)
 from soothe.sloop.state.working_memory import LoopWorkingMemory
 from soothe.sloop.utils.continue_keyword import is_continue_keyword
+from soothe.sloop.utils.goal_text import resolve_submission_line
 from soothe.sloop.utils.reflection import _default_agent_decision
 from soothe.sloop.utils.structural_continuation import (
     has_parked_goal_record,
@@ -87,7 +97,10 @@ def _reconcile_goal_index_from_ce(
     ce_goals = {g.id: g for g in ce_instance.get_all_goals()} if ce_instance else {}
     reconciled = 0
     for entry in checkpoint.goal_history:
-        if not is_goal_index_in_flight(entry.status) and entry.status != "awaiting_clarification":
+        if (
+            not is_goal_index_in_flight(entry.status)
+            and entry.status != STATUS_AWAITING_CLARIFICATION
+        ):
             continue
         ce_goal = ce_goals.get(entry.goal_id)
         if ce_goal is None:
@@ -566,7 +579,7 @@ class StrangeLoop:
             goal_record = None
             iteration = 0
 
-            if checkpoint and checkpoint.status == "running":
+            if checkpoint and checkpoint.status == STATUS_RUNNING:
                 current_goal_index = checkpoint.current_goal_index
                 if 0 <= current_goal_index < len(checkpoint.goal_history):
                     goal_record = checkpoint.goal_history[current_goal_index]
@@ -579,7 +592,7 @@ class StrangeLoop:
                         goal_record.goal_id,
                     )
                 elif checkpoint.goal_history and any(
-                    g.status in ("completed", "failed", "cancelled")
+                    g.status in (STATUS_COMPLETED, STATUS_FAILED, STATUS_CANCELLED)
                     for g in checkpoint.goal_history
                 ):
                     # RFC-225: daemon's pre-query metadata write can clobber `status`
@@ -596,14 +609,11 @@ class StrangeLoop:
                     )
                     # Restore the logical "idle" status before calling start_new_goal
                     # (which refuses to start a goal when status=="running").
-                    checkpoint.status = "idle"
+                    checkpoint.status = STATUS_IDLE
                     checkpoint.current_thread_id = main_thread_id
                     goal_record = state_manager.start_new_goal(execution_goal, max_iterations)
-                    checkpoint.goal_history.append(goal_record)
-                    checkpoint.current_goal_index = len(checkpoint.goal_history) - 1
-                    checkpoint.status = "running"
                     # RFC-624 Phase 4 Step 3: seeding removed — CE ledger spans all goals
-                    await state_manager.save(checkpoint, include_goal_history=True)
+                    await state_manager.begin_goal(checkpoint, goal_record)
                     iteration = 0
                     recovery_valid_resume = False
                 else:
@@ -614,16 +624,13 @@ class StrangeLoop:
                     )
                     checkpoint = await state_manager.initialize(main_thread_id, max_iterations)
                     goal_record = state_manager.start_new_goal(execution_goal, max_iterations)
-                    checkpoint.goal_history.append(goal_record)
-                    checkpoint.current_goal_index = len(checkpoint.goal_history) - 1
-                    checkpoint.status = "running"
-                    await state_manager.save(checkpoint, include_goal_history=True)
+                    await state_manager.begin_goal(checkpoint, goal_record)
                     iteration = 0
                     recovery_valid_resume = False
 
-            elif checkpoint and checkpoint.status == "idle":
+            elif checkpoint and checkpoint.status == STATUS_IDLE:
                 checkpoint.current_thread_id = main_thread_id
-                user_line_early = (goal_user_submission or goal or "").strip()
+                user_line_early = resolve_submission_line(goal_user_submission, goal)
                 # After cancel, interrupt touch may leave status=idle while the
                 # StrangeLoop goal index entry is still running. Resume that goal in place
                 # when the user sends retry/continue/resume instead of start_new_goal("retry").
@@ -634,17 +641,14 @@ class StrangeLoop:
                     and is_loop_control_signal(user_line_early)
                 ):
                     goal_record = checkpoint.goal_history[checkpoint.current_goal_index]
-                    if goal_record.status in ("cancelled", "interrupted"):
+                    if goal_record.status in (STATUS_CANCELLED, STATUS_INTERRUPTED):
                         # Re-activate a cancelled (hard kill) or interrupted
                         # (user cancel via mark_goal_interrupted) goal so the
                         # loop resumes in place from the persisted iteration
                         # cursor rather than starting a fresh goal.
-                        goal_record.status = "running"
-                        goal_record.completed_at = None
+                        await state_manager.reactivate_goal(checkpoint, goal_record)
                     exec_cp = checkpoint.execution_checkpoint or {}
                     iteration = int(exec_cp.get("iteration") or 0)
-                    checkpoint.status = "running"
-                    await state_manager.save(checkpoint, include_goal_history=True)
                     recovery_valid_resume = True
                     logger.info(
                         "Resuming interrupted goal after idle touch: loop=%s goal=%s iter=%d",
@@ -661,12 +665,9 @@ class StrangeLoop:
                     # on hydration, leaving execute without a decision
                     # (goal_id discontinuity across clarification resume).
                     goal_record = checkpoint.goal_history[checkpoint.current_goal_index]
-                    goal_record.status = "running"
-                    goal_record.completed_at = None
+                    await state_manager.reactivate_goal(checkpoint, goal_record)
                     exec_cp = checkpoint.execution_checkpoint or {}
                     iteration = int(exec_cp.get("iteration") or 0)
-                    checkpoint.status = "running"
-                    await state_manager.save(checkpoint, include_goal_history=True)
                     recovery_valid_resume = True
                     logger.info(
                         "Clarification resume reuses parked goal in place: loop=%s goal=%s iter=%d",
@@ -676,12 +677,9 @@ class StrangeLoop:
                     )
                 else:
                     goal_record = state_manager.start_new_goal(execution_goal, max_iterations)
-                    checkpoint.goal_history.append(goal_record)
-                    checkpoint.current_goal_index = len(checkpoint.goal_history) - 1
-                    checkpoint.status = "running"
                     # RFC-624 Phase 4 Step 3: seeding removed — CE ledger spans all goals
                     # via ce.load() which restores prior DAG + ledger state.
-                    await state_manager.save(checkpoint, include_goal_history=True)
+                    await state_manager.begin_goal(checkpoint, goal_record)
                     iteration = 0
                     logger.info(
                         "continued loop %s: new goal id=%s idx=%d",
@@ -699,20 +697,17 @@ class StrangeLoop:
                     )
                 checkpoint = await state_manager.initialize(main_thread_id, max_iterations)
                 goal_record = state_manager.start_new_goal(execution_goal, max_iterations)
-                checkpoint.goal_history.append(goal_record)
-                checkpoint.current_goal_index = len(checkpoint.goal_history) - 1
-                checkpoint.status = "running"
 
                 logger.debug(
                     "created goal: id=%s idx=%d obj=%d",
                     goal_record.goal_id,
-                    checkpoint.current_goal_index,
+                    len(checkpoint.goal_history),
                     id(goal_record),
                 )
 
-                await state_manager.save(checkpoint, include_goal_history=True)
+                await state_manager.begin_goal(checkpoint, goal_record)
 
-            user_submission_line = (goal_user_submission or goal or "").strip()
+            user_submission_line = resolve_submission_line(goal_user_submission, goal)
             # Interrupt-resume keywords resume the same goal in place. Idle-loop
             # continue keywords (without recovery) still bootstrap a new goal.
             interrupt_resume_in_place = (
@@ -726,12 +721,9 @@ class StrangeLoop:
                 and not interrupt_resume_in_place
             )
             if interrupt_resume_in_place and goal_record is not None:
-                if goal_record.status == "cancelled":
-                    goal_record.status = "running"
-                    goal_record.completed_at = None
+                if goal_record.status == STATUS_CANCELLED:
                     if checkpoint is not None:
-                        checkpoint.status = "running"
-                        await state_manager.save(checkpoint, include_goal_history=True)
+                        await state_manager.reactivate_goal(checkpoint, goal_record)
                 logger.info(
                     "[Goal] interrupt resume in place (goal=%s iter=%d signal=%s)",
                     goal_record.goal_id,
@@ -879,7 +871,7 @@ class StrangeLoop:
                 if ce_goal is not None:
                     original = apply_clarification_resume_goal_text(state, ce_goal)
                     goal_status = getattr(ce_goal, "status", None)
-                    if goal_status == "awaiting_clarification":
+                    if goal_status == STATUS_AWAITING_CLARIFICATION:
                         # The goal was parked for user input (plan-mode review /
                         # ask_user). Transition it back to `pending` so the
                         # graph can re-activate it via `activate_goal`. This

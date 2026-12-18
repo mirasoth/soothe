@@ -24,6 +24,7 @@ from soothe.sloop.state.checkpoint import (
     WorkingMemoryState,
 )
 from soothe.sloop.state.execution_checkpoint import GoalIndexEntry
+from soothe.sloop.state.status_vocabulary import STATUS_AWAITING_CLARIFICATION, STATUS_RUNNING
 
 if TYPE_CHECKING:
     from soothe.config import SootheConfig
@@ -871,6 +872,41 @@ class StrangeLoopStateManager:
 
         return goal_record
 
+    async def begin_goal(
+        self,
+        checkpoint: StrangeLoopCheckpoint,
+        goal_record: GoalIndexEntry,
+    ) -> None:
+        """Attach a freshly minted goal record and persist the boundary.
+
+        Single owner of the goal-start ritual — append onto the history,
+        point `current_goal_index` at the new record, mark the loop running,
+        persist with the full history. Previously spelled inline at four
+        recovery sites in `run_with_progress`, drifting in logging and
+        seeding; every site now calls this method.
+        """
+        checkpoint.goal_history.append(goal_record)
+        checkpoint.current_goal_index = len(checkpoint.goal_history) - 1
+        checkpoint.status = STATUS_RUNNING
+        await self.save(checkpoint, include_goal_history=True)
+
+    async def reactivate_goal(
+        self,
+        checkpoint: StrangeLoopCheckpoint,
+        goal_record: GoalIndexEntry,
+    ) -> None:
+        """Re-activate a cancelled / interrupted / parked goal record in place.
+
+        Single owner of the in-place resume ritual — flip the record back to
+        running, clear its completion stamp, mark the loop running, persist.
+        The caller reads the persisted iteration cursor and sets its own
+        recovery flags around this call.
+        """
+        goal_record.status = STATUS_RUNNING
+        goal_record.completed_at = None
+        checkpoint.status = STATUS_RUNNING
+        await self.save(checkpoint, include_goal_history=True)
+
     def _apply_goal_finalize_memory(self, goal_record: GoalIndexEntry) -> None:
         """Update in-memory checkpoint for a completed goal (no persist)."""
         if self._checkpoint is None:
@@ -932,17 +968,13 @@ class StrangeLoopStateManager:
         self._goal_boundary_persisted = result.ok
         return result
 
-    async def finalize_goal(
-        self,
-        goal_record: GoalIndexEntry,
-        *,
-        skip_persist: bool = False,
-    ) -> None:
-        """Mark goal completed, update loop metrics.
+    async def finalize_goal_in_memory(self, goal_record: GoalIndexEntry) -> None:
+        """Mark goal completed in memory only (no persistence).
 
-        Args:
-            goal_record: Goal execution record to finalize.
-            skip_persist: When True, only apply in-memory updates (tail uses durable persist).
+        The goal-completion tail calls this and then runs the durable
+        persistence sequence itself (unified PG boundary persist / SQLite
+        CE+checkpoint flush) — one contract per method instead of a
+        `skip_persist` boolean forking this one.
         """
         # IG-812 INV-1 backstop: a goal parked for an unanswered,
         # human-deferred clarification must never be completed. With
@@ -954,7 +986,7 @@ class StrangeLoopStateManager:
             if self._checkpoint is not None
             else None
         )
-        if resolved_goal is not None and resolved_goal.status == "awaiting_clarification":
+        if resolved_goal is not None and resolved_goal.status == STATUS_AWAITING_CLARIFICATION:
             logger.warning(
                 "finalize_goal refused: goal %s is parked awaiting clarification "
                 "(unanswered ask) — holding the park instead of completing",
@@ -963,14 +995,15 @@ class StrangeLoopStateManager:
             return
 
         self._apply_goal_finalize_memory(goal_record)
-        if skip_persist:
-            logger.info(
-                "Finalized goal %s in memory (persist deferred) loop=%s",
-                goal_record.goal_id,
-                self.loop_id,
-            )
-            return
+        logger.info(
+            "Finalized goal %s in memory (persist deferred) loop=%s",
+            goal_record.goal_id,
+            self.loop_id,
+        )
 
+    async def finalize_goal(self, goal_record: GoalIndexEntry) -> None:
+        """Mark goal completed, update loop metrics, persist + durable flush."""
+        await self.finalize_goal_in_memory(goal_record)
         if self._checkpoint is None:
             return
 

@@ -45,6 +45,8 @@ def _wire_mocks() -> tuple[Mock, Mock, Mock]:
     mock_sm.load = AsyncMock(return_value=None)
     mock_sm.initialize = AsyncMock(return_value=mock_ckpt)
     mock_sm.start_new_goal = Mock(return_value=mock_gr)
+    mock_sm.begin_goal = AsyncMock()
+    mock_sm.reactivate_goal = AsyncMock()
     mock_sm.save = AsyncMock()
     mock_sm.record_iteration = AsyncMock()
     mock_sm.finalize_goal = AsyncMock()

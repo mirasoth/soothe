@@ -15,6 +15,7 @@ from soothe.sloop.stations.completion.finalize import (
 async def test_unified_tail_uses_single_goal_boundary_persist() -> None:
     state_manager = Mock()
     state_manager._backend_type = "postgresql"
+    state_manager.finalize_goal_in_memory = AsyncMock()
     state_manager.finalize_goal = AsyncMock()
     state_manager.persist_goal_boundary_durable = AsyncMock(
         return_value=Mock(ok=True, failures=[]),
@@ -31,8 +32,8 @@ async def test_unified_tail_uses_single_goal_boundary_persist() -> None:
     )
 
     assert failures == []
-    state_manager.finalize_goal.assert_awaited_once()
-    assert state_manager.finalize_goal.await_args.kwargs.get("skip_persist") is True
+    state_manager.finalize_goal_in_memory.assert_awaited_once()
+    state_manager.finalize_goal.assert_not_awaited()
     ce.save.assert_not_called()
     state_manager.persist_goal_boundary_durable.assert_awaited_once()
 
@@ -42,6 +43,7 @@ async def test_sqlite_tail_uses_ce_save_and_flush() -> None:
     """SQLite (no persistence writer) still persists CE and checkpoint separately."""
     state_manager = Mock()
     state_manager._backend_type = "sqlite"
+    state_manager.finalize_goal_in_memory = AsyncMock()
     state_manager.finalize_goal = AsyncMock()
     state_manager._checkpoint = Mock()
     state_manager.save = AsyncMock()

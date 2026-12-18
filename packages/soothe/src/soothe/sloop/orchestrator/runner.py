@@ -15,6 +15,7 @@ from soothe.sloop.relay.snapshot import (
     snapshot_has_resumable_interrupt,
     snapshot_has_unanswered_pending,
 )
+from soothe.sloop.utils.goal_text import resolve_user_request
 from soothe.sloop.utils.plan_action_text import resolve_plan_action_text
 from soothe.utils.observability.langfuse import (
     SootheLangfuse,
@@ -316,7 +317,9 @@ async def invoke_strange_loop_graph(ctx: LoopRuntimeContext) -> None:
 
     cfg = ctx.strange_loop.config
     if cfg.observability.langfuse.enabled and ctx.goal_trace is not None:
-        trace_goal = ctx.loop_state.goal_user_submission or ctx.loop_state.goal
+        # Same submission-fallback chain as the canonical goal text (trimmed
+        # for the trace attribute; see `resolve_user_request`).
+        trace_goal = resolve_user_request(ctx.loop_state)
         SootheLangfuse(cfg).patch_goal_io(
             config,
             goal_text=trace_goal,

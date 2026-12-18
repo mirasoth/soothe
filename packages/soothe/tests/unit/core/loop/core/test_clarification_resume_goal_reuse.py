@@ -115,6 +115,17 @@ async def test_clarification_answer_reuses_parked_goal_record() -> None:
     mock_sm.load = AsyncMock(return_value=parked_checkpoint)
     mock_sm.initialize = AsyncMock(return_value=parked_checkpoint)
     mock_sm.start_new_goal = Mock(return_value=Mock(goal_id="should-not-be-created"))
+    # Goal-boundary rituals run through the manager (begin/reactivate); the
+    # stub applies the real reactivation contract so the end-to-end assertion
+    # on the reused record still verifies behavior, not the mock.
+    mock_sm.begin_goal = AsyncMock()
+
+    async def _faithful_reactivate(checkpoint, goal_record):
+        goal_record.status = "running"
+        goal_record.completed_at = None
+        checkpoint.status = "running"
+
+    mock_sm.reactivate_goal = AsyncMock(side_effect=_faithful_reactivate)
     mock_sm.save = AsyncMock()
     mock_sm.record_iteration = AsyncMock()
     mock_sm.finalize_goal = AsyncMock()

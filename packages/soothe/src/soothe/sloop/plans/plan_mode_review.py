@@ -25,7 +25,7 @@ from soothe.sloop.plans.artifact import (
 )
 from soothe.sloop.plans.plan_synthesizer import synthesize_plan
 from soothe.sloop.relay.channel import recorded_answers
-from soothe.sloop.state.schemas import FollowOn, PlanResult
+from soothe.sloop.state.schemas import PlanResult, mint_follow_on
 from soothe.sloop.utils.goal_text import resolve_user_request
 from soothe.sloop.utils.messages import last_ledger_ai_content
 
@@ -350,12 +350,10 @@ def handle_plan_mode_review_answer(
             or ctx.loop_state.goal
             or "Execute the approved plan"
         )
-        ctx.scratch.follow_on = FollowOn(
-            follow_on_id=f"fol_{uuid.uuid4().hex[:12]}",
-            kind="exec",
-            goal_prompt=goal_prompt,
-            plan_path=str(path) if path else None,
+        ctx.scratch.follow_on = mint_follow_on(
+            goal_prompt,
             origin_mode="plan",
+            plan_path=str(path) if path else None,
             confirmation="auto",
         )
         # Bug #4: ``route_after_plan_review`` routes approve → FINALIZE, and
