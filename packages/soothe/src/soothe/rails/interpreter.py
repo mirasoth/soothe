@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from soothe.config.models import SootheConfig
 from soothe.context.engine import ContextEngine, InvalidGoalTransitionError
 from soothe.rails.catalog import LoopRailCatalog, RailDefinition
-from soothe.rails.guards import GuardContext, GuardEvaluator
+from soothe.rails.guards import GuardContext, GuardEvaluator, StructuralFacts
 from soothe.rails.trace_store import (
     GuardResult,
     MemoryRailTraceStore,
@@ -472,50 +472,50 @@ class LoopRailInterpreter:
             if require_plan:
                 wave_plan_ready = self._builtins.is_wave_plan_ready(event.job_id)
 
-        structural = {
-            "job_id": event.job_id,
-            "exploration_goal_ids": exploration_ids,
-            "planning_goal_ids": planning_ids,
-            "architecture_goal_ids": architecture_ids,
-            "implementation_goal_ids": implementation_ids,
-            "integrate_goal_ids": integrate_ids,
-            "commit_goal_ids": commit_ids,
-            "review_goal_ids": review_ids,
-            "qa_goal_ids": qa_ids,
-            "feedback_goal_ids": feedback_ids,
-            "all_exploration_terminal": _all_terminal(exploration_ids),
-            "all_architecture_terminal": _all_terminal(architecture_ids),
-            "all_implementation_terminal": _all_terminal(implementation_ids),
-            "all_implementation_completed": _all_completed(implementation_ids),
-            "all_integrate_terminal": _all_terminal(integrate_ids) if integrate_ids else True,
-            "all_commit_terminal": _all_terminal(commit_ids) if commit_ids else True,
-            "all_review_terminal": _all_terminal(review_ids) if review_ids else True,
-            "all_qa_terminal": _all_terminal(qa_ids) if qa_ids else True,
-            "any_qa_completed": _any_completed(qa_ids),
-            "any_verify_completed": _any_completed(verify_ids),
-            "any_integrate_completed": _any_completed(integrate_ids),
-            "feedback_inflight": feedback_inflight,
-            "feedback_round": feedback_round,
-            "max_feedback_rounds": max_feedback_rounds,
-            "acceptance_met": acceptance_met,
-            "below_slice_budget": below_slice_budget,
-            "slices_ready_unspawned": slices_ready_unspawned,
-            "trigger_needs_merge": trigger_needs_merge,
-            "trigger_just_merged": trigger_just_merged,
-            "trigger_is_merge_resolve": trigger_is_merge_resolve,
-            "unmerged_maker_ids": unmerged_maker_ids,
-            "resolve_inflight_blocks_all": resolve_inflight_blocks_all,
-            "fanout_enabled": fanout_enabled,
-            "require_plan": require_plan,
-            "wave_plan_ready": wave_plan_ready,
-            "retry_count": int(goal.retry_count) if goal else 0,
-            "pending_or_active_count": sum(
+        structural = StructuralFacts(
+            job_id=event.job_id,
+            exploration_goal_ids=exploration_ids,
+            planning_goal_ids=planning_ids,
+            architecture_goal_ids=architecture_ids,
+            implementation_goal_ids=implementation_ids,
+            integrate_goal_ids=integrate_ids,
+            commit_goal_ids=commit_ids,
+            review_goal_ids=review_ids,
+            qa_goal_ids=qa_ids,
+            feedback_goal_ids=feedback_ids,
+            all_exploration_terminal=_all_terminal(exploration_ids),
+            all_architecture_terminal=_all_terminal(architecture_ids),
+            all_implementation_terminal=_all_terminal(implementation_ids),
+            all_implementation_completed=_all_completed(implementation_ids),
+            all_integrate_terminal=_all_terminal(integrate_ids) if integrate_ids else True,
+            all_commit_terminal=_all_terminal(commit_ids) if commit_ids else True,
+            all_review_terminal=_all_terminal(review_ids) if review_ids else True,
+            all_qa_terminal=_all_terminal(qa_ids) if qa_ids else True,
+            any_qa_completed=_any_completed(qa_ids),
+            any_verify_completed=_any_completed(verify_ids),
+            any_integrate_completed=_any_completed(integrate_ids),
+            feedback_inflight=feedback_inflight,
+            feedback_round=feedback_round,
+            max_feedback_rounds=max_feedback_rounds,
+            acceptance_met=acceptance_met,
+            below_slice_budget=below_slice_budget,
+            slices_ready_unspawned=slices_ready_unspawned,
+            trigger_needs_merge=trigger_needs_merge,
+            trigger_just_merged=trigger_just_merged,
+            trigger_is_merge_resolve=trigger_is_merge_resolve,
+            unmerged_maker_ids=unmerged_maker_ids,
+            resolve_inflight_blocks_all=resolve_inflight_blocks_all,
+            fanout_enabled=fanout_enabled,
+            require_plan=require_plan,
+            wave_plan_ready=wave_plan_ready,
+            retry_count=int(goal.retry_count) if goal else 0,
+            pending_or_active_count=sum(
                 1
                 for gid, st in siblings.items()
                 if gid != event.job_id and st in {"pending", "active"}
             ),
-            "trigger_findings": list(goal.findings) if goal else [],
-        }
+            trigger_findings=list(goal.findings) if goal else [],
+        )
         ctx = GuardContext(
             job_id=event.job_id,
             event=event.name,

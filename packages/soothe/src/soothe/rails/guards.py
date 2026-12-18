@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -41,6 +41,61 @@ class GuardContext:
     tags_by_goal: dict[str, list[str]]
     retry_count: int = 0
     extras: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class StructuralFacts:
+    """CE structural facts for one guard evaluation (interpreter → guards).
+
+    The single shape both consumers read: the short-circuit branches use
+    attribute access; the LLM prompt renders `as_dict()` at its boundary.
+    Field defaults equal the legacy `.get(key, fallback)` fallbacks so an
+    absent-facts context behaves like the old empty dict. Field order is the
+    prompt rendering order — do not reorder.
+    """
+
+    job_id: str = ""
+    exploration_goal_ids: list[str] = field(default_factory=list)
+    planning_goal_ids: list[str] = field(default_factory=list)
+    architecture_goal_ids: list[str] = field(default_factory=list)
+    implementation_goal_ids: list[str] = field(default_factory=list)
+    integrate_goal_ids: list[str] = field(default_factory=list)
+    commit_goal_ids: list[str] = field(default_factory=list)
+    review_goal_ids: list[str] = field(default_factory=list)
+    qa_goal_ids: list[str] = field(default_factory=list)
+    feedback_goal_ids: list[str] = field(default_factory=list)
+    all_exploration_terminal: bool = False
+    all_architecture_terminal: bool = False
+    all_implementation_terminal: bool = False
+    all_implementation_completed: bool = False
+    all_integrate_terminal: bool = True
+    all_commit_terminal: bool = True
+    all_review_terminal: bool = True
+    all_qa_terminal: bool = True
+    any_qa_completed: bool = False
+    any_verify_completed: bool = False
+    any_integrate_completed: bool = False
+    feedback_inflight: bool = False
+    feedback_round: int = 0
+    max_feedback_rounds: int = 8
+    acceptance_met: bool = False
+    below_slice_budget: bool = True
+    slices_ready_unspawned: bool = False
+    trigger_needs_merge: bool = False
+    trigger_just_merged: bool = False
+    trigger_is_merge_resolve: bool = False
+    unmerged_maker_ids: list[str] = field(default_factory=list)
+    resolve_inflight_blocks_all: bool = False
+    fanout_enabled: bool = False
+    require_plan: bool = False
+    wave_plan_ready: bool = False
+    retry_count: int = 0
+    pending_or_active_count: int = 0
+    trigger_findings: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        """Render in field order — the legacy prompt literal's byte shape."""
+        return {f.name: getattr(self, f.name) for f in fields(self)}
 
 
 class GuardEvaluator(Protocol):
@@ -118,20 +173,18 @@ class AlwaysMatchGuardEvaluator:
         return GuardResult(matched=True, confidence=1.0, reasoning=self.reasoning)
 
 
-def _fanout_mode(structural: dict[str, Any]) -> bool:
+def _fanout_mode(structural: StructuralFacts) -> bool:
     """True when the bound rail declared fanout (structure signal)."""
-    return bool(structural.get("fanout_enabled")) or bool(structural.get("require_plan"))
+    return bool(structural.fanout_enabled) or bool(structural.require_plan)
 
 
-def _plan_ok(structural: dict[str, Any]) -> bool:
+def _plan_ok(structural: StructuralFacts) -> bool:
     """Wave-plan readiness: no plan required, or a validated plan in place.
 
     Single owner — the architecture_ready / slices_ready_to_spawn /
     ready_for_next_wave branches previously spelled this gate three times.
     """
-    require_plan = bool(structural.get("require_plan", False))
-    wave_plan_ready = bool(structural.get("wave_plan_ready", False))
-    return (not require_plan) or wave_plan_ready
+    return (not structural.require_plan) or structural.wave_plan_ready
 
 
 def _structural_short_circuit(
@@ -139,25 +192,18 @@ def _structural_short_circuit(
     condition_name: str | None,
     event: str,
     trigger_tags: list[str],
-    structural: dict[str, Any],
+    structural: StructuralFacts,
 ) -> GuardResult | None:
     """Resolve unambiguous LoopRail conditions from CE structural facts."""
     name = (condition_name or "").strip()
     if not name:
         return None
-    structural = dict(structural or {})
 
-    pending = int(structural.get("pending_or_active_count") or 0)
-    architecture_done = bool(structural.get("all_architecture_terminal"))
-    has_makers = bool(structural.get("implementation_goal_ids"))
+    pending = structural.pending_or_active_count
+    architecture_done = structural.all_architecture_terminal
+    has_makers = bool(structural.implementation_goal_ids)
     # Catalog expansion room: spawned_slices < effective_max_slices (IG-732).
-    # Accept older structural key name from tests / dumps.
-    below_slice_budget = bool(
-        structural.get(
-            "below_slice_budget",
-            structural.get("wave_below_max", True),
-        )
-    )
+    below_slice_budget = structural.below_slice_budget
     fanout_mode = _fanout_mode(structural)
 
     if name == "architecture_ready":
@@ -174,14 +220,10 @@ def _structural_short_circuit(
                 and not has_makers
                 and plan_ok
             )
-        if (
-            not ok
-            and architecture_done
-            and not has_makers
-            and bool(structural.get("require_plan", False))
-            and not bool(structural.get("wave_plan_ready", False))
+        if not ok and architecture_done and not has_makers and structural.require_plan and not (
+            structural.wave_plan_ready
         ):
-            job_key = str(structural.get("job_id") or "")
+            job_key = structural.job_id or ""
             now = time.monotonic()
             last = _WAVE_PLAN_MISSING_WARN_AT.get(job_key, 0.0)
             if job_key and (now - last) >= _WAVE_PLAN_MISSING_WARN_INTERVAL_S:
@@ -199,15 +241,15 @@ def _structural_short_circuit(
             confidence=1.0,
             reasoning=(
                 f"structural short-circuit: architecture_done={architecture_done} "
-                f"has_makers={has_makers} require_plan={structural.get('require_plan', False)} "
-                f"wave_plan_ready={structural.get('wave_plan_ready', False)} event={event}"
+                f"has_makers={has_makers} require_plan={structural.require_plan} "
+                f"wave_plan_ready={structural.wave_plan_ready} event={event}"
             ),
         )
 
     if name == "slices_ready_to_spawn":
         # Streaming catalog growth — do not require idle DAG.
         plan_ok = _plan_ok(structural)
-        ready = bool(structural.get("slices_ready_unspawned"))
+        ready = structural.slices_ready_unspawned
         ok = (
             event in {"goal_completed", "dag_idle"}
             and architecture_done
@@ -225,20 +267,20 @@ def _structural_short_circuit(
         )
 
     if name == "maker_needs_merge":
-        unmerged = list(structural.get("unmerged_maker_ids") or [])
-        resolve_done = bool(structural.get("trigger_is_merge_resolve"))
+        unmerged = list(structural.unmerged_maker_ids)
+        resolve_done = structural.trigger_is_merge_resolve
         maker_done = (
             event == "goal_completed"
             and "implementation" in trigger_tags
             and "feedback" not in trigger_tags
             and "resolve" not in trigger_tags
-            and bool(structural.get("trigger_needs_merge"))
+            and structural.trigger_needs_merge
         )
         resolve_retry = event == "goal_completed" and resolve_done and bool(unmerged)
         idle_retry = (
             event == "dag_idle"
             and bool(unmerged)
-            and not bool(structural.get("resolve_inflight_blocks_all"))
+            and not structural.resolve_inflight_blocks_all
         )
         ok = maker_done or resolve_retry or idle_retry
         return GuardResult(
@@ -246,7 +288,7 @@ def _structural_short_circuit(
             confidence=1.0,
             reasoning=(
                 f"structural short-circuit: maker_needs_merge "
-                f"tags={trigger_tags} needs={structural.get('trigger_needs_merge')} "
+                f"tags={trigger_tags} needs={structural.trigger_needs_merge} "
                 f"unmerged={len(unmerged)} resolve_done={resolve_done} "
                 f"idle={event == 'dag_idle'}"
             ),
@@ -256,7 +298,7 @@ def _structural_short_circuit(
         ok = (
             event == "goal_completed"
             and "implementation" in trigger_tags
-            and bool(structural.get("trigger_just_merged"))
+            and structural.trigger_just_merged
         )
         return GuardResult(
             matched=ok,
@@ -268,8 +310,8 @@ def _structural_short_circuit(
         # Integrate only when every *active* wave maker completed — pruned
         # retries and feedback optimize goals are excluded from the fact set.
         # dag_idle recovers when makers finished but integrate never spawned.
-        all_makers_completed = bool(structural.get("all_implementation_completed"))
-        no_integrate_yet = not bool(structural.get("integrate_goal_ids"))
+        all_makers_completed = structural.all_implementation_completed
+        no_integrate_yet = not structural.integrate_goal_ids
         if event == "dag_idle":
             ok = all_makers_completed and has_makers and no_integrate_yet
         else:
@@ -284,21 +326,21 @@ def _structural_short_circuit(
             confidence=1.0,
             reasoning=(
                 f"structural short-circuit: all_makers_completed={all_makers_completed} "
-                f"event={event} integrate_ids={bool(structural.get('integrate_goal_ids'))}"
+                f"event={event} integrate_ids={bool(structural.integrate_goal_ids)}"
             ),
         )
 
     if name == "needs_commit":
         # After integrate, or after makers when integrate was skipped.
-        integrate_ids = list(structural.get("integrate_goal_ids") or [])
-        commit_ids = list(structural.get("commit_goal_ids") or [])
-        all_makers_completed = bool(structural.get("all_implementation_completed"))
+        integrate_ids = list(structural.integrate_goal_ids)
+        commit_ids = list(structural.commit_goal_ids)
+        all_makers_completed = structural.all_implementation_completed
         if event == "dag_idle":
             ok = (
                 pending == 0
                 and not commit_ids
                 and (
-                    bool(structural.get("any_integrate_completed"))
+                    structural.any_integrate_completed
                     or (all_makers_completed and has_makers and not integrate_ids)
                 )
             )
@@ -325,7 +367,7 @@ def _structural_short_circuit(
         # Deprecated as a spawn barrier (RFC-231 §8). Alias to
         # slices_ready_to_spawn so older YAML does not withhold ready slices.
         plan_ok = _plan_ok(structural)
-        ready = bool(structural.get("slices_ready_unspawned"))
+        ready = structural.slices_ready_unspawned
         if not fanout_mode:
             return GuardResult(
                 matched=False,
@@ -349,10 +391,8 @@ def _structural_short_circuit(
         )
 
     if name in {"ready_to_plan", "ready_to_fix", "scouts_done"}:
-        exploration_done = bool(structural.get("all_exploration_terminal"))
-        already_planned = bool(
-            structural.get("implementation_goal_ids") or structural.get("planning_goal_ids")
-        )
+        exploration_done = structural.all_exploration_terminal
+        already_planned = bool(structural.implementation_goal_ids or structural.planning_goal_ids)
         if name == "scouts_done":
             ok = exploration_done
         else:
@@ -368,15 +408,15 @@ def _structural_short_circuit(
         )
 
     if name in {"needs_review", "needs_check"}:
-        commit_ids = list(structural.get("commit_goal_ids") or [])
-        review_ids = list(structural.get("review_goal_ids") or [])
+        commit_ids = list(structural.commit_goal_ids)
+        review_ids = list(structural.review_goal_ids)
         if fanout_mode:
             # Commit gate: only review after commit completes.
             if event == "dag_idle":
                 ok = (
                     pending == 0
                     and bool(commit_ids)
-                    and bool(structural.get("all_commit_terminal", True))
+                    and structural.all_commit_terminal
                     and not review_ids
                 )
             else:
@@ -388,7 +428,7 @@ def _structural_short_circuit(
                 ok = event == "goal_completed" and (
                     "implementation" in trigger_tags or "commit" in trigger_tags
                 )
-                if commit_ids and not bool(structural.get("all_commit_terminal", True)):
+                if commit_ids and not structural.all_commit_terminal:
                     ok = False
         return GuardResult(
             matched=ok,
@@ -397,13 +437,13 @@ def _structural_short_circuit(
         )
 
     if name in {"needs_qa"}:
-        qa_ids = list(structural.get("qa_goal_ids") or [])
-        review_ids = list(structural.get("review_goal_ids") or [])
+        qa_ids = list(structural.qa_goal_ids)
+        review_ids = list(structural.review_goal_ids)
         if event == "dag_idle":
             ok = (
                 pending == 0
                 and bool(review_ids)
-                and bool(structural.get("all_review_terminal", True))
+                and structural.all_review_terminal
                 and not qa_ids
             )
         else:
@@ -440,12 +480,10 @@ def _structural_short_circuit(
 
     if name in {"needs_feedback"}:
         # Find→optimize→verify after wave QA / verify (fan-out only).
-        feedback_inflight = bool(structural.get("feedback_inflight"))
-        feedback_round = int(structural.get("feedback_round") or 0)
-        max_feedback_rounds = int(structural.get("max_feedback_rounds") or 8)
-        qa_or_verify_done = bool(structural.get("any_qa_completed")) or bool(
-            structural.get("any_verify_completed")
-        )
+        feedback_inflight = structural.feedback_inflight
+        feedback_round = structural.feedback_round
+        max_feedback_rounds = structural.max_feedback_rounds
+        qa_or_verify_done = structural.any_qa_completed or structural.any_verify_completed
         if event == "dag_idle":
             trigger_ok = qa_or_verify_done
         elif event in {"goal_completed", "goal_failed"}:
@@ -458,7 +496,7 @@ def _structural_short_circuit(
             and pending == 0
             and not feedback_inflight
             and feedback_round < max_feedback_rounds
-            and not bool(structural.get("acceptance_met"))
+            and not structural.acceptance_met
         )
         return GuardResult(
             matched=ok,
@@ -498,11 +536,11 @@ def _structural_short_circuit(
         return None
 
     if name in {"job_complete"}:
-        reviews = list(structural.get("review_goal_ids") or [])
-        qas = list(structural.get("qa_goal_ids") or [])
-        acceptance_met = bool(structural.get("acceptance_met", False))
+        reviews = list(structural.review_goal_ids)
+        qas = list(structural.qa_goal_ids)
+        acceptance_met = structural.acceptance_met
         # Require at least one qa terminal when qa goals exist; else pending==0.
-        ok = pending == 0 and (not qas or bool(structural.get("all_qa_terminal", True)))
+        ok = pending == 0 and (not qas or structural.all_qa_terminal)
         if reviews and pending == 0 and not qas:
             ok = True
         # Fan-out: host maturity / operator accept latch — do not complete on
@@ -552,7 +590,7 @@ class LLMGuardEvaluator:
             goal_id: str | None,
             trigger_tags: list[str],
             condition_name: str | None,
-            structural: dict[str, Any],
+            structural: StructuralFacts,
             sibling_statuses: dict[str, str],
             tags_by_goal: dict[str, list[str]],
             retry_count: int,
@@ -564,7 +602,7 @@ class LLMGuardEvaluator:
                 f"Trigger goal_id: {goal_id}\n"
                 f"Trigger goal tags: {trigger_tags}\n"
                 f"Condition name: {condition_name or '(inline)'}\n"
-                f"STRUCTURAL FACTS: {structural}\n"
+                f"STRUCTURAL FACTS: {structural.as_dict()}\n"
                 f"Sibling/descendant statuses (goal_id -> status): {sibling_statuses}\n"
                 f"Tags by goal: {tags_by_goal}\n"
                 f"Trigger goal retry_count: {retry_count}\n"
@@ -592,10 +630,13 @@ class LLMGuardEvaluator:
             reasoning: str = Field(description="Brief evidence-based rationale")
 
         trigger_tags: list[str] = []
-        structural: dict[str, Any] = {}
+        structural = StructuralFacts()
         if ctx.extras:
             trigger_tags = list(ctx.extras.get("trigger_tags") or [])
-            structural = dict(ctx.extras.get("structural") or {})
+            facts = ctx.extras.get("structural")
+            if facts is not None and not isinstance(facts, StructuralFacts):
+                raise TypeError("extras['structural'] must be a StructuralFacts instance")
+            structural = facts or StructuralFacts()
 
         if self.structural_short_circuit:
             short = _structural_short_circuit(

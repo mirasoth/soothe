@@ -49,6 +49,7 @@ from soothe.rails.guards import (
     GuardEvaluator,
     LLMGuardEvaluator,
     ScriptedGuardEvaluator,
+    StructuralFacts,
 )
 from soothe.rails.interpreter import LoopRailInterpreter, RailEvent
 from soothe.rails.l0_schema import L0_OPS, normalize_do_steps
@@ -110,6 +111,7 @@ __all__ = [
     "RecipeRunner",
     "RuleFireRecord",
     "ScriptedGuardEvaluator",
+    "StructuralFacts",
     "WavePlan",
     "compute_rail_hash",
     "export_trace_evaluation",
