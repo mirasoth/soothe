@@ -66,11 +66,13 @@ class ClarificationAnswer:
     """Resolved answers to a ClarificationRequest with provenance."""
 
     answers: tuple[str, ...]
-    source: Literal["human", "veritas", "fallback", "static"]
+    source: Literal["human", "veritas", "fallback", "static", "retry"]
     """Answer provenance.
 
     `human` (relay) and `veritas` (LLM) are the only values produced today.
-    `static` (rule/allow-deny decisions) and `fallback` are retained purely
+    `retry` is the autopilot honest-sentinel answer (not a real answer —
+    the directive-history filters classify it structurally). `static`
+    (rule/allow-deny decisions) and `fallback` are retained purely
     for deserialization compatibility: deterministic verdicts moved
     into the inline gates, but persisted answers from earlier runs still
     carry these values and must keep loading.
@@ -215,7 +217,7 @@ def answer_to_state(ans: ClarificationAnswer) -> dict[str, Any]:
 def answer_from_state(d: Mapping[str, Any]) -> ClarificationAnswer:
     """Inverse of :func:`answer_to_state`."""
     source = d.get("source")
-    if source not in ("human", "veritas", "fallback", "static"):
+    if source not in ("human", "veritas", "fallback", "static", "retry"):
         msg = f"invalid source: {source!r}"
         raise ValueError(msg)
     return ClarificationAnswer(

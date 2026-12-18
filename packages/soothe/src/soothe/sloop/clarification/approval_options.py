@@ -43,6 +43,24 @@ REMEMBER_TOKENS: frozenset[str] = frozenset(
     {"approve & remember", "approve_remember", "approve-remember", "always"}
 )
 """Remember-family answer tokens — approve plus a generalized grant."""
+REJECT_TOKENS: frozenset[str] = frozenset(
+    {"reject", "rejected", "deny", "denied", "no", "n", "block", "cancel"}
+)
+"""Reject-family answer tokens (decode surface for outbox)."""
+EDIT_TOKENS: frozenset[str] = frozenset({"edit", "modify", "revise", "change"})
+"""Edit-family answer tokens (decode surface for outbox)."""
+
+# Token → HITL decision ("approve" | "reject" | "edit"). Single translate
+# point shared by the relay's resume payload and the gate's proposal-label
+# matcher — formerly the relay outbox's private table, reached into by
+# gate_kinds (a reject/edit token added there silently became a proposal
+# label candidate).
+DECISION_BY_TOKEN: dict[str, str] = {
+    **{token: "approve" for token in APPROVE_TOKENS},
+    **{token: "approve" for token in REMEMBER_TOKENS},
+    **{token: "reject" for token in REJECT_TOKENS},
+    **{token: "edit" for token in EDIT_TOKENS},
+}
 
 
 def _normalize(answer: str) -> str:
@@ -78,7 +96,10 @@ __all__ = [
     "APPROVE_LABEL",
     "APPROVE_REMEMBER_LABEL",
     "APPROVE_TOKENS",
+    "DECISION_BY_TOKEN",
+    "EDIT_TOKENS",
     "REJECT_LABEL",
+    "REJECT_TOKENS",
     "REMEMBER_TOKENS",
     "decision_options",
     "is_approve_answer",

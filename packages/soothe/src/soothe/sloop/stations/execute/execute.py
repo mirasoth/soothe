@@ -18,6 +18,7 @@ from soothe.sloop.clarification.detector import ClarificationDetector
 from soothe.sloop.clarification.directive_history import (
     append_history_entry,
     cap_history,
+    is_real_answer,
     prior_answers_for_questions,
 )
 from soothe.sloop.clarification.dynamic_rules import remember_record
@@ -65,7 +66,6 @@ logger = logging.getLogger(__name__)
 
 _STREAM_CHUNK_LEN = 3
 _RECENT_STEP_OUTPUTS_CAP = 8
-_RETRY_SENTINEL = "(retry)"
 
 PLANNER_ASK_INTERRUPT_PREFIX = "planner-ask:"
 """Sentinel prefix marking a clarification request that came from a planner-emitted
@@ -218,6 +218,11 @@ def _extract_prior_clarifications(state: Any) -> tuple[str, ...]:
         confidence = item.get("confidence")
         for i, q in enumerate(questions):
             a = answers[i] if i < len(answers) else "(no answer)"
+            # Single source for "not a real answer" — retry/bypass entries and
+            # sentinel spellings never reach veritas as prior Q&A (the
+            # unfiltered replay could seed veritas with a retry sentinel).
+            if not is_real_answer(str(source), str(a)):
+                continue
             conf_str = f", conf={confidence:.2f}" if confidence is not None else ""
             entries.append(f"Q: {q}\nA: {a} (source={source}{conf_str})")
     return tuple(entries)

@@ -9,6 +9,13 @@ from pathlib import Path
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n?", re.DOTALL)
 
+# The `## Plan:` document title marker. Single source for both consumers —
+# plan extraction (`plan_mode_review`) and refinement evidence-stripping
+# (`plan_synthesizer`) previously carried identical private copies (a widened
+# pattern in one would silently disagree with the other and re-anchor the LLM
+# on the stale plan).
+PLAN_TITLE_RE = re.compile(r"(?m)^[ \t]*##[ \t]+Plan:[ \t]+\S")
+
 # Matches a section heading (``### Title``) whose body is a bare placeholder
 # like ``None``, ``None.``, ``N/A``, ``- None``, or ``—``. The heading + body
 # block is removed so the plan stays compact.

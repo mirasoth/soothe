@@ -13,14 +13,10 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from soothe.sloop.clarification.approval_options import (
-    APPROVE_TOKENS,
-    REMEMBER_TOKENS,
+    DECISION_BY_TOKEN,
     is_remember_answer,
 )
-from soothe.sloop.clarification.interrupt_kinds import (
-    InterruptKind,
-    classify_interrupt_payload,
-)
+from soothe.sloop.clarification.interrupt_kinds import is_clarification_interrupt_payload
 from soothe.sloop.clarification.origins import ORIGIN_TOOL_APPROVAL
 
 if TYPE_CHECKING:
@@ -37,19 +33,11 @@ logger = logging.getLogger(__name__)
 # matches resolve a decision — anything else, including empty answers, maps to
 # "reject" so a malformed or missing answer can never approve a gated tool
 # call. Content judgment must not be re-derived from prose via keyword search.
-# IG-797: the token tables live in `approval_options` (shared module);
-# remember tokens map to the plain "approve" HITL decision — the remember
-# generalization is a grant-mint concern of the executor, not the resume
-# payload.
-_APPROVE_TOKENS = APPROVE_TOKENS
-_REJECT_TOKENS = frozenset({"reject", "rejected", "deny", "denied", "no", "n", "block", "cancel"})
-_EDIT_TOKENS = frozenset({"edit", "modify", "revise", "change"})
-_DECISION_BY_TOKEN: dict[str, str] = {
-    **{token: "approve" for token in _APPROVE_TOKENS},
-    **{token: "approve" for token in REMEMBER_TOKENS},
-    **{token: "reject" for token in _REJECT_TOKENS},
-    **{token: "edit" for token in _EDIT_TOKENS},
-}
+# IG-797: the token tables and the token→decision mapping live in
+# `approval_options` (the shared vocabulary module); remember tokens map to
+# the plain "approve" HITL decision — the remember generalization is a
+# grant-mint concern of the executor, not the resume payload.
+_DECISION_BY_TOKEN = DECISION_BY_TOKEN
 
 
 def answer_to_decision(answer: str) -> str:
@@ -98,10 +86,10 @@ def build_auto_resume_payload(pending_interrupts: Mapping[str, Any]) -> dict[str
     """
     payload: dict[str, Any] = {}
     for iid, value in pending_interrupts.items():
-        if classify_interrupt_payload(value) in (
-            InterruptKind.ASK_USER,
-            InterruptKind.TOOL_APPROVAL,
-        ):
+        # The two kinds the clarification relay captures never auto-approve —
+        # single source: `is_clarification_interrupt_payload` (a third captured
+        # kind added there is skipped here automatically).
+        if is_clarification_interrupt_payload(value):
             continue
         payload[iid] = {"decisions": [{"type": "approve"}]}
     return payload

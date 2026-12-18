@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -11,6 +10,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from soothe.prompts.graph_wrapper import GraphPromptWrapper
 from soothe.sloop.orchestrator.runtime_context import LoopRuntimeContext
+from soothe.sloop.plans.artifact import PLAN_TITLE_RE
 from soothe.utils.messages import extract_text_from_message_content
 
 if TYPE_CHECKING:
@@ -28,7 +28,9 @@ _PLAN_SYNTHESIS_HUMAN_TRIGGER = (
 # Matches the ``## Plan: <title>`` heading of a plan document (same shape as
 # the plan-mode review marker). Used to drop the plan body from refinement
 # evidence so the model is not anchored on the stale draft.
-_PLAN_TITLE_LINE_RE = re.compile(r"(?m)^[ \t]*##[ \t]+Plan:[ \t]+\S")
+# Single source: `plans.artifact.PLAN_TITLE_RE` (the extraction path and this
+# evidence-stripping path must agree on what marks a plan document).
+_PLAN_TITLE_LINE_RE = PLAN_TITLE_RE
 
 # Cap the prior plan body fed back during a refinement pass to avoid
 # blowing up the input-token budget on large plans.

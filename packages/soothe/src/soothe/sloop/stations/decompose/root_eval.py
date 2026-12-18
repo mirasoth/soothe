@@ -6,11 +6,12 @@ import logging
 from typing import Any
 
 from soothe.sloop.clarification.directive_history import (
-    RETRY_SENTINEL,
     answer_directive_id,
     human_directive_ids,
     is_human_directive_answer,
+    is_real_answer,
     normalize_directive_ids,
+    question_text,
 )
 from soothe.sloop.eval.coverage_gate import signal_lines
 from soothe.sloop.orchestrator.node_base import (
@@ -206,14 +207,13 @@ async def _settle_pce_monitor(ctx: LoopRuntimeContext) -> None:
             await monitor.settle(timeout)
 
 
-_RETRY_SENTINEL = RETRY_SENTINEL
-
-
 def _question_text(question: Any) -> str:
-    """Render a structured question or plain string as text."""
-    if isinstance(question, dict):
-        return str(question.get("question") or question.get("header") or "")
-    return str(question)
+    """Render a structured question or plain string as text.
+
+    Single source: `clarification.directive_history.question_text` (three
+    byte-identical copies previously lived in three modules).
+    """
+    return question_text(question)
 
 
 def _human_directive_ids(history: Any) -> list[str]:
@@ -251,7 +251,10 @@ def _format_prior_clarifications(history: Any) -> str:
         for i in range(max(len(questions), len(answers))):
             q = _question_text(questions[i]) if i < len(questions) else "(no question)"
             a = str(answers[i]) if i < len(answers) else "(no answer)"
-            if a == _RETRY_SENTINEL:
+            # Single source for "not a real answer": retry/bypass provenance
+            # or any sentinel spelling (the old local `_RETRY_SENTINEL`
+            # short-form check let the long veritas sentinel through).
+            if not is_real_answer(str(source), a):
                 continue
             conf_str = f" (conf={confidence:.2f})" if confidence is not None else ""
             tag = ""

@@ -153,7 +153,11 @@ from soothe.sloop.state.schemas import (
     ToolCallHead,
     WaveStepProgress,
 )
-from soothe.sloop.utils.config_keys import SOOTHE_ASK_USER_RESUME_KEY
+from soothe.sloop.utils.config_keys import (
+    SOOTHE_ASK_USER_RESUME_KEY,
+    SOOTHE_VERITAS_LOOP_ID_KEY,
+    SOOTHE_VERITAS_LOOP_VIEW_KEY,
+)
 from soothe.sloop.utils.goal_text import resolve_planning_goal, resolve_user_request
 from soothe.sloop.utils.messages import (
     LoopAIMessage,
@@ -3391,9 +3395,9 @@ class Executor:
             # AskUserGateMiddleware inline veritas fast path (context parity
             # with the station's veritas call).
             if self._clarification_loop_state_view is not None:
-                configurable["soothe_veritas_loop_view"] = self._clarification_loop_state_view
+                configurable[SOOTHE_VERITAS_LOOP_VIEW_KEY] = self._clarification_loop_state_view
             if self._loop_id:
-                configurable["soothe_loop_id"] = self._loop_id
+                configurable[SOOTHE_VERITAS_LOOP_ID_KEY] = self._loop_id
             if step.kind == "eval":
                 configurable[SOOTHE_EVAL_STEP_ID_KEY] = step.id
             # Propagate forced complexity + root flag so DecomposeTaskMiddleware

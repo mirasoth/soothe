@@ -25,7 +25,7 @@ class ClarificationRequestedEvent(SootheEvent):
     # Use list[Any] so the wire event accepts both without validation errors.
     questions: list[Any] = []
     origin_node: str = ""
-    mode: Literal["manual", "auto"] = "manual"
+    mode: Literal["manual", "auto", "auto_confirm"] = "manual"
     # RFC-633 planner-subagent review card (empty for other origins).
     plan_path: str = ""
     plan_markdown: str = ""
@@ -42,7 +42,7 @@ class ClarificationAnsweredEvent(SootheEvent):
     """Fired after the policy returns an answer."""
 
     type: Literal["soothe.loop.clarification.answered"] = LOOP_CLARIFICATION_ANSWERED  # type: ignore[assignment]
-    source: Literal["human", "veritas", "fallback"] = "human"
+    source: Literal["human", "veritas", "fallback", "retry"] = "human"
     confidence: float | None = None
     defer: bool = False
 

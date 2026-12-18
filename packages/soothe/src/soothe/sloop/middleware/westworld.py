@@ -16,6 +16,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from soothe.prompts import WESTWORLD_FANOUT_ADDENDUM
 from soothe.sloop.decompose import runtime as _decompose_runtime
+from soothe.sloop.orchestrator.runtime_context import READONLY_INTERACTION_MODES
 from soothe.sloop.utils.config_keys import (
     SOOTHE_DECOMPOSE_STEP_ID_KEY,
     SOOTHE_EVAL_STEP_ID_KEY,
@@ -119,7 +120,9 @@ class WestWorldMiddleware(AgentMiddleware):
         if conf.get(SOOTHE_EVAL_STEP_ID_KEY):
             return request
         mode = conf.get(SOOTHE_INTERACTION_MODE_KEY)
-        if mode in ("plan", "ask"):
+        # Single source of read-only mode membership (routing consumes the
+        # same set — a new read-only mode must fire both guards or neither).
+        if mode in READONLY_INTERACTION_MODES:
             return request
         # Trigger: last HumanMessage only (prevents child-thread recursion).
         addenda = _match_triggers(_last_human_text(request))

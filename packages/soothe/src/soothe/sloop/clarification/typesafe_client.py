@@ -214,9 +214,10 @@ def build_classifier(
     if _circuit_tripped:
         logger.debug("[classifier] circuit-open (%s); returning None", _circuit_reason)
         return None
-    if resolve_classifier_provider(soothe_config) is None:
+    resolved = resolve_classifier_provider(soothe_config)
+    if resolved is None:
         return None
-    _, kwargs = resolve_classifier_provider(soothe_config) or ("", {})
+    _, kwargs = resolved
 
     from langchain_typesafe import TypeSafeClassifier
 

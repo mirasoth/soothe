@@ -784,11 +784,15 @@ class SootheRunner(
         agent = self._live_loop_agent
         if agent is None:
             return False
+        # Single source of read-only mode membership (routing / westworld
+        # consume the same set).
+        from soothe.sloop.orchestrator.runtime_context import READONLY_INTERACTION_MODES
+
         # RFC-LOOP-031 D5: a read-only goal keeps its mode. Hot-swapping the
         # live graph to an agent sub-mode would desync the runtime from the
         # goal's persisted `interaction_mode` channel and drop the read-only
         # protection (mirrors `StrangeLoop.set_clarification_mode`).
-        if getattr(self, "_live_loop_interaction_mode", None) in ("plan", "ask"):
+        if getattr(self, "_live_loop_interaction_mode", None) in READONLY_INTERACTION_MODES:
             logger.info(
                 "[SootheRunner] set_clarification_mode refused: goal is %s (read-only)",
                 self._live_loop_interaction_mode,

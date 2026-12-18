@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 
+from soothe.sloop.clarification.directive_history import VERITAS_RETRY_SENTINEL
 from soothe.sloop.clarification.gate_kinds import (
     auto_answer_from_metadata,
     classify_gate,
@@ -37,9 +38,10 @@ _REASON_TEMPLATES: dict[DeferKind, str] = {
     "answer_was_question": "veritas answer was a question",
 }
 
-# Sentinel answer for autopilot retry — tells the LLM to try a different action.
-# IG-797: honest sentinel — declares itself NOT an answer.
-_RETRY_SENTINEL = "(no answer available — veritas deferred; try a different action)"
+# Sentinel answer for autopilot retry — tells the LLM to try a different
+# action (IG-797: honest sentinel — declares itself NOT an answer). Single
+# source in directive_history; the prior-answer filters recognize it there.
+_RETRY_SENTINEL = VERITAS_RETRY_SENTINEL
 
 
 class AutoClarificationPolicy:
@@ -104,6 +106,16 @@ class AutoClarificationPolicy:
         """Interactive policy used when auto-answering is unavailable."""
         return self._interactive_fallback
 
+    @property
+    def human_attached(self) -> bool:
+        """Single owner of "a human relay is attached" inside this policy.
+
+        Every internal branch previously re-spelled
+        `self._interactive_fallback is not None` (six copies); the gate
+        classifier consumes the same fact through `human_attached_to`.
+        """
+        return self._interactive_fallback is not None
+
     async def answer(self, request: ClarificationRequest) -> ClarificationAnswer:
         """Resolve a clarification request via relay, veritas, or fallback."""
         # --- structural human gates: veritas routes straight to the relay ---
@@ -118,7 +130,7 @@ class AutoClarificationPolicy:
         # resume turn would answer the same question again (a wasted ~50s
         # round trip) before degrading to the relay that consumes the
         # recorded human answer anyway.
-        if request.metadata.get("resume_turn") and self._interactive_fallback is not None:
+        if request.metadata.get("resume_turn") and self.human_attached:
             logger.info(
                 "[clarification] resume replay (origin=%s); consuming human answer "
                 "(skipping veritas)",
@@ -131,9 +143,7 @@ class AutoClarificationPolicy:
 
     def _gate_for(self, request: ClarificationRequest) -> str:
         """Gate kind for `request` under this policy's human attachment."""
-        return classify_gate(
-            request.origin_node, human_attached=self._interactive_fallback is not None
-        )
+        return classify_gate(request.origin_node, human_attached=self.human_attached)
 
     async def _answer_human_relay(self, request: ClarificationRequest) -> ClarificationAnswer:
         """Structural human-gate origins skip veritas entirely.
@@ -144,7 +154,7 @@ class AutoClarificationPolicy:
         interactive relay. `await_clarification` already emitted with
         `mode=manual`, so we call `answer()` directly (no re-announce).
         """
-        if self._interactive_fallback is not None:
+        if self.human_attached:
             logger.info(
                 "[clarification] origin=%s is a human gate; routing to relay (skipping veritas)",
                 request.origin_node,
@@ -189,7 +199,7 @@ class AutoClarificationPolicy:
         if kind is not None:
             reason = self._reason_for(kind, result)
             # Path 1: TUI — degrade to manual on any failure.
-            if self._degrade_to_manual_on_failure and self._interactive_fallback is not None:
+            if self._degrade_to_manual_on_failure and self.human_attached:
                 if kind == "structured_output_failed":
                     logger.warning(
                         "[veritas] structured output failed; falling back to interactive relay"
@@ -216,7 +226,7 @@ class AutoClarificationPolicy:
         if answers is None:
             # Empty answers — same fallback logic as above.
             reason = "veritas returned empty answer(s)"
-            if self._degrade_to_manual_on_failure and self._interactive_fallback is not None:
+            if self._degrade_to_manual_on_failure and self.human_attached:
                 logger.info("[veritas] empty answers; degrading to interactive relay")
                 return await self._delegate_to_fallback(request)
             if self._autopilot_retry_on_fail and self._interactive_fallback is None:
@@ -233,11 +243,11 @@ class AutoClarificationPolicy:
                     "[veritas] tool_approval answer is not a decision label; degrading to human"
                 )
                 return await self._delegate_to_fallback(request)
-            if self._interactive_fallback is not None and self._confirm_timeout_s <= 0:
+            if self.human_attached and self._confirm_timeout_s <= 0:
                 # An approval is only granted by a confirmation.
                 return await self._delegate_to_fallback(request)
 
-        if self._interactive_fallback is not None and self._confirm_timeout_s > 0:
+        if self.human_attached and self._confirm_timeout_s > 0:
             logger.info(
                 "[veritas] confidence=%.2f; proposing answer to the human (confirm window %.0fs)",
                 result.confidence,
@@ -270,7 +280,7 @@ class AutoClarificationPolicy:
         """
         kind = str(request.metadata.get("gate_deferred_kind") or "explicit")
         proposal = auto_answer_from_metadata(request.metadata)
-        if self._interactive_fallback is not None:
+        if self.human_attached:
             announce = not request.metadata.get("resume_turn")
             if announce:
                 logger.info(

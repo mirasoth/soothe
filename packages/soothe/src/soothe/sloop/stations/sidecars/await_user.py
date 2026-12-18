@@ -13,7 +13,11 @@ from soothe.events.catalog import (
     CLARIFICATION_REQUESTED,
     GOAL_UNBLOCKED,
 )
-from soothe.sloop.clarification.directive_history import append_history_entry, cap_history
+from soothe.sloop.clarification.directive_history import (
+    append_history_entry,
+    cap_history,
+    question_text,
+)
 from soothe.sloop.clarification.gate_kinds import (
     build_requested_payload,
     classify_gate,
@@ -428,10 +432,12 @@ def _summary(questions: tuple) -> str:
 
 
 def _question_text(question: Any) -> str:
-    """Render a structured question or plain string as text."""
-    if isinstance(question, dict):
-        return str(question.get("question") or question.get("header") or "")
-    return str(question)
+    """Render a structured question or plain string as text.
+
+    Single source: `clarification.directive_history.question_text` (three
+    byte-identical copies previously lived in three modules).
+    """
+    return question_text(question)
 
 
 def _mode_for_policy(policy: Any, *, origin_node: str | None = None) -> str:

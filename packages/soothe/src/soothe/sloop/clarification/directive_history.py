@@ -19,22 +19,47 @@ from typing import Any
 RETRY_SENTINEL = "(retry)"
 NO_ANSWER_SENTINEL = "(no answer)"
 
+# Veritas-failure sentinels written by the auto policy and the inline
+# ask_user gate (loop 7e4b class: the long spellings previously lived as
+# private copies in three writer files and no filter recognized them).
+# Single source — writers and filters import the same constants.
+VERITAS_RETRY_SENTINEL = "(no answer available — veritas deferred; try a different action)"
+VERITAS_NO_ANSWER_SENTINEL = "(no answer provided for this question)"
+BYPASS_SENTINEL = (
+    "(bypass mode: unanswered — no human surface is attached; "
+    "decide autonomously or switch composer mode)"
+)
+
+# Answer values and provenance sources that never count as a real answer —
+# structural classification, no content heuristics.
+_NON_ANSWER_VALUES = frozenset(
+    {RETRY_SENTINEL, NO_ANSWER_SENTINEL, VERITAS_RETRY_SENTINEL, VERITAS_NO_ANSWER_SENTINEL}
+)
+_NON_ANSWER_SOURCES = frozenset({"retry", "bypass"})
+
 # Marker entry key: holds the highest directive number ever assigned. It is
 # inert to Q&A readers and is kept only when trimming would drop that number.
 DIRECTIVE_HIGH_WATER_KEY = "directive_high_water"
 
 
+def is_real_answer(source: str, answer: str) -> bool:
+    """Single source for "this history entry's answer is a real answer".
+
+    A `retry` / `bypass` entry is honest about not being an answer by
+    provenance; any entry whose answer text is one of the sentinel values
+    (both the legacy short spellings and the veritas-failure long ones) is
+    not an answer either. Every prior-answer consumer (replay map, eval
+    envelope, veritas prior context) must go through this predicate instead
+    of hand-spelling a sentinel subset.
+    """
+    if str(source) in _NON_ANSWER_SOURCES:
+        return False
+    return bool(answer) and answer not in _NON_ANSWER_VALUES
+
+
 def is_human_directive_answer(source: str, answer: str) -> bool:
     """Whether a clarification Q&A pair is an authoritative human directive."""
-    return (
-        source == "human"
-        and bool(answer)
-        and answer
-        not in (
-            RETRY_SENTINEL,
-            NO_ANSWER_SENTINEL,
-        )
-    )
+    return source == "human" and is_real_answer(source, answer)
 
 
 def _stored_directive_ids(history: Any) -> list[str]:
@@ -176,18 +201,20 @@ def question_text(question: Any) -> str:
 def answered_question_map(history: Any) -> dict[str, str]:
     """Map normalized question text → prior real answer from the history.
 
-    Retry sentinels and unanswered markers never count; the last recorded
-    answer for a question wins (history is append-ordered).
+    Retry/bypass entries and sentinel answers never count (single source:
+    `is_real_answer`); the last recorded answer for a question wins (history
+    is append-ordered).
     """
     answered: dict[str, str] = {}
     for item in history or []:
         if not isinstance(item, dict):
             continue
+        source = str(item.get("source", "unknown"))
         questions = item.get("questions") or []
         answers = item.get("answers") or []
         for i, q in enumerate(questions):
             answer = str(answers[i]) if i < len(answers) else ""
-            if not answer or answer in (RETRY_SENTINEL, NO_ANSWER_SENTINEL):
+            if not is_real_answer(source, answer):
                 continue
             key = question_text(q).strip().lower()
             if key:
@@ -218,14 +245,18 @@ def prior_answers_for_questions(questions: Any, history: Any) -> list[str] | Non
 
 
 __all__ = [
+    "BYPASS_SENTINEL",
     "NO_ANSWER_SENTINEL",
     "RETRY_SENTINEL",
+    "VERITAS_NO_ANSWER_SENTINEL",
+    "VERITAS_RETRY_SENTINEL",
     "answer_directive_id",
     "answered_question_map",
     "append_history_entry",
     "cap_history",
     "human_directive_ids",
     "is_human_directive_answer",
+    "is_real_answer",
     "normalize_directive_ids",
     "prior_answers_for_questions",
     "question_text",

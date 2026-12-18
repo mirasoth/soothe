@@ -938,23 +938,28 @@ class StrangeLoopMixin:
                     # can suppress the stream-end "Stream ended unexpectedly" safety net.
                     # RFC-633: forward plan_path / plan_markdown for the planner review card.
                     payload = event_data if isinstance(event_data, dict) else {}
-                    yield custom_event(
-                        ClarificationRequestedEvent(
-                            questions=list(payload.get("questions") or []),
-                            origin_node=str(payload.get("origin_node") or ""),
-                            mode=payload.get("mode")
-                            if payload.get("mode") in ("manual", "auto")
-                            else "manual",
-                            plan_path=str(payload.get("plan_path") or ""),
-                            plan_markdown=str(payload.get("plan_markdown") or ""),
-                            step_id=str(payload.get("step_id") or ""),
-                        ).to_dict()
+                    requested = ClarificationRequestedEvent(
+                        questions=list(payload.get("questions") or []),
+                        origin_node=str(payload.get("origin_node") or ""),
+                        mode=payload.get("mode")
+                        if payload.get("mode") in ("manual", "auto", "auto_confirm")
+                        else "manual",
+                        plan_path=str(payload.get("plan_path") or ""),
+                        plan_markdown=str(payload.get("plan_markdown") or ""),
+                        step_id=str(payload.get("step_id") or ""),
                     )
+                    # Pass the auto_confirm proposal through: a surface starts
+                    # its confirm window from these keys, so dropping them (as
+                    # the previous re-projection did) hid the confirm semantics.
+                    for key in ("auto_answer", "confidence", "confirm_timeout_s"):
+                        if key in payload:
+                            setattr(requested, key, payload[key])
+                    yield custom_event(requested.to_dict())
 
                 elif event_type == CLARIFICATION_ANSWERED:
                     payload = event_data if isinstance(event_data, dict) else {}
                     source = payload.get("source")
-                    if source not in ("human", "veritas", "fallback"):
+                    if source not in ("human", "veritas", "fallback", "retry"):
                         source = "human"
                     confidence = payload.get("confidence")
                     yield custom_event(

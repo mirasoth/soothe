@@ -31,12 +31,15 @@ When an Eval step reports the goal blocked on a user decision, the verdict
 routes straight to `await_clarification` via the relay — no execution step
 is materialized. Veritas arbitrates it like `execute`."""
 
+# Derived from the constants above — adding an origin is a single-constant
+# edit (the Literal and the frozenset both follow; previously all three
+# spellings were hand-maintained in this module).
 ClarificationOrigin = Literal[
-    "execute",
-    "plan_mode_review",
-    "rail_pause",
-    "tool_approval",
-    "coverage_gate",
+    ORIGIN_EXECUTE,
+    ORIGIN_PLAN_MODE_REVIEW,
+    ORIGIN_RAIL_PAUSE,
+    ORIGIN_TOOL_APPROVAL,
+    ORIGIN_COVERAGE_GATE,
 ]
 
 CLARIFICATION_ORIGINS: frozenset[str] = frozenset(

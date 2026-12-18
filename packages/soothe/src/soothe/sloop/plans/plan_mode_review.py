@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 import uuid
 from typing import Any
 
@@ -17,6 +16,9 @@ from soothe.sloop.clarification.protocol import (
     request_to_state,
 )
 from soothe.sloop.orchestrator.runtime_context import LoopRuntimeContext
+from soothe.sloop.plans.artifact import (
+    PLAN_TITLE_RE as _PLAN_TITLE_RE,
+)
 from soothe.sloop.plans.artifact import (
     parse_plan_review_answers,
     strip_empty_plan_sections,
@@ -48,8 +50,8 @@ _PLAN_MODE_REVIEW_QUESTIONS: tuple[dict, ...] = (
 # Matches the ``## Plan: <title>`` marker that the plan-mode addendum
 # (``plan_mode_addendum.xml``) instructs the agent to emit as its final
 # message. When present in the step's last AI message, the plan body can
-# be extracted directly — no LLM synthesis call needed.
-_PLAN_TITLE_RE = re.compile(r"(?m)^[ \t]*##[ \t]+Plan:[ \t]+\S")
+# be extracted directly — no LLM synthesis call needed. Single source:
+# ``plans.artifact.PLAN_TITLE_RE`` (imported above).
 
 
 def _build_loop_state_view(ctx: LoopRuntimeContext) -> LoopStateView:
@@ -96,15 +98,15 @@ def _extract_plan_from_step_result(ctx: LoopRuntimeContext) -> str:
     content = (content or "").strip()
     if not content:
         return ""
-    if not _PLAN_TITLE_RE.search(content):
+    match = _PLAN_TITLE_RE.search(content)
+    if match is None:
         # Final AI message is not plan-shaped (narration / chitchat / error).
         # Let synthesis rebuild a plan from the execution evidence.
         logger.debug("[PlanModeReview] step result lacks '## Plan:' marker; will synthesize")
         return ""
     # Trim any leading preface before the plan title (agent occasionally emits
     # a short prose lead-in despite the addendum). Keep the title line onward.
-    match = _PLAN_TITLE_RE.search(content)
-    if match and match.start() > 0:
+    if match.start() > 0:
         content = content[match.start() :].strip()
     return content
 

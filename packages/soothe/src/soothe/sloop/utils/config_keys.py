@@ -45,6 +45,30 @@ SOOTHE_HUMAN_ATTACHED_KEY = "soothe_human_attached"
 # (the human answer is already queued as the interrupt's resume value).
 SOOTHE_ASK_USER_RESUME_KEY = "soothe_ask_user_resume"
 
+# Per-step LoopStateView written by the executor for the veritas inline
+# fast path (ask_user gate / auto-mode middleware). Single source of the
+# channel name — previously spelled as a private constant in two middleware
+# files plus a raw literal at the executor writer (a rename miss silently
+# disabled veritas).
+SOOTHE_VERITAS_LOOP_VIEW_KEY = "soothe_veritas_loop_view"
+
+# StrangeLoop loop id for the same veritas fast path.
+SOOTHE_VERITAS_LOOP_ID_KEY = "soothe_loop_id"
+
+
+def read_veritas_loop_view(configurable: Any) -> Any | None:
+    """Read the per-step LoopStateView a step thread carries, if any.
+
+    The shared reader for both veritas middlewares (previously a duplicated
+    isinstance-check copy in each); returns `None` when the key is absent or
+    holds a stale non-view value from a checkpointed older run.
+    """
+    from soothe.sloop.clarification.protocol import LoopStateView
+
+    view = (configurable or {}).get(SOOTHE_VERITAS_LOOP_VIEW_KEY)
+    return view if isinstance(view, LoopStateView) else None
+
+
 # Step description + user goal text propagated so the DecomposeTaskMiddleware
 # can run a TypeSafe (JEV) finish-vs-split decision before injecting the tool.
 SOOTHE_STEP_DESCRIPTION_KEY = "soothe_step_description"
@@ -72,7 +96,10 @@ __all__ = [
     "SOOTHE_CLARIFICATION_MODE_KEY",
     "SOOTHE_HUMAN_ATTACHED_KEY",
     "SOOTHE_ASK_USER_RESUME_KEY",
-    "SOOTHE_STEP_DESCRIPTION_KEY",
     "SOOTHE_USER_GOAL_KEY",
+    "SOOTHE_VERITAS_LOOP_ID_KEY",
+    "SOOTHE_VERITAS_LOOP_VIEW_KEY",
+    "SOOTHE_STEP_DESCRIPTION_KEY",
     "positive_config_int",
+    "read_veritas_loop_view",
 ]

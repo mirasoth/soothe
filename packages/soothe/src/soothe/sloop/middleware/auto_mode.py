@@ -38,6 +38,11 @@ from soothe.sloop.clarification.tool_approval_pipeline import (
     signature_for,
 )
 from soothe.sloop.middleware.auto_mode_context import AutoModeContext
+from soothe.sloop.utils.config_keys import (
+    SOOTHE_VERITAS_LOOP_ID_KEY,
+    SOOTHE_VERITAS_LOOP_VIEW_KEY,
+    read_veritas_loop_view,
+)
 from soothe.utils.text import truncate_text
 
 logger = logging.getLogger(__name__)
@@ -72,8 +77,9 @@ def _classify_veritas_token(answer_text: str) -> Literal["approve", "deny", "unk
     return "unknown"
 
 
-# Configurable key the executor writes the per-step LoopStateView under.
-_LOOP_VIEW_KEY = "soothe_veritas_loop_view"
+# Configurable key the executor writes the per-step LoopStateView under
+# (single source in `utils/config_keys`; the shared reader lives there too).
+_LOOP_VIEW_KEY = SOOTHE_VERITAS_LOOP_VIEW_KEY
 
 
 class _Verdict:
@@ -87,11 +93,8 @@ class _Verdict:
 
 
 def _loop_view(ctx: AutoModeContext) -> Any | None:
-    """Read the per-step LoopStateView from configurable (veritas context)."""
-    from soothe.sloop.clarification.protocol import LoopStateView
-
-    view = ctx.configurable.get(_LOOP_VIEW_KEY)
-    return view if isinstance(view, LoopStateView) else None
+    """Read the per-step LoopStateView from configurable (shared reader)."""
+    return read_veritas_loop_view(ctx.configurable)
 
 
 class AutoModeMiddleware(AgentMiddleware):
@@ -211,7 +214,7 @@ class AutoModeMiddleware(AgentMiddleware):
             answer = await self._veritas_answer(
                 request,
                 thread_id=str(ctx.configurable.get("thread_id") or "") or None,
-                loop_id=str(ctx.configurable.get("soothe_loop_id") or "") or None,
+                loop_id=str(ctx.configurable.get(SOOTHE_VERITAS_LOOP_ID_KEY) or "") or None,
             )
         except Exception:  # noqa: BLE001 — never block the gate on veritas
             logger.warning(

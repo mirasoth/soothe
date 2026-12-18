@@ -32,6 +32,11 @@ from langgraph.types import interrupt
 
 from soothe.events.catalog import CLARIFICATION_AUTO_ANSWERED, CLARIFICATION_UNANSWERED
 from soothe.sloop.clarification.auto import DEFAULT_MIN_CONFIDENCE
+from soothe.sloop.clarification.directive_history import (
+    BYPASS_SENTINEL,
+    VERITAS_NO_ANSWER_SENTINEL,
+    VERITAS_RETRY_SENTINEL,
+)
 from soothe.sloop.clarification.gate_kinds import (
     METADATA_AUTO_ANSWER,
     METADATA_AUTO_CONFIDENCE,
@@ -47,7 +52,12 @@ from soothe.sloop.clarification.protocol import (
     LoopStateView,
 )
 from soothe.sloop.middleware.auto_mode_context import AutoModeContext
-from soothe.sloop.utils.config_keys import SOOTHE_ASK_USER_RESUME_KEY
+from soothe.sloop.utils.config_keys import (
+    SOOTHE_ASK_USER_RESUME_KEY,
+    SOOTHE_VERITAS_LOOP_ID_KEY,
+    SOOTHE_VERITAS_LOOP_VIEW_KEY,
+    read_veritas_loop_view,
+)
 from soothe.subagents.veritas.schemas import VeritasAnswerSchema
 from soothe.utils.text import truncate_text
 
@@ -57,17 +67,15 @@ _ASK_USER_TOOL = "ask_user"
 GATE_KIND_AUTO_CONFIRM = "auto_confirm"
 
 # Configurable key the executor writes the per-step LoopStateView under.
-_LOOP_VIEW_KEY = "soothe_veritas_loop_view"
-_LOOP_ID_KEY = "soothe_loop_id"
+_LOOP_VIEW_KEY = SOOTHE_VERITAS_LOOP_VIEW_KEY
+_LOOP_ID_KEY = SOOTHE_VERITAS_LOOP_ID_KEY
 
 # Honest sentinels — they declare themselves NOT answers, so the agent never
-# mistakes them for one (IG-797 closure invariant).
-_BYPASS_SENTINEL = (
-    "(bypass mode: unanswered — no human surface is attached; "
-    "decide autonomously or switch composer mode)"
-)
-_RETRY_SENTINEL = "(no answer available — veritas deferred; try a different action)"
-_NO_ANSWER_SENTINEL = "(no answer provided for this question)"
+# mistakes them for one (IG-797 closure invariant). Single source in
+# directive_history; the prior-answer filters recognize the same constants.
+_BYPASS_SENTINEL = BYPASS_SENTINEL
+_RETRY_SENTINEL = VERITAS_RETRY_SENTINEL
+_NO_ANSWER_SENTINEL = VERITAS_NO_ANSWER_SENTINEL
 
 
 class _GateOutcome:
@@ -341,8 +349,10 @@ class AskUserGateMiddleware(AgentMiddleware):
                 exc_info=True,
             )
             # Bypass or autopilot opt-in: honest inline sentinel; else
-            # interrupt so the outcome parks for the human.
-            if ctx.bypass or (not ctx.human_attached and self._autopilot_retry_on_fail):
+            # interrupt so the outcome parks for the human. Single owner of
+            # the eligibility conjunction (the defer path below reads the same
+            # predicate — a one-site change would desynchronize the two).
+            if self._inline_retry_eligible(ctx):
                 return _GateOutcome(
                     questions,
                     None,
@@ -366,7 +376,7 @@ class AskUserGateMiddleware(AgentMiddleware):
 
         # Defer / failure: bypass or autopilot opt-in renders the honest
         # inline sentinel; anything else defers (park-capable) for the human.
-        if ctx.bypass or (not ctx.human_attached and self._autopilot_retry_on_fail):
+        if self._inline_retry_eligible(ctx):
             return _GateOutcome(
                 questions,
                 None,
@@ -400,9 +410,16 @@ class AskUserGateMiddleware(AgentMiddleware):
 
     @staticmethod
     def _loop_view(ctx: AutoModeContext) -> LoopStateView | None:
-        """Read the per-step LoopStateView from configurable."""
-        view = ctx.configurable.get(_LOOP_VIEW_KEY)
-        return view if isinstance(view, LoopStateView) else None
+        """Read the per-step LoopStateView from configurable (shared reader)."""
+        return read_veritas_loop_view(ctx.configurable)
+
+    def _inline_retry_eligible(self, ctx: AutoModeContext) -> bool:
+        """Single owner of the bypass / autopilot-retry eligibility conjunction.
+
+        The failure path and the defer path read the same decision; spelling
+        it twice let the two outcomes drift apart on a one-site edit.
+        """
+        return ctx.bypass or (not ctx.human_attached and self._autopilot_retry_on_fail)
 
     @staticmethod
     def _resume_marker(ctx: AutoModeContext) -> AskUserResumeMarker | None:

@@ -99,12 +99,12 @@ def tool_approval_proposal_labels(
         The matching option labels, or `None` when any token is unrecognized
         or has no matching option.
     """
-    from soothe.sloop.relay.outbox import _DECISION_BY_TOKEN, is_remember_answer
+    from soothe.sloop.clarification.approval_options import DECISION_BY_TOKEN, is_remember_answer
 
     labels: list[str] = []
     for idx, answer in enumerate(answers):
         token = answer.strip().lower()
-        decision = _DECISION_BY_TOKEN.get(token)
+        decision = DECISION_BY_TOKEN.get(token)
         if decision is None:
             return None
         spec = questions[idx] if idx < len(questions) else None
@@ -125,7 +125,7 @@ def tool_approval_proposal_labels(
                 str(o.get("label", ""))
                 for o in options
                 if isinstance(o, Mapping)
-                and _DECISION_BY_TOKEN.get(str(o.get("label", "")).strip().lower()) == decision
+                and DECISION_BY_TOKEN.get(str(o.get("label", "")).strip().lower()) == decision
                 and is_remember_answer(str(o.get("label", ""))) == is_remember_answer(token)
             ),
             None,
