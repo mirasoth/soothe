@@ -231,9 +231,8 @@ def render_step_row(node: Any, *, untrusted_note: str = UNTRUSTED_ASSESSMENT_NOT
     """
     close = node.close_report.model_dump() if node.close_report is not None else None
     close_text = f"close_report={close or '(none)'}"
-    if (
-        node.close_report is not None
-        and getattr(node.close_report, "assessment_unavailable", False)
+    if node.close_report is not None and getattr(
+        node.close_report, "assessment_unavailable", False
     ):
         close_text += f" {untrusted_note}"
     outcome = node.execution.outcome if node.execution is not None else None

@@ -78,7 +78,9 @@ def test_facts_are_frozen() -> None:
 def test_defaults_match_legacy_get_fallbacks() -> None:
     """Field defaults equal the old `.get(key, fallback)` fallbacks."""
     facts = StructuralFacts()
-    assert facts.below_slice_budget is True  # was get(below_slice_budget, get(wave_below_max, True))
+    assert (
+        facts.below_slice_budget is True
+    )  # was get(below_slice_budget, get(wave_below_max, True))
     assert facts.max_feedback_rounds == 8
     assert facts.wave_plan_ready is False
     assert facts.acceptance_met is False

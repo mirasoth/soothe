@@ -216,8 +216,12 @@ def _resolve_architecture_ready(view: _ConditionView) -> GuardResult:
             and not has_makers
             and plan_ok
         )
-    if not ok and architecture_done and not has_makers and structural.require_plan and not (
-        structural.wave_plan_ready
+    if (
+        not ok
+        and architecture_done
+        and not has_makers
+        and structural.require_plan
+        and not (structural.wave_plan_ready)
     ):
         job_key = structural.job_id or ""
         now = time.monotonic()
@@ -281,9 +285,7 @@ def _resolve_maker_needs_merge(view: _ConditionView) -> GuardResult:
     )
     resolve_retry = view.event == "goal_completed" and resolve_done and bool(unmerged)
     idle_retry = (
-        view.event == "dag_idle"
-        and bool(unmerged)
-        and not structural.resolve_inflight_blocks_all
+        view.event == "dag_idle" and bool(unmerged) and not structural.resolve_inflight_blocks_all
     )
     ok = maker_done or resolve_retry or idle_retry
     return GuardResult(
@@ -469,12 +471,7 @@ def _resolve_needs_qa(view: _ConditionView) -> GuardResult:
     qa_ids = list(structural.qa_goal_ids)
     review_ids = list(structural.review_goal_ids)
     if view.event == "dag_idle":
-        ok = (
-            pending == 0
-            and bool(review_ids)
-            and structural.all_review_terminal
-            and not qa_ids
-        )
+        ok = pending == 0 and bool(review_ids) and structural.all_review_terminal and not qa_ids
     else:
         ok = view.event == "goal_completed" and "review" in view.trigger_tags
     return GuardResult(

@@ -18,9 +18,7 @@ async def test_spawn_annotated_creates_and_tags() -> None:
     ce = ContextEngine()
     root = await ce.create_goal("root job", source="user")
     executor = RailBuiltinExecutor(ce)
-    await executor.bind_job(
-        RailJobState(job_id=root.id, rail_id="greenfield", rail_version="1")
-    )
+    await executor.bind_job(RailJobState(job_id=root.id, rail_id="greenfield", rail_version="1"))
 
     goal = await executor._spawn_annotated(
         "implement the api slice",
@@ -62,9 +60,7 @@ async def test_spawn_annotated_branch_status_conflict() -> None:
     ce = ContextEngine()
     root = await ce.create_goal("root job", source="user")
     executor = RailBuiltinExecutor(ce)
-    await executor.bind_job(
-        RailJobState(job_id=root.id, rail_id="greenfield", rail_version="1")
-    )
+    await executor.bind_job(RailJobState(job_id=root.id, rail_id="greenfield", rail_version="1"))
 
     goal = await executor._spawn_annotated(
         "resolve merge conflicts",

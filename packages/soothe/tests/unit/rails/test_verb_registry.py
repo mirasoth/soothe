@@ -39,8 +39,6 @@ def test_every_executor_verb_is_catalog_known() -> None:
     """
     from soothe.rails.catalog import CE_RAIL_BUILTINS
 
-    verbs = {
-        v for v in _executor_dispatch_verbs() if not v.endswith(("_steps", "_step"))
-    }
+    verbs = {v for v in _executor_dispatch_verbs() if not v.endswith(("_steps", "_step"))}
     orphan = verbs - CE_RAIL_BUILTINS
     assert not orphan, f"handler verbs the catalog never accepts: {sorted(orphan)}"
