@@ -360,7 +360,7 @@ def test_eval_envelope_renders_verdict_lineage_and_backlink() -> None:
 def test_eval_envelope_outcome_is_compact() -> None:
     """IG-843 cost: the full outcome dict (envelope briefs, prior-AI tails)
     rides the ledger; the audit prompt renders only a bounded preview."""
-    from soothe.sloop.stations.decompose.root_eval import _OUTCOME_PREVIEW_CAP
+    from soothe.sloop.eval.outcome_preview import STEP_OUTCOME_PREVIEW_CAP
 
     node = StepNode(id="A-01", description="work", status="completed")
     node.execution = SimpleNamespace(  # type: ignore[assignment]
@@ -384,4 +384,4 @@ def test_eval_envelope_outcome_is_compact() -> None:
     assert "xxxx" not in envelope
     assert "output_preview=" in envelope
     assert len(envelope) < 2_000
-    assert _OUTCOME_PREVIEW_CAP <= 400
+    assert STEP_OUTCOME_PREVIEW_CAP <= 400

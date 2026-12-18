@@ -21,6 +21,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Section header for untrusted PCE monitor signals, shared by every audit
+# prompt that appends them (Eval envelope, Eval-required decision).
+PCE_SIGNALS_HEADER = "PCE COVERAGE SIGNALS (untrusted, from the loop monitor):"
+
 
 def _unconsumed_signals(goal: Any) -> list[Any]:
     return [s for s in goal.coverage_signals if s.consumed_by is None]
@@ -313,6 +317,7 @@ async def decide_coverage_eval(
 
 
 __all__ = [
+    "PCE_SIGNALS_HEADER",
     "audit_signals",
     "build_evidence",
     "consume_signals",

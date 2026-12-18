@@ -5,7 +5,38 @@ from __future__ import annotations
 import pytest
 from soothe_nano.protocols.routing import TaskComplexity
 
+from soothe.context.models import StepCloseReport, StepNode
 from soothe.sloop.eval.eval_decision import decide_eval_required
+from soothe.sloop.eval.outcome_preview import UNTRUSTED_ASSESSMENT_NOTE, render_step_row
+
+
+def test_render_step_row_plain_core() -> None:
+    """The shared row core both audit prompts render, byte-for-byte."""
+    node = StepNode(id="S1", description="do the work", status="completed")
+    assert render_step_row(node) == (
+        "- S1 kind=action status=completed: do the work\n"
+        "  expected=(unspecified)\n"
+        "  close_report=(none)\n"
+        "  outcome=(none)"
+    )
+
+
+def test_render_step_row_untrusted_note() -> None:
+    """An unavailable assessment marks the row untrusted; callers may flavor."""
+    node = StepNode(
+        id="S2",
+        description="do the work",
+        status="completed",
+        expected_output="a changed file",
+        close_report=StepCloseReport(
+            goal_portion_complete=False, early_exit=False, assessment_unavailable=True
+        ),
+    )
+    row = render_step_row(node)
+    assert f" {UNTRUSTED_ASSESSMENT_NOTE}" in row
+    assert "expected=a changed file" in row
+    flavored = render_step_row(node, untrusted_note="[UNTRUSTED: flavor]")
+    assert " [UNTRUSTED: flavor]" in flavored
 
 
 @pytest.mark.asyncio

@@ -28,6 +28,15 @@ BOOKKEEPING_TOOL_NAMES = frozenset({"write_todos"})
 # Bound recorded final-answer text on the persisted outcome.
 FINAL_ANSWER_CAP = 2000
 
+# Bound the outcome preview rendered per step row (IG-843): the full outcome
+# (step envelope, prior-AI tails, metrics) rides the ledger; audit prompts
+# need only the structured tail.
+STEP_OUTCOME_PREVIEW_CAP = 240
+
+# Marker for a close report whose structured assessment could not run.
+# Shared so every audit prompt spells the untrusted marker identically.
+UNTRUSTED_ASSESSMENT_NOTE = "[UNTRUSTED: assessment unavailable]"
+
 _FILES_CAP = 5
 
 
@@ -213,6 +222,43 @@ def render_outcome_parts(
     return parts
 
 
+def render_step_row(node: Any, *, untrusted_note: str = UNTRUSTED_ASSESSMENT_NOTE) -> str:
+    """Render one step's compact audit row: header, expected, close, outcome.
+
+    The row core shared by the Eval envelope and the Eval-required decision
+    table so both prompts agree on what step evidence is. Callers append
+    their own derived/lineage sections.
+    """
+    close = node.close_report.model_dump() if node.close_report is not None else None
+    close_text = f"close_report={close or '(none)'}"
+    if (
+        node.close_report is not None
+        and getattr(node.close_report, "assessment_unavailable", False)
+    ):
+        close_text += f" {untrusted_note}"
+    outcome = node.execution.outcome if node.execution is not None else None
+    if isinstance(outcome, dict):
+        outcome_text = (
+            "{"
+            + ", ".join(
+                render_outcome_parts(
+                    outcome,
+                    preview_cap=STEP_OUTCOME_PREVIEW_CAP,
+                    include_error=True,
+                )
+            )
+            + "}"
+        )
+    else:
+        outcome_text = "(none)"
+    return (
+        f"- {node.id} kind={node.kind} status={node.status}: {node.description}\n"
+        f"  expected={node.expected_output or '(unspecified)'}\n"
+        f"  {close_text}\n"
+        f"  outcome={outcome_text}"
+    )
+
+
 def landed_evidence_summary(outcome: Any) -> bool:
     """True when the outcome carries landed evidence (files changed or exec)."""
     return bool(outcome_landed_evidence(outcome))
@@ -221,9 +267,12 @@ def landed_evidence_summary(outcome: Any) -> bool:
 __all__ = [
     "BOOKKEEPING_TOOL_NAMES",
     "FINAL_ANSWER_CAP",
+    "STEP_OUTCOME_PREVIEW_CAP",
+    "UNTRUSTED_ASSESSMENT_NOTE",
     "landed_evidence_summary",
     "outcome_action_tool_name",
     "outcome_final_answer_text",
     "outcome_landed_evidence",
     "render_outcome_parts",
+    "render_step_row",
 ]

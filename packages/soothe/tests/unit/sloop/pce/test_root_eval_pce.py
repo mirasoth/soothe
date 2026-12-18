@@ -98,3 +98,11 @@ def test_envelope_without_signals_is_plain():
     nodes = list(goal.steps.nodes.values())
     envelope = re_mod._eval_envelope_with_signals("the goal", nodes, goal)
     assert "PCE COVERAGE SIGNALS" not in envelope
+
+
+def test_envelope_untrusted_note_builds_on_shared_marker():
+    """The envelope's longer untrusted note must extend the shared marker so
+    the decision table and the audit envelope never drift apart."""
+    from soothe.sloop.eval.outcome_preview import UNTRUSTED_ASSESSMENT_NOTE
+
+    assert re_mod._ENVELOPE_UNTRUSTED_NOTE.startswith(UNTRUSTED_ASSESSMENT_NOTE)

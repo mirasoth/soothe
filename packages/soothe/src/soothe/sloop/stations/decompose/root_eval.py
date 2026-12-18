@@ -12,7 +12,8 @@ from soothe.sloop.clarification.directive_history import (
     is_real_answer,
     question_text,
 )
-from soothe.sloop.eval.coverage_gate import signal_lines
+from soothe.sloop.eval.coverage_gate import PCE_SIGNALS_HEADER, signal_lines
+from soothe.sloop.eval.outcome_preview import UNTRUSTED_ASSESSMENT_NOTE, render_step_row
 from soothe.sloop.orchestrator.node_base import (
     LoopNode,
     NodeResult,
@@ -320,29 +321,13 @@ def _eval_lineage_lines(node: Any, nodes: list[Any]) -> str:
     return "\n".join(parts)
 
 
-# IG-843: bound the outcome preview rendered per step row. The full outcome
-# (step envelope, prior-AI tails, metrics) rides the ledger; the audit prompt
-# needs only the structured tail (loop 9ed4: a one-tool verdict consumed
-# 46.6k input tokens largely re-reading full briefs).
-_OUTCOME_PREVIEW_CAP = 240
-
-
-def _compact_outcome(outcome: Any) -> str:
-    """Render one step's outcome as a bounded structured preview.
-
-    Final answer tail, last non-bookkeeping action tool, landed evidence
-    (files changed / verification result) via the shared renderer.
-    """
-    if not isinstance(outcome, dict):
-        return "(none)"
-    from soothe.sloop.eval.outcome_preview import render_outcome_parts
-
-    parts = render_outcome_parts(
-        outcome,
-        preview_cap=_OUTCOME_PREVIEW_CAP,
-        include_error=True,
-    )
-    return "{" + ", ".join(parts) + "}"
+# Envelope-flavored untrusted note: adds the decisive-verification
+# instruction the audit prompt relies on (rule 6 below).
+_ENVELOPE_UNTRUSTED_NOTE = (
+    f"{UNTRUSTED_ASSESSMENT_NOTE} — neither completion nor gap "
+    "evidence; run one decisive verification if this step bears on the "
+    "verdict]"
+)
 
 
 def _eval_envelope(
@@ -352,27 +337,13 @@ def _eval_envelope(
 ) -> str:
     rows: list[str] = []
     for node in nodes:
-        close = node.close_report.model_dump() if node.close_report is not None else None
-        close_text = f"close_report={close or '(none)'}"
-        if node.close_report is not None and getattr(
-            node.close_report, "assessment_unavailable", False
-        ):
-            close_text += (
-                " [UNTRUSTED: assessment unavailable — neither completion nor gap "
-                "evidence; run one decisive verification if this step bears on the "
-                "verdict]"
-            )
-        outcome = node.execution.outcome if node.execution is not None else None
         derived = (
             f"\n  derived_from={list(node.derived_from_step_ids)}"
             if node.derived_from_step_ids
             else ""
         )
         rows.append(
-            f"- {node.id} kind={node.kind} status={node.status}: {node.description}\n"
-            f"  expected={node.expected_output or '(unspecified)'}\n"
-            f"  {close_text}\n"
-            f"  outcome={_compact_outcome(outcome)}"
+            f"{render_step_row(node, untrusted_note=_ENVELOPE_UNTRUSTED_NOTE)}"
             f"{derived}\n"
             f"{_eval_lineage_lines(node, nodes)}".rstrip("\n")
         )
@@ -422,11 +393,7 @@ def _eval_envelope_with_signals(
     lines = signal_lines(goal)
     if not lines:
         return envelope
-    return (
-        envelope
-        + "\n\nPCE COVERAGE SIGNALS (untrusted, from the loop monitor):\n"
-        + "\n".join(lines)
-    )
+    return envelope + f"\n\n{PCE_SIGNALS_HEADER}\n" + "\n".join(lines)
 
 
 def _eval_verdict_complete(latest: Any, *, human_directive_ids: list[str] | None = None) -> bool:
