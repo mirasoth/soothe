@@ -317,6 +317,9 @@ async def resolve_rail_for_job(
         logger.warning("Rail catalog load failed for auto-pick; using fallbacks", exc_info=True)
         candidates = []
 
+    allowed = {c.id for c in candidates}
+    candidate_ids = [c.id for c in candidates]
+
     if auto_pick and picker is not None and candidates and len(candidates) <= int(max_candidates):
         # TypeSafe (JEV) fast-path: try the decision model before the LLM.
         from soothe.rails.rail_typesafe import pick_rail_typesafe
@@ -327,14 +330,13 @@ async def resolve_rail_for_job(
             soothe_config=soothe_config,
         )
         if typesafe_pick is not None:
-            allowed = {c.id for c in candidates}
             if typesafe_pick == "abstain":
                 if abstain_overrides_defaults:
                     return RailPickResult(
                         rail_id=None,
                         reasoning="typesafe abstain",
                         source="llm",
-                        candidates_considered=[c.id for c in candidates],
+                        candidates_considered=candidate_ids,
                         catalog_hash=cat_hash,
                     )
             elif typesafe_pick in allowed:
@@ -342,7 +344,7 @@ async def resolve_rail_for_job(
                     rail_id=typesafe_pick,
                     reasoning="typesafe pick",
                     source="llm",
-                    candidates_considered=[c.id for c in candidates],
+                    candidates_considered=candidate_ids,
                     catalog_hash=cat_hash,
                 )
             # Unknown id or abstain without overrides → fall through to LLM.
@@ -352,7 +354,6 @@ async def resolve_rail_for_job(
                 picker.pick(description, candidates),
                 timeout=float(timeout_s),
             )
-            allowed = {c.id for c in candidates}
             picked = response.rail_id.strip() if response.rail_id else None
             if picked is not None and picked not in allowed:
                 logger.info(
@@ -366,7 +367,7 @@ async def resolve_rail_for_job(
                         confidence=float(response.confidence),
                         reasoning=response.reasoning or "llm abstain",
                         source="llm",
-                        candidates_considered=[c.id for c in candidates],
+                        candidates_considered=candidate_ids,
                         catalog_hash=cat_hash,
                     )
                 if picked is not None:
@@ -375,7 +376,7 @@ async def resolve_rail_for_job(
                         confidence=float(response.confidence),
                         reasoning=response.reasoning or "llm pick",
                         source="llm",
-                        candidates_considered=[c.id for c in candidates],
+                        candidates_considered=candidate_ids,
                         catalog_hash=cat_hash,
                     )
                 # abstain but overrides disabled → fall through
@@ -405,6 +406,6 @@ async def resolve_rail_for_job(
         rail_id=rid,
         source=source,
         reasoning=reasoning,
-        candidates_considered=[c.id for c in candidates],
+        candidates_considered=candidate_ids,
         catalog_hash=cat_hash,
     )

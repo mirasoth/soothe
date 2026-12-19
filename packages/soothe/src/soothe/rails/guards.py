@@ -12,6 +12,7 @@ from typing import Any, Protocol
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
+from soothe.rails.builtins_exec import RailJobState
 from soothe.rails.trace_store import GuardResult
 
 logger = logging.getLogger(__name__)
@@ -78,7 +79,7 @@ class StructuralFacts:
     any_integrate_completed: bool = False
     feedback_inflight: bool = False
     feedback_round: int = 0
-    max_feedback_rounds: int = 8
+    max_feedback_rounds: int = RailJobState.max_feedback_rounds
     acceptance_met: bool = False
     below_slice_budget: bool = True
     slices_ready_unspawned: bool = False
@@ -188,6 +189,18 @@ def _plan_ok(structural: StructuralFacts) -> bool:
     return (not structural.require_plan) or structural.wave_plan_ready
 
 
+def _slices_spawn_ok(view: _ConditionView) -> bool:
+    """Shared structural gate for the slice-spawn conditions."""
+    structural = view.structural
+    return (
+        view.event in {"goal_completed", "dag_idle"}
+        and structural.all_architecture_terminal
+        and _plan_ok(structural)
+        and structural.slices_ready_unspawned
+        and structural.below_slice_budget
+    )
+
+
 @dataclass(frozen=True)
 class _ConditionView:
     """Arguments one structural condition resolver reads."""
@@ -250,18 +263,11 @@ def _resolve_architecture_ready(view: _ConditionView) -> GuardResult:
 def _resolve_slices_ready_to_spawn(view: _ConditionView) -> GuardResult:
     """Streaming catalog growth — do not require idle DAG."""
     structural = view.structural
-    architecture_done = structural.all_architecture_terminal
     # Catalog expansion room: spawned_slices < effective_max_slices (IG-732).
     below_slice_budget = structural.below_slice_budget
     plan_ok = _plan_ok(structural)
     ready = structural.slices_ready_unspawned
-    ok = (
-        view.event in {"goal_completed", "dag_idle"}
-        and architecture_done
-        and plan_ok
-        and ready
-        and below_slice_budget
-    )
+    ok = _slices_spawn_ok(view)
     return GuardResult(
         matched=ok,
         confidence=1.0,
@@ -391,17 +397,9 @@ def _resolve_ready_for_next_wave(view: _ConditionView) -> GuardResult:
             confidence=1.0,
             reasoning=("structural short-circuit: ready_for_next_wave requires fan-out mode"),
         )
-    architecture_done = structural.all_architecture_terminal
     below_slice_budget = structural.below_slice_budget
-    plan_ok = _plan_ok(structural)
     ready = structural.slices_ready_unspawned
-    ok = (
-        view.event in {"goal_completed", "dag_idle"}
-        and architecture_done
-        and plan_ok
-        and ready
-        and below_slice_budget
-    )
+    ok = _slices_spawn_ok(view)
     return GuardResult(
         matched=ok,
         confidence=1.0,

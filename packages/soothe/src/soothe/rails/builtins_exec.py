@@ -324,7 +324,7 @@ def state_from_payload(raw: dict[str, Any], job_id: str) -> RailJobState:
             else None
         ),
         feedback_round=int(raw.get("feedback_round") or 0),
-        max_feedback_rounds=int(raw.get("max_feedback_rounds") or 8),
+        max_feedback_rounds=int(raw.get("max_feedback_rounds") or RailJobState.max_feedback_rounds),
         acceptance_met=bool(raw.get("acceptance_met")),
         verb_overrides=_coerce_verb_overrides(raw.get("verb_overrides")),
         last_pause_clarify=(
@@ -408,7 +408,7 @@ class RailBuiltinExecutor:
         Single owner of the compound gate (six call sites previously spelled
         it; a new clause must be added once, not six times).
         """
-        return self._worktree_support(state, repo)
+        return state.worktrees_enabled and repo is not None and _is_git_repo(repo)
 
     def _recycle_allowed(self, state: RailJobState, *, on: str) -> bool:
         """The worktree-recycle policy ladder: rail lifecycle policy ∧ global off-switch."""

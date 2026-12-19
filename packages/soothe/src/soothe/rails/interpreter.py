@@ -416,7 +416,7 @@ class LoopRailInterpreter:
         job_state = await self._builtins.job_state(event.job_id)
         below_slice_budget = True
         feedback_round = 0
-        max_feedback_rounds = 8
+        max_feedback_rounds = RailJobState.max_feedback_rounds
         rail_acceptance = False
         slices_ready_unspawned = False
         trigger_needs_merge = False
