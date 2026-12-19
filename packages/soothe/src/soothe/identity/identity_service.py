@@ -33,6 +33,7 @@ from soothe.identity.credentials import (
     is_valid_access_key_format,
     verify_secret_key,
 )
+from soothe.identity.db import _IDENTITY_SCHEMA_STATEMENTS
 from soothe.identity.errors import (
     AKSKNotFoundError,
     MappingConflictError,
@@ -1175,74 +1176,8 @@ class IdentityService(IdentityProtocol):
 
 def _apply_identity_schema(conn: sqlite3.Connection) -> None:
     """Create identity tables/indexes on an open connection (Runtime-managed txn)."""
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS identity_users (
-            user_id TEXT PRIMARY KEY,
-            created_at TEXT NOT NULL,
-            metadata TEXT
-        )
-    """)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS identity_aksk_pairs (
-            aksk_id TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL REFERENCES identity_users(user_id),
-            access_key TEXT NOT NULL UNIQUE,
-            secret_key_hash TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            expires_at TEXT,
-            revoked INTEGER NOT NULL DEFAULT 0,
-            revoked_at TEXT
-        )
-    """)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS identity_tokens (
-            jti TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL,
-            aksk_id TEXT NOT NULL REFERENCES identity_aksk_pairs(aksk_id),
-            token_type TEXT NOT NULL,
-            issued_at TEXT NOT NULL,
-            expires_at TEXT NOT NULL,
-            revoked INTEGER NOT NULL DEFAULT 0,
-            revoked_at TEXT
-        )
-    """)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS identity_external_mappings (
-            mapping_id TEXT PRIMARY KEY,
-            channel TEXT NOT NULL,
-            sender_id TEXT NOT NULL,
-            user_id TEXT NOT NULL REFERENCES identity_users(user_id),
-            created_at TEXT NOT NULL,
-            UNIQUE(channel, sender_id)
-        )
-    """)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS identity_revoked_jtis (
-            jti TEXT PRIMARY KEY,
-            revoked_at TEXT NOT NULL,
-            reason TEXT NOT NULL
-        )
-    """)
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_identity_aksk_user
-        ON identity_aksk_pairs(user_id)
-    """)
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_identity_tokens_user
-        ON identity_tokens(user_id)
-    """)
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_identity_tokens_aksk
-        ON identity_tokens(aksk_id)
-    """)
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_identity_mappings_channel_sender
-        ON identity_external_mappings(channel, sender_id)
-    """)
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_identity_mappings_user
-        ON identity_external_mappings(user_id)
-    """)
+    for statement in _IDENTITY_SCHEMA_STATEMENTS:
+        conn.execute(statement)
 
 
 def initialize_identity_tables_sync(db_path: Path) -> None:

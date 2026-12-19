@@ -3,9 +3,34 @@
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import jwt
 from soothe_nano.protocols.identity import TokenClaims
+
+
+def _claims_to_payload(claims: TokenClaims) -> dict[str, Any]:
+    """Encode claims into the JWT payload shape."""
+    return {
+        "jti": claims.jti,
+        "sub": claims.user_id,
+        "aksk_id": claims.aksk_id,
+        "typ": claims.token_type,
+        "iat": int(claims.issued_at.timestamp()),
+        "exp": int(claims.expires_at.timestamp()),
+    }
+
+
+def _payload_to_claims(payload: dict[str, Any]) -> TokenClaims:
+    """Decode a JWT payload into claims."""
+    return TokenClaims(
+        jti=payload["jti"],
+        user_id=payload["sub"],
+        aksk_id=payload["aksk_id"],
+        token_type=payload["typ"],
+        issued_at=datetime.fromtimestamp(payload["iat"], tz=UTC),
+        expires_at=datetime.fromtimestamp(payload["exp"], tz=UTC),
+    )
 
 
 class JWTManager:
@@ -51,29 +76,12 @@ class JWTManager:
 
         payload structure.
         """
-        now = datetime.now(UTC)
-        expiry = now + timedelta(hours=self.access_expiry_hours)
-        jti = str(uuid.uuid4())
-
-        payload = {
-            "jti": jti,
-            "sub": user_id,
-            "aksk_id": aksk_id,
-            "typ": "access",
-            "iat": int(now.timestamp()),
-            "exp": int(expiry.timestamp()),
-        }
-
-        token = jwt.encode(payload, self.signing_key, algorithm="HS256")
-        claims = TokenClaims(
-            jti=jti,
-            user_id=user_id,
-            aksk_id=aksk_id,
+        return self._issue(
+            user_id,
+            aksk_id,
             token_type="access",
-            issued_at=now,
-            expires_at=expiry,
+            lifetime=timedelta(hours=self.access_expiry_hours),
         )
-        return token, claims
 
     def generate_refresh_token(
         self,
@@ -95,28 +103,33 @@ class JWTManager:
 
         payload structure.
         """
+        return self._issue(
+            user_id,
+            aksk_id,
+            token_type="refresh",
+            lifetime=timedelta(days=self.refresh_expiry_days),
+        )
+
+    def _issue(
+        self,
+        user_id: str,
+        aksk_id: str,
+        *,
+        token_type: str,
+        lifetime: timedelta,
+    ) -> tuple[str, TokenClaims]:
+        """Encode a signed token and its claims for one issue."""
         now = datetime.now(UTC)
-        expiry = now + timedelta(days=self.refresh_expiry_days)
         jti = str(uuid.uuid4())
-
-        payload = {
-            "jti": jti,
-            "sub": user_id,
-            "aksk_id": aksk_id,
-            "typ": "refresh",
-            "iat": int(now.timestamp()),
-            "exp": int(expiry.timestamp()),
-        }
-
-        token = jwt.encode(payload, self.signing_key, algorithm="HS256")
         claims = TokenClaims(
             jti=jti,
             user_id=user_id,
             aksk_id=aksk_id,
-            token_type="refresh",
+            token_type=token_type,
             issued_at=now,
-            expires_at=expiry,
+            expires_at=now + lifetime,
         )
+        token = jwt.encode(_claims_to_payload(claims), self.signing_key, algorithm="HS256")
         return token, claims
 
     def validate_token(self, token: str) -> TokenClaims | None:
@@ -141,14 +154,7 @@ class JWTManager:
                 self.signing_key,
                 algorithms=["HS256"],
             )
-            return TokenClaims(
-                jti=payload["jti"],
-                user_id=payload["sub"],
-                aksk_id=payload["aksk_id"],
-                token_type=payload["typ"],
-                issued_at=datetime.fromtimestamp(payload["iat"], tz=UTC),
-                expires_at=datetime.fromtimestamp(payload["exp"], tz=UTC),
-            )
+            return _payload_to_claims(payload)
         except jwt.ExpiredSignatureError:
             return None
         except jwt.InvalidTokenError:

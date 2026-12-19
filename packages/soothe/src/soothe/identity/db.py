@@ -12,13 +12,13 @@ _QMARK = re.compile(r"\?")
 
 IdentityBackend = Literal["sqlite", "postgresql"]
 
-_IDENTITY_SCHEMA_PG = """
-CREATE TABLE IF NOT EXISTS identity_users (
+_IDENTITY_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    """CREATE TABLE IF NOT EXISTS identity_users (
     user_id TEXT PRIMARY KEY,
     created_at TEXT NOT NULL,
     metadata TEXT
-);
-CREATE TABLE IF NOT EXISTS identity_aksk_pairs (
+)""",
+    """CREATE TABLE IF NOT EXISTS identity_aksk_pairs (
     aksk_id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES identity_users(user_id),
     access_key TEXT NOT NULL UNIQUE,
@@ -27,8 +27,8 @@ CREATE TABLE IF NOT EXISTS identity_aksk_pairs (
     expires_at TEXT,
     revoked INTEGER NOT NULL DEFAULT 0,
     revoked_at TEXT
-);
-CREATE TABLE IF NOT EXISTS identity_tokens (
+)""",
+    """CREATE TABLE IF NOT EXISTS identity_tokens (
     jti TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
     aksk_id TEXT NOT NULL REFERENCES identity_aksk_pairs(aksk_id),
@@ -37,27 +37,27 @@ CREATE TABLE IF NOT EXISTS identity_tokens (
     expires_at TEXT NOT NULL,
     revoked INTEGER NOT NULL DEFAULT 0,
     revoked_at TEXT
-);
-CREATE TABLE IF NOT EXISTS identity_external_mappings (
+)""",
+    """CREATE TABLE IF NOT EXISTS identity_external_mappings (
     mapping_id TEXT PRIMARY KEY,
     channel TEXT NOT NULL,
     sender_id TEXT NOT NULL,
     user_id TEXT NOT NULL REFERENCES identity_users(user_id),
     created_at TEXT NOT NULL,
     UNIQUE(channel, sender_id)
-);
-CREATE TABLE IF NOT EXISTS identity_revoked_jtis (
+)""",
+    """CREATE TABLE IF NOT EXISTS identity_revoked_jtis (
     jti TEXT PRIMARY KEY,
     revoked_at TEXT NOT NULL,
     reason TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_identity_aksk_user ON identity_aksk_pairs(user_id);
-CREATE INDEX IF NOT EXISTS idx_identity_tokens_user ON identity_tokens(user_id);
-CREATE INDEX IF NOT EXISTS idx_identity_tokens_aksk ON identity_tokens(aksk_id);
-CREATE INDEX IF NOT EXISTS idx_identity_mappings_channel_sender
-    ON identity_external_mappings(channel, sender_id);
-CREATE INDEX IF NOT EXISTS idx_identity_mappings_user ON identity_external_mappings(user_id);
-"""
+)""",
+    "CREATE INDEX IF NOT EXISTS idx_identity_aksk_user ON identity_aksk_pairs(user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_identity_tokens_user ON identity_tokens(user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_identity_tokens_aksk ON identity_tokens(aksk_id)",
+    """CREATE INDEX IF NOT EXISTS idx_identity_mappings_channel_sender
+    ON identity_external_mappings(channel, sender_id)""",
+    "CREATE INDEX IF NOT EXISTS idx_identity_mappings_user ON identity_external_mappings(user_id)",
+)
 
 
 class IdentityDbConnection:
@@ -106,7 +106,7 @@ def open_identity_connection(
 
     conn = psycopg.connect(dsn, autocommit=False)
     with conn.cursor() as cur:
-        for statement in (s.strip() for s in _IDENTITY_SCHEMA_PG.split(";") if s.strip()):
+        for statement in _IDENTITY_SCHEMA_STATEMENTS:
             cur.execute(statement)
     conn.commit()
     logger.info("IdentityService initialized: backend=postgresql")

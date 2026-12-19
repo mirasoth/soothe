@@ -148,6 +148,58 @@ class TestInitializeIdentityTables:
         assert db_path.exists()
 
 
+class TestIdentitySchemaParity:
+    """SQLite and PostgreSQL must apply the same ordered schema statements."""
+
+    def test_backends_execute_identical_statements(self) -> None:
+        """Both backends run 10 statements in the same order before commit."""
+        import psycopg
+
+        from soothe.identity.db import open_identity_connection
+        from soothe.identity.identity_service import _apply_identity_schema
+
+        sqlite_events: list[tuple[str, str]] = []
+
+        class SqliteConn:
+            def execute(self, sql: str) -> None:
+                sqlite_events.append(("execute", sql))
+
+        pg_events: list[tuple[str, str]] = []
+
+        class PgCursor:
+            def __enter__(self) -> PgCursor:
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                return None
+
+            def execute(self, sql: str) -> None:
+                pg_events.append(("execute", sql))
+
+        class PgConn:
+            def cursor(self) -> PgCursor:
+                return PgCursor()
+
+            def commit(self) -> None:
+                pg_events.append(("commit", ""))
+
+            def close(self) -> None:
+                return None
+
+        _apply_identity_schema(SqliteConn())  # type: ignore[arg-type]
+        with patch.object(psycopg, "connect", return_value=PgConn()):
+            open_identity_connection(backend="postgresql", dsn="postgresql://unused")
+
+        def normalize(sql: str) -> str:
+            return " ".join(sql.split())
+
+        sqlite_sql = [normalize(sql) for kind, sql in sqlite_events if kind == "execute"]
+        pg_sql = [normalize(sql) for kind, sql in pg_events if kind == "execute"]
+        assert len(sqlite_sql) == len(pg_sql) == 10
+        assert sqlite_sql == pg_sql
+        assert pg_events[-1] == ("commit", "")
+
+
 # ---------------------------------------------------------------------------
 # User Management
 # ---------------------------------------------------------------------------

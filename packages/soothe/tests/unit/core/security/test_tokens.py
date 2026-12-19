@@ -5,8 +5,10 @@ Tests JWTManager: access/refresh token generation, validation, expiry, and key r
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import jwt
 import pytest
@@ -183,6 +185,63 @@ class TestGenerateRefreshToken:
         _, access_claims = mgr.generate_access_token(USER_ID, AKSK_ID)
         _, refresh_claims = mgr.generate_refresh_token(USER_ID, AKSK_ID)
         assert refresh_claims.expires_at > access_claims.expires_at
+
+
+# ---------------------------------------------------------------------------
+# Claims / payload shape
+# ---------------------------------------------------------------------------
+
+
+class TestClaimsPayloadShape:
+    """Nails the single claims shape shared by issuing and validation."""
+
+    @pytest.mark.parametrize(
+        ("method", "token_type", "lifetime"),
+        [
+            ("generate_access_token", "access", timedelta(hours=1)),
+            ("generate_refresh_token", "refresh", timedelta(days=7)),
+        ],
+    )
+    def test_payload_key_order_and_values(
+        self, method: str, token_type: str, lifetime: timedelta
+    ) -> None:
+        """Payload keys stay ordered and match the issued claims."""
+        mgr = JWTManager(signing_key=TEST_KEY)
+        token, claims = getattr(mgr, method)(USER_ID, AKSK_ID)
+        payload = jwt.decode(token, TEST_KEY, algorithms=["HS256"])
+
+        assert list(payload) == ["jti", "sub", "aksk_id", "typ", "iat", "exp"]
+        assert payload["jti"] == claims.jti
+        assert payload["sub"] == USER_ID
+        assert payload["aksk_id"] == AKSK_ID
+        assert payload["typ"] == token_type
+        assert payload["iat"] == int(claims.issued_at.timestamp())
+        assert payload["exp"] == int(claims.expires_at.timestamp())
+        assert claims.expires_at - claims.issued_at == lifetime
+
+        validated = mgr.validate_token(token)
+        assert validated is not None
+        assert validated.jti == claims.jti
+        assert validated.user_id == USER_ID
+        assert validated.aksk_id == AKSK_ID
+        assert validated.token_type == token_type
+        assert validated.issued_at == datetime.fromtimestamp(payload["iat"], tz=UTC)
+        assert validated.expires_at == datetime.fromtimestamp(payload["exp"], tz=UTC)
+
+    @pytest.mark.parametrize("method", ["generate_access_token", "generate_refresh_token"])
+    def test_one_clock_read_and_one_uuid_per_issue(self, method: str) -> None:
+        """Each issuing method reads the clock and generates a jti exactly once."""
+        mgr = JWTManager(signing_key=TEST_KEY)
+        with (
+            patch("soothe.identity.tokens.datetime", wraps=datetime) as clock,
+            patch("soothe.identity.tokens.uuid.uuid4", wraps=uuid.uuid4) as make_uuid,
+        ):
+            token, claims = getattr(mgr, method)(USER_ID, AKSK_ID)
+
+        assert clock.now.call_count == 1
+        assert make_uuid.call_count == 1
+        assert claims.jti
+        assert jwt.decode(token, TEST_KEY, algorithms=["HS256"])["jti"] == claims.jti
 
 
 # ---------------------------------------------------------------------------
