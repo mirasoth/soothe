@@ -142,19 +142,19 @@ class GlobalInputHistory:
         except OSError:
             logger.debug("Failed to write global history entry", exc_info=True)
 
-    def get_recent(self, limit: int = 100) -> list[str]:
-        """Get recent input texts (oldest first) for TUI navigation.
+    def _read_entries(self, read_error_log: str) -> list[dict[str, Any]]:
+        """Parse JSONL entries, returning an empty list on read failure.
 
         Args:
-            limit: Maximum number of entries to return.
+            read_error_log: Debug message used when the file cannot be read.
 
         Returns:
-            List of text strings, oldest first.
+            Parsed dict entries in file order.
         """
         if not self.history_file.exists():
             return []
 
-        entries = []
+        entries: list[dict[str, Any]] = []
         try:
             with self.history_file.open(encoding="utf-8") as fh:
                 for line in fh:
@@ -169,8 +169,21 @@ class GlobalInputHistory:
                     except json.JSONDecodeError:
                         continue
         except OSError:
-            logger.debug("Failed to read global history for recent", exc_info=True)
+            logger.debug(read_error_log, exc_info=True)
             return []
+
+        return entries
+
+    def get_recent(self, limit: int = 100) -> list[str]:
+        """Get recent input texts (oldest first) for TUI navigation.
+
+        Args:
+            limit: Maximum number of entries to return.
+
+        Returns:
+            List of text strings, oldest first.
+        """
+        entries = self._read_entries("Failed to read global history for recent")
 
         # Return last N text strings (oldest first)
         recent = entries[-limit:] if limit > 0 else entries
@@ -189,26 +202,7 @@ class GlobalInputHistory:
         Returns:
             List of entry dicts, oldest first.
         """
-        if not self.history_file.exists():
-            return []
-
-        entries = []
-        try:
-            with self.history_file.open(encoding="utf-8") as fh:
-                for line in fh:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        entry = json.loads(line)
-                        # Only include dict entries
-                        if isinstance(entry, dict):
-                            entries.append(entry)
-                    except json.JSONDecodeError:
-                        continue
-        except OSError:
-            logger.debug("Failed to read global history entries", exc_info=True)
-            return []
+        entries = self._read_entries("Failed to read global history entries")
 
         return entries[-limit:] if limit > 0 else entries
 
