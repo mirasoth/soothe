@@ -23,7 +23,14 @@ def discover_channel_names() -> list[str]:
     names = []
     for info in pkgutil.iter_modules(__path__):
         # Skip infrastructure modules
-        if info.name in ("base", "message", "events", "registry", "__init__"):
+        if info.name in (
+            "base",
+            "message",
+            "events",
+            "registry",
+            "platform_helpers",
+            "__init__",
+        ):
             continue
         names.append(info.name)
 

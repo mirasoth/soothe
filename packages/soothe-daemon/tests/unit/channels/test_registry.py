@@ -47,6 +47,7 @@ class TestDiscoverChannelNames:
         assert "message" not in names
         assert "events" not in names
         assert "registry" not in names
+        assert "platform_helpers" not in names
         assert "__init__" not in names
 
     def test_names_are_strings(self):

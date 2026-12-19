@@ -108,7 +108,6 @@ class SlackChannel(Channel):
             "bot_token": "",
             "app_token": "",
             "reply_in_thread": True,
-            "streaming": True,
         }
 
     def __init__(self, config: Any, manager: Any) -> None:

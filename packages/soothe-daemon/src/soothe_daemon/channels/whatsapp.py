@@ -19,6 +19,7 @@ from typing import Any, Literal
 
 from soothe_daemon.channels.base import Channel
 from soothe_daemon.channels.message import ChannelMessage
+from soothe_daemon.channels.platform_helpers import MAX_DEDUP_IDS
 
 logger = getLogger(__name__)
 
@@ -240,9 +241,9 @@ class WhatsAppChannel(Channel):
                 self._ws = None
                 logger.warning("[WhatsApp] Bridge connection error: %s", e)
 
-                if self._running:
-                    logger.info("[WhatsApp] Reconnecting in 5 seconds...")
-                    await asyncio.sleep(5)
+            if self._running:
+                logger.info("[WhatsApp] Reconnecting in 5 seconds...")
+                await asyncio.sleep(5)
 
     async def stop(self) -> None:
         """Stop the WhatsApp channel."""
@@ -324,12 +325,12 @@ class WhatsAppChannel(Channel):
             if not self.is_allowed(sender_id):
                 return
 
-            if message_id:
-                if message_id in self._processed_message_ids:
-                    return
-                self._processed_message_ids[message_id] = None
-                while len(self._processed_message_ids) > 1000:
-                    self._processed_message_ids.popitem(last=False)
+            dedup_id = message_id or (f"{sender_id}_{sender}_{data.get('timestamp', '')}_{content}")
+            if dedup_id in self._processed_message_ids:
+                return
+            self._processed_message_ids[dedup_id] = None
+            while len(self._processed_message_ids) > MAX_DEDUP_IDS:
+                self._processed_message_ids.popitem(last=False)
 
             if phone_id and lid_id:
                 self._lid_to_phone[lid_id] = phone_id
