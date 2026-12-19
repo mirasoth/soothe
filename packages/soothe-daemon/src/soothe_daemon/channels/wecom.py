@@ -14,7 +14,7 @@ from typing import Any
 
 from soothe_daemon.channels.base import Channel
 from soothe_daemon.channels.message import ChannelMessage
-from soothe_daemon.channels.platform_helpers import safe_filename
+from soothe_daemon.channels.platform_helpers import MAX_DEDUP_IDS, safe_filename
 
 WECOM_AVAILABLE = importlib.util.find_spec("wecom_aibot_sdk") is not None
 
@@ -278,7 +278,7 @@ class WecomChannel(Channel):
             self._processed_message_ids[msg_id] = None
 
             # Trim cache
-            while len(self._processed_message_ids) > 1000:
+            while len(self._processed_message_ids) > MAX_DEDUP_IDS:
                 self._processed_message_ids.popitem(last=False)
 
             # For single chat, chatid is the sender's userid

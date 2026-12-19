@@ -5,9 +5,14 @@ from __future__ import annotations
 import base64
 import logging
 import re
+import unicodedata
+from collections.abc import Callable
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+# Bounded processed-message caches shared by platform adapters.
+MAX_DEDUP_IDS = 1000
 
 # Filename sanitization
 _UNSAFE_CHARS = re.compile(r'[<>:"/\\|?*]')
@@ -193,7 +198,43 @@ def strip_markdown_block(text: str) -> str:
     return text
 
 
+def render_markdown_table(
+    table_lines: list[str], strip_cell: Callable[[str], str] = strip_markdown_inline
+) -> str:
+    """Render a markdown pipe-table as fixed-width plain text."""
+
+    def dw(s: str) -> int:
+        return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in s)
+
+    rows: list[list[str]] = []
+    has_sep = False
+    for line in table_lines:
+        cells = [strip_cell(c) for c in line.strip().strip("|").split("|")]
+        if all(re.match(r"^:?-+:?$", c) for c in cells if c):
+            has_sep = True
+            continue
+        rows.append(cells)
+    if not rows or not has_sep:
+        return "\n".join(table_lines)
+
+    ncols = max(len(r) for r in rows)
+    for r in rows:
+        r.extend([""] * (ncols - len(r)))
+    widths = [max(dw(r[c]) for r in rows) for c in range(ncols)]
+
+    def dr(cells: list[str]) -> str:
+        return "  ".join(f"{c}{' ' * (w - dw(c))}" for c, w in zip(cells, widths))
+
+    out = [dr(rows[0])]
+    out.append("  ".join("─" * w for w in widths))
+    for row in rows[1:]:
+        out.append(dr(row))
+    return "\n".join(out)
+
+
 __all__ = [
+    "MAX_DEDUP_IDS",
+    "render_markdown_table",
     "build_image_content_blocks",
     "detect_image_mime",
     "escape_html",

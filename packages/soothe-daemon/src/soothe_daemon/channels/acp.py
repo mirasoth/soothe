@@ -62,6 +62,7 @@ from soothe_daemon.events.constants import (
     OUTPUT_TEXT_DELTA,
     OUTPUT_TEXT_END,
 )
+from soothe_daemon.protocol.error_codes import ErrorCode
 
 if TYPE_CHECKING:
     from soothe_daemon.channel_manager import ChannelManager
@@ -784,9 +785,39 @@ class _ToolProjection:
 # Default timeout for permission responses from the ACP client (seconds).
 _PERMISSION_TIMEOUT_S = 120.0
 
-# JSON-RPC error codes.
-_ERR_INVALID_PARAMS = -32602
-_ERR_INTERNAL = -32603
+# ACP method -> handler name. Static so each request resolves one bound method
+# instead of rebuilding the whole table.
+_ACP_METHOD_HANDLERS: dict[str, str] = {
+    "initialize": "_handle_initialize",
+    "session/new": "_handle_session_new",
+    "session/prompt": "_handle_session_prompt",
+    "session/cancel": "_handle_session_cancel",
+    "session/load": "_handle_session_load",
+    "session/list": "_handle_session_list",
+    "session/delete": "_handle_session_delete",
+    "session/fork": "_handle_session_fork",
+    "session/resume": "_handle_session_resume",
+    "session/close": "_handle_session_close",
+    "session/set_mode": "_handle_session_set_mode",
+    "session/set_config_option": "_handle_session_set_config_option",
+    "authenticate": "_handle_authenticate",
+    "providers/list": "_handle_providers_list",
+    "providers/set": "_handle_providers_set",
+    "providers/disable": "_handle_providers_disable",
+    "logout": "_handle_logout",
+    "mcp/message": "_handle_mcp_message",
+    "nes/start": "_handle_nes_start",
+    "nes/suggest": "_handle_nes_suggest",
+    "nes/accept": "_handle_nes_accept",
+    "nes/reject": "_handle_nes_reject",
+    "nes/close": "_handle_nes_close",
+    "document/didOpen": "_handle_document_did_open",
+    "document/didChange": "_handle_document_did_change",
+    "document/didClose": "_handle_document_did_close",
+    "document/didSave": "_handle_document_did_save",
+    "document/didFocus": "_handle_document_did_focus",
+}
+
 
 # ----------------------------------------------------------------------
 # Interaction modes
@@ -1207,6 +1238,14 @@ class _ConnectionState:
         self.tool_projections: dict[str, _ToolProjection] = {}
         self.client_supports_form_elicitation = False
         self.dispatch_tasks: set[asyncio.Task[None]] = set()
+
+
+def _custom_data(frame: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the payload of a custom-mode frame, or None for other frames."""
+    if str(frame.get("mode") or "") != "custom":
+        return None
+    data = frame.get("data")
+    return data if isinstance(data, dict) else None
 
 
 def _log_dispatch_error(task: asyncio.Task[None]) -> None:
@@ -1724,7 +1763,7 @@ class ACPChannel(Channel):
                             "jsonrpc": "2.0",
                             "id": None,
                             "error": {
-                                "code": -32700,
+                                "code": ErrorCode.PARSE_ERROR,
                                 "message": f"Parse error: {e}",
                             },
                         }
@@ -1784,7 +1823,7 @@ class ACPChannel(Channel):
                             "jsonrpc": "2.0",
                             "id": None,
                             "error": {
-                                "code": -32700,
+                                "code": ErrorCode.PARSE_ERROR,
                                 "message": f"Parse error: {e}",
                             },
                         },
@@ -1852,45 +1891,15 @@ class ACPChannel(Channel):
         method = request.get("method", "")
         params = request.get("params", {})
 
-        handlers = {
-            "initialize": self._handle_initialize,
-            "session/new": self._handle_session_new,
-            "session/prompt": self._handle_session_prompt,
-            "session/cancel": self._handle_session_cancel,
-            "session/load": self._handle_session_load,
-            "session/list": self._handle_session_list,
-            "session/delete": self._handle_session_delete,
-            "session/fork": self._handle_session_fork,
-            "session/resume": self._handle_session_resume,
-            "session/close": self._handle_session_close,
-            "session/set_mode": self._handle_session_set_mode,
-            "session/set_config_option": self._handle_session_set_config_option,
-            "authenticate": self._handle_authenticate,
-            "providers/list": self._handle_providers_list,
-            "providers/set": self._handle_providers_set,
-            "providers/disable": self._handle_providers_disable,
-            "logout": self._handle_logout,
-            "mcp/message": self._handle_mcp_message,
-            "nes/start": self._handle_nes_start,
-            "nes/suggest": self._handle_nes_suggest,
-            "nes/accept": self._handle_nes_accept,
-            "nes/reject": self._handle_nes_reject,
-            "nes/close": self._handle_nes_close,
-            "document/didOpen": self._handle_document_did_open,
-            "document/didChange": self._handle_document_did_change,
-            "document/didClose": self._handle_document_did_close,
-            "document/didSave": self._handle_document_did_save,
-            "document/didFocus": self._handle_document_did_focus,
-        }
-
-        handler = handlers.get(method)
+        handler_name = _ACP_METHOD_HANDLERS.get(method)
+        handler = getattr(self, handler_name) if handler_name else None
         if handler is None:
             await self._write_jsonrpc(
                 {
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "error": {
-                        "code": -32601,
+                        "code": ErrorCode.METHOD_NOT_FOUND,
                         "message": f"Method not found: {method}",
                     },
                 }
@@ -1914,7 +1923,7 @@ class ACPChannel(Channel):
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "error": {
-                        "code": _ERR_INVALID_PARAMS,
+                        "code": ErrorCode.INVALID_PARAMS,
                         "message": str(e),
                     },
                 }
@@ -1926,7 +1935,7 @@ class ACPChannel(Channel):
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "error": {
-                        "code": _ERR_INTERNAL,
+                        "code": ErrorCode.INTERNAL_ERROR,
                         "message": f"Internal error: {e}",
                     },
                 }
@@ -2327,26 +2336,7 @@ class ACPChannel(Channel):
         state.session_states.pop(session_id, None)
 
         if loop_id is not None:
-            # Cancel consumer task
-            task = state.consumer_tasks.pop(loop_id, None)
-            if task is not None:
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
-
-            # Unsubscribe from EventBus
-            queue = state.event_queues.pop(loop_id, None)
-            if queue is not None:
-                event_bus = getattr(self._manager, "_event_bus", None)
-                if event_bus is not None:
-                    topic = loop_event_topic(loop_id)
-                    with contextlib.suppress(Exception):
-                        await event_bus.unsubscribe(topic, queue)
-
-            # Evict per-loop projection state so long-lived connections
-            # cycling sessions do not accumulate it.
-            state.plan_states.pop(loop_id, None)
-            state.tool_projections.pop(loop_id, None)
+            await self._teardown_loop(state, loop_id)
 
         logger.info("[ACP] session/delete: session=%s", session_id)
         return {}
@@ -2469,6 +2459,25 @@ class ACPChannel(Channel):
             "configOptions": _acp_mode_options(mode),
         }
 
+    async def _teardown_loop(self, state: _ConnectionState, loop_id: str) -> None:
+        """Release consumer, subscription and projections for one loop."""
+        task = state.consumer_tasks.pop(loop_id, None)
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+        queue = state.event_queues.pop(loop_id, None)
+        if queue is not None:
+            event_bus = getattr(self._manager, "_event_bus", None)
+            if event_bus is not None:
+                topic = loop_event_topic(loop_id)
+                with contextlib.suppress(Exception):
+                    await event_bus.unsubscribe(topic, queue)
+
+        state.plan_states.pop(loop_id, None)
+        state.tool_projections.pop(loop_id, None)
+
     async def _handle_session_close(self, params: dict[str, Any]) -> dict[str, Any]:
         """Handle `session/close` — close a session without deleting it.
 
@@ -2487,26 +2496,7 @@ class ACPChannel(Channel):
         state = self._get_state(_current_connection.get())
 
         if loop_id is not None:
-            # Cancel consumer task but keep session in map for resume
-            task = state.consumer_tasks.pop(loop_id, None)
-            if task is not None:
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
-
-            # Unsubscribe from EventBus
-            queue = state.event_queues.pop(loop_id, None)
-            if queue is not None:
-                event_bus = getattr(self._manager, "_event_bus", None)
-                if event_bus is not None:
-                    topic = loop_event_topic(loop_id)
-                    with contextlib.suppress(Exception):
-                        await event_bus.unsubscribe(topic, queue)
-
-            # Evict per-loop projection state. The session stays resumable,
-            # but a resumed turn starts with a fresh plan/tool projection.
-            state.plan_states.pop(loop_id, None)
-            state.tool_projections.pop(loop_id, None)
+            await self._teardown_loop(state, loop_id)
 
         logger.info("[ACP] session/close: session=%s", session_id)
         return {}
@@ -2799,19 +2789,10 @@ class ACPChannel(Channel):
             "suggestions": [],
         }
 
-    async def _handle_nes_accept(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Handle `nes/accept` — accept a NES suggestion (notification).
-
-        This is a notification (no response expected), but the dispatcher
-        wraps it in a result. The acceptance is logged and the suggestion
-        is marked as accepted in the NES session state.
-
-        Args:
-            params: ACP nes/accept params with `sessionId` and `id`.
-
-        Returns:
-            Empty response.
-        """
+    async def _mark_suggestion(
+        self, params: dict[str, Any], status: str, *, event: str
+    ) -> dict[str, Any]:
+        """Mark a NES suggestion on the owning session."""
         session_id = params.get("sessionId", "")
         suggestion_id = params.get("id", "")
         state = self._get_state(_current_connection.get())
@@ -2819,33 +2800,17 @@ class ACPChannel(Channel):
         if nes_ss is None:
             raise ValueError(f"Unknown NES session: {session_id}")
         if suggestion_id:
-            nes_ss["suggestions"][suggestion_id] = "accepted"
-        logger.info("[ACP] nes/accept: session=%s, suggestion=%s", session_id, suggestion_id)
+            nes_ss["suggestions"][suggestion_id] = status
+        logger.info("[ACP] nes/%s: session=%s, suggestion=%s", event, session_id, suggestion_id)
         return {}
+
+    async def _handle_nes_accept(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Handle `nes/accept` — accept a NES suggestion (notification)."""
+        return await self._mark_suggestion(params, "accepted", event="accept")
 
     async def _handle_nes_reject(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Handle `nes/reject` — reject a NES suggestion (notification).
-
-        This is a notification (no response expected), but the dispatcher
-        wraps it in a result. The rejection is logged and the suggestion
-        is marked as rejected in the NES session state.
-
-        Args:
-            params: ACP nes/reject params with `sessionId` and `id`.
-
-        Returns:
-            Empty response.
-        """
-        session_id = params.get("sessionId", "")
-        suggestion_id = params.get("id", "")
-        state = self._get_state(_current_connection.get())
-        nes_ss = state.nes_sessions.get(session_id)
-        if nes_ss is None:
-            raise ValueError(f"Unknown NES session: {session_id}")
-        if suggestion_id:
-            nes_ss["suggestions"][suggestion_id] = "rejected"
-        logger.info("[ACP] nes/reject: session=%s, suggestion=%s", session_id, suggestion_id)
-        return {}
+        """Handle `nes/reject` — reject a NES suggestion (notification)."""
+        return await self._mark_suggestion(params, "rejected", event="reject")
 
     async def _handle_nes_close(self, params: dict[str, Any]) -> dict[str, Any]:
         """Handle `nes/close` — close a NES session.
@@ -3343,10 +3308,8 @@ class ACPChannel(Channel):
         Returns True when the frame was a clarification (handled or deliberately
         left unanswered) so the caller does not also feed it to the translator.
         """
-        if str(frame.get("mode") or "") != "custom":
-            return False
-        data = frame.get("data")
-        if not isinstance(data, dict):
+        data = _custom_data(frame)
+        if data is None:
             return False
         if str(data.get("type") or "") != LOOP_CLARIFICATION_REQUESTED:
             return False
@@ -3533,8 +3496,9 @@ class ACPChannel(Channel):
 
         if mode == "messages":
             return self._translate_messages_frame(event, data)
-        if mode == "custom" and isinstance(data, dict):
-            return self._translate_custom_frame(data)
+        custom = _custom_data(event)
+        if custom is not None:
+            return self._translate_custom_frame(custom)
         return []
 
     def _translate_messages_frame(
@@ -3623,10 +3587,8 @@ class ACPChannel(Channel):
         Every update is the complete entry list: ACP requires the client to
         replace its plan wholesale, so partial lists would erase steps.
         """
-        if str(frame.get("mode") or "") != "custom":
-            return None
-        data = frame.get("data")
-        if not isinstance(data, dict):
+        data = _custom_data(frame)
+        if data is None:
             return None
         event_type = str(data.get("type") or "")
 
@@ -3724,15 +3686,18 @@ class ACPChannel(Channel):
         """
         mode = str(frame.get("mode") or "")
         data = frame.get("data")
+        custom = _custom_data(frame)
 
-        if mode == "custom" and isinstance(data, dict):
-            event_type = str(data.get("type") or "")
+        if custom is not None:
+            event_type = str(custom.get("type") or "")
 
             if event_type in (TOOL_CALL_UPDATES_BATCH, STREAM_TOOL_CALL_UPDATE):
                 # A batch wraps many rows under `updates`; a lone stream update
                 # is itself the row. The coalescer batches adjacent invocations,
                 # so both shapes reach this branch.
-                rows: Any = [data] if event_type == STREAM_TOOL_CALL_UPDATE else data.get("updates")
+                rows: Any = (
+                    [custom] if event_type == STREAM_TOOL_CALL_UPDATE else custom.get("updates")
+                )
                 if not isinstance(rows, list):
                     return []
                 projection = self._tool_projection(conn_key, loop_id)
@@ -3751,7 +3716,7 @@ class ACPChannel(Channel):
                 return updates
 
             if event_type in _SUBAGENT_EVENT_STATUS:
-                return self._tool_projection(conn_key, loop_id).note_subagent(event_type, data)
+                return self._tool_projection(conn_key, loop_id).note_subagent(event_type, custom)
 
             return []
 

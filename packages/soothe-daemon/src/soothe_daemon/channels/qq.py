@@ -18,7 +18,7 @@ import aiohttp
 
 from soothe_daemon.channels.base import Channel
 from soothe_daemon.channels.message import ChannelMessage
-from soothe_daemon.channels.platform_helpers import safe_filename
+from soothe_daemon.channels.platform_helpers import MAX_DEDUP_IDS, safe_filename
 
 try:
     import botpy
@@ -150,7 +150,7 @@ class QQChannel(Channel):
         self._client: botpy.Client | None = None
         self._http: aiohttp.ClientSession | None = None
 
-        self._processed_ids: deque[str] = deque(maxlen=1000)
+        self._processed_ids: deque[str] = deque(maxlen=MAX_DEDUP_IDS)
         self._msg_seq: int = 1  # used to avoid QQ API dedup
         self._chat_type_cache: dict[str, str] = {}
 

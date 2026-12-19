@@ -19,7 +19,7 @@ from typing import Any, Literal
 
 from soothe_daemon.channels.base import Channel
 from soothe_daemon.channels.message import ChannelMessage
-from soothe_daemon.channels.platform_helpers import safe_filename
+from soothe_daemon.channels.platform_helpers import MAX_DEDUP_IDS, safe_filename
 
 logger = logging.getLogger(__name__)
 
@@ -1777,7 +1777,7 @@ class FeishuChannel(Channel):
             self._processed_message_ids[message_id] = None
 
             # Trim cache
-            while len(self._processed_message_ids) > 1000:
+            while len(self._processed_message_ids) > MAX_DEDUP_IDS:
                 self._processed_message_ids.popitem(last=False)
 
             # Early permission check

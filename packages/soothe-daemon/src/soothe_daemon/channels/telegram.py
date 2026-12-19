@@ -7,7 +7,6 @@ import logging
 import os
 import re
 import time
-import unicodedata
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,7 +26,11 @@ from telegram.request import HTTPXRequest
 
 from soothe_daemon.channels.base import Channel
 from soothe_daemon.channels.message import ChannelMessage
-from soothe_daemon.channels.platform_helpers import split_message
+from soothe_daemon.channels.platform_helpers import (
+    render_markdown_table,
+    split_message,
+    strip_markdown_block,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,71 +52,6 @@ def _escape_telegram_html(text: str) -> str:
 def _tool_hint_to_telegram_blockquote(text: str) -> str:
     """Render tool hints as an expandable blockquote."""
     return f"<blockquote expandable>{_escape_telegram_html(text)}</blockquote>" if text else ""
-
-
-def _strip_md(s: str) -> str:
-    """Strip markdown inline formatting from text."""
-    s = re.sub(r"\*\*(.+?)\*\*", r"\1", s)
-    s = re.sub(r"__(.+?)__", r"\1", s)
-    s = re.sub(r"~~(.+?)~~", r"\1", s)
-    s = re.sub(r"`([^`]+)`", r"\1", s)
-    return s.strip()
-
-
-def _strip_md_block(text: str) -> str:
-    """Strip markdown for plain-text preview during streaming."""
-    # Code blocks -> just the code
-    text = re.sub(r"```[\w]*\n?([\s\S]*?)```", r"\1", text)
-    # Headers -> plain text
-    text = re.sub(r"^#{1,6}\s+(.+)$", r"\1", text, flags=re.MULTILINE)
-    # Blockquotes
-    text = re.sub(r"^>\s*(.*)$", r"\1", text, flags=re.MULTILINE)
-    # Bold / italic / strikethrough
-    text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
-    text = re.sub(r"__(.+?)__", r"\1", text)
-    text = re.sub(r"(?<![a-zA-Z0-9])_([^_]+)_(?![a-zA-Z0-9])", r"\1", text)
-    text = re.sub(r"~~(.+?)~~", r"\1", text)
-    # Inline code
-    text = re.sub(r"`([^`]+)`", r"\1", text)
-    # Links -> text
-    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
-    # Bullet lists
-    text = re.sub(r"^[-*]\s+", "• ", text, flags=re.MULTILINE)
-    # Numbered lists
-    text = re.sub(r"^(\d+)\.\s+", r"\1. ", text, flags=re.MULTILINE)
-    return text
-
-
-def _render_table_box(table_lines: list[str]) -> str:
-    """Convert markdown pipe-table to compact aligned text."""
-
-    def dw(s: str) -> int:
-        return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in s)
-
-    rows: list[list[str]] = []
-    has_sep = False
-    for line in table_lines:
-        cells = [_strip_md(c) for c in line.strip().strip("|").split("|")]
-        if all(re.match(r"^:?-+:?$", c) for c in cells if c):
-            has_sep = True
-            continue
-        rows.append(cells)
-    if not rows or not has_sep:
-        return "\n".join(table_lines)
-
-    ncols = max(len(r) for r in rows)
-    for r in rows:
-        r.extend([""] * (ncols - len(r)))
-    widths = [max(dw(r[c]) for r in rows) for c in range(ncols)]
-
-    def dr(cells: list[str]) -> str:
-        return "  ".join(f"{c}{' ' * (w - dw(c))}" for c, w in zip(cells, widths))
-
-    out = [dr(rows[0])]
-    out.append("  ".join("─" * w for w in widths))
-    for row in rows[1:]:
-        out.append(dr(row))
-    return "\n".join(out)
 
 
 def _markdown_to_telegram_html(text: str) -> str:
@@ -140,7 +78,7 @@ def _markdown_to_telegram_html(text: str) -> str:
             while li < len(lines) and re.match(r"^\s*\|.+\|", lines[li]):
                 tbl.append(lines[li])
                 li += 1
-            box = _render_table_box(tbl)
+            box = render_markdown_table(tbl)
             if box != "\n".join(tbl):
                 code_blocks.append(box)
                 rebuilt.append(f"\x00CB{len(code_blocks) - 1}\x00")
@@ -570,7 +508,7 @@ class TelegramChannel(Channel):
             thread_kwargs["message_thread_id"] = msg_thread_id
 
         if buf.message_id is None:
-            preview = _strip_md_block(buf.text)
+            preview = strip_markdown_block(buf.text)
             sent = await self._call_with_retry(
                 self._app.bot.send_message,
                 chat_id=chat_id,
@@ -584,7 +522,7 @@ class TelegramChannel(Channel):
                 await self._flush_stream_overflow(chat_id, buf, thread_kwargs)
                 buf.last_edit = now
                 return
-            preview = _strip_md_block(buf.text)
+            preview = strip_markdown_block(buf.text)
             try:
                 await self._call_with_retry(
                     self._app.bot.edit_message_text,

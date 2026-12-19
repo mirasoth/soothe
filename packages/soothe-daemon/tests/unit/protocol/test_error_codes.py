@@ -19,6 +19,7 @@ import pytest
 
 from soothe_daemon.protocol import ErrorCode, RpcProtocolError, build_error_response
 from soothe_daemon.protocol.error_codes import (
+    _SEVERITY,
     daemon_not_ready,
     goal_not_found,
     internal_error,
@@ -522,3 +523,8 @@ def test_error_always_has_code_and_message() -> None:
         assert env["error"]["code"] == int(code)
         assert env["error"]["message"] == "msg"
         assert env["id"] == "x"
+
+
+def test_severity_covers_every_error_code() -> None:
+    """A new code must declare its severity instead of silently defaulting."""
+    assert set(_SEVERITY) == set(ErrorCode)

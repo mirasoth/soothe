@@ -6,7 +6,6 @@ import asyncio
 import json
 import re
 import shutil
-import unicodedata
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -19,7 +18,12 @@ import httpx
 
 from soothe_daemon.channels.base import Channel
 from soothe_daemon.channels.message import ChannelMessage
-from soothe_daemon.channels.platform_helpers import safe_filename, split_message
+from soothe_daemon.channels.platform_helpers import (
+    render_markdown_table,
+    safe_filename,
+    split_message,
+    strip_markdown_inline,
+)
 
 logger = getLogger(__name__)
 
@@ -45,61 +49,10 @@ _SIG_ITALIC_RE = re.compile(
 _SIG_STRIKE_RE = re.compile(r"~~(.+?)~~|(?<![~\w])~([^~\n]+)~(?![~\w])", re.DOTALL)
 _SIG_TOKEN_RE = re.compile(r"\x00C(\d+)\x00")
 
-# Patterns used to strip inline markdown when rendering table cells as plain
-# text. Defined separately from the styling regexes above because the cell
-# stripper needs a fixed, narrow subset (no single-asterisk italic, no
-# single-tilde strikethrough) and benefits from each pattern's group 1 being
-# the content directly.
-_SIG_CELL_STRIP_PATTERNS: tuple[tuple[re.Pattern, str], ...] = (
-    (re.compile(r"\*\*(.+?)\*\*"), r"\1"),
-    (re.compile(r"__(.+?)__"), r"\1"),
-    (re.compile(r"~~(.+?)~~"), r"\1"),
-    (re.compile(r"`([^`]+)`"), r"\1"),
-)
-
 
 def _utf16_len(s: str) -> int:
     """UTF-16 code-unit length, matching Signal BodyRange semantics."""
     return len(s.encode("utf-16-le")) // 2
-
-
-def _sig_strip_cell(s: str) -> str:
-    """Strip inline markdown from a table cell for plain-text rendering."""
-    for pattern, repl in _SIG_CELL_STRIP_PATTERNS:
-        s = pattern.sub(repl, s)
-    return s.strip()
-
-
-def _sig_render_table(table_lines: list[str]) -> str:
-    """Render a markdown pipe-table as fixed-width plain text."""
-
-    def dw(s: str) -> int:
-        return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in s)
-
-    rows: list[list[str]] = []
-    has_sep = False
-    for line in table_lines:
-        cells = [_sig_strip_cell(c) for c in line.strip().strip("|").split("|")]
-        if all(re.match(r"^:?-+:?$", c) for c in cells if c):
-            has_sep = True
-            continue
-        rows.append(cells)
-    if not rows or not has_sep:
-        return "\n".join(table_lines)
-
-    ncols = max(len(r) for r in rows)
-    for r in rows:
-        r.extend([""] * (ncols - len(r)))
-    widths = [max(dw(r[c]) for r in rows) for c in range(ncols)]
-
-    def dr(cells: list[str]) -> str:
-        return "  ".join(f"{c}{' ' * (w - dw(c))}" for c, w in zip(cells, widths))
-
-    out = [dr(rows[0])]
-    out.append("  ".join("─" * w for w in widths))
-    for row in rows[1:]:
-        out.append(dr(row))
-    return "\n".join(out)
 
 
 def _markdown_to_signal(text: str) -> tuple[str, list[str]]:
@@ -131,7 +84,7 @@ def _markdown_to_signal(text: str) -> tuple[str, list[str]]:
             while i < len(lines) and re.match(r"^\s*\|.+\|", lines[i]):
                 tbl.append(lines[i])
                 i += 1
-            rendered = _sig_render_table(tbl)
+            rendered = render_markdown_table(tbl, strip_markdown_inline)
             if rendered != "\n".join(tbl):
                 protected.append(rendered)
                 rebuilt.append(f"\x00C{len(protected) - 1}\x00")

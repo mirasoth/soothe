@@ -22,7 +22,7 @@ import httpx
 
 from soothe_daemon.channels.base import Channel
 from soothe_daemon.channels.message import ChannelMessage
-from soothe_daemon.channels.platform_helpers import split_message
+from soothe_daemon.channels.platform_helpers import MAX_DEDUP_IDS, split_message
 
 logger = logging.getLogger(__name__)
 
@@ -651,7 +651,7 @@ class WeixinChannel(Channel):
         if msg_id in self._processed_ids:
             return
         self._processed_ids[msg_id] = None
-        while len(self._processed_ids) > 1000:
+        while len(self._processed_ids) > MAX_DEDUP_IDS:
             self._processed_ids.popitem(last=False)
 
         # Cache context_token (required for all replies — inbound.ts:23-27)
