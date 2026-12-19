@@ -294,7 +294,12 @@ def _typesafe_provider_from_env(env: Mapping[str, str]) -> dict[str, Any] | None
     return entry
 
 
-def apply_env_contract(data: Any, env: Mapping[str, str] | None = None) -> Any:
+def apply_env_contract(
+    data: Any,
+    env: Mapping[str, str] | None = None,
+    *,
+    contract_providers: list[dict[str, Any]] | None = None,
+) -> Any:
     """Gap-fill a config payload from the environment contract.
 
     Never mutates a block the payload already defines. Contract keys that
@@ -303,6 +308,8 @@ def apply_env_contract(data: Any, env: Mapping[str, str] | None = None) -> Any:
     Args:
         data: Raw config payload (init kwargs / YAML dict).
         env: Environment mapping; defaults to `os.environ`.
+        contract_providers: Precomputed `SOOTHE_PROVIDER_*` entries; derived
+            from `env` when omitted.
 
     Returns:
         The payload, possibly with synthesized blocks.
@@ -319,7 +326,8 @@ def apply_env_contract(data: Any, env: Mapping[str, str] | None = None) -> Any:
     shadowed: list[str] = []
 
     # --- providers -----------------------------------------------------
-    contract_providers = provider_entries_from_env(environ)
+    if contract_providers is None:
+        contract_providers = provider_entries_from_env(environ)
     if data.get("providers"):
         if contract_providers:
             shadowed.append(f"{PROVIDER_ENV_PREFIX}* ({len(contract_providers)} provider(s))")

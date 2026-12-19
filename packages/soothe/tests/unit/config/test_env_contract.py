@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from soothe.config import SootheConfig
-from soothe.config.env_contract import TYPESAFE_PROVIDER_NAME
+from soothe.config.env_contract import TYPESAFE_PROVIDER_NAME, apply_env_contract
 
 _CONTRACT_PREFIXES = (
     "SOOTHE_MODEL",
@@ -125,6 +125,28 @@ def test_provider_contract_synthesizes_entries(monkeypatch: pytest.MonkeyPatch) 
     assert provider.streaming is False
     assert provider.max_tokens == 4096
     assert cfg.router.default == "FOO:a"
+
+
+def test_env_provider_declarations_enable_explicit_reference_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Env-declared providers synthesize entries and turn on ref validation."""
+    monkeypatch.setenv("SOOTHE_PROVIDER_FOO__TYPE", "openai")
+    monkeypatch.setenv("SOOTHE_PROVIDER_FOO__API_KEY", "foo-key")
+    monkeypatch.setenv("SOOTHE_MODEL", "bar:model")
+
+    with pytest.raises(ValidationError, match="references undefined provider 'bar'"):
+        SootheConfig()
+
+
+def test_apply_env_contract_honors_explicit_env_mapping() -> None:
+    """The public helper reads only the supplied environment mapping."""
+    payload = apply_env_contract(
+        {}, env={"SOOTHE_PROVIDER_FOO__TYPE": "openai", "SOOTHE_MODEL": "FOO:model"}
+    )
+
+    assert payload["providers"] == [{"name": "FOO", "provider_type": "openai"}]
+    assert payload["router_profiles"] == [{"name": "default", "router": {"default": "FOO:model"}}]
 
 
 def test_provider_contract_rejects_unknown_field(monkeypatch: pytest.MonkeyPatch) -> None:

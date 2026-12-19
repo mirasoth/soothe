@@ -391,6 +391,14 @@ class TestSootheConfig:
             cfg = SootheConfig(logging={"verbosity": level})
             assert cfg.logging.verbosity == level
 
+    def test_duplicate_mcp_server_names_raise(self) -> None:
+        cfg_servers = [
+            {"name": "dup", "command": "echo", "args": []},
+            {"name": "dup", "command": "echo", "args": []},
+        ]
+        with pytest.raises(ValueError, match="MCP server names must be unique"):
+            SootheConfig(mcp_servers=cfg_servers)
+
 
 class TestLoggingConfig:
     """Tests for logging configuration."""
@@ -1000,6 +1008,27 @@ class TestYamlEnvExpansion:
             cfg.resolve_postgres_dsn_for_database("checkpoints")
             == "postgresql://localhost/soothe_fallback"
         )
+
+    def test_resolved_postgres_base_dsn_builds_component_dsns(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An expanded base DSN is suffixed once per database component."""
+        monkeypatch.setenv("SOOTHE_PG_BASE", "postgresql://u:p@localhost:5432")
+        cfg = SootheConfig(persistence={"postgres_base_dsn": "${SOOTHE_PG_BASE}"})
+
+        assert (
+            cfg.resolve_persistence_postgres_dsn()
+            == "postgresql://u:p@localhost:5432/soothe_checkpoints"
+        )
+        assert (
+            cfg.resolve_postgres_dsn_for_database("metadata")
+            == "postgresql://u:p@localhost:5432/soothe_metadata"
+        )
+
+    def test_unknown_database_key_raises(self) -> None:
+        cfg = SootheConfig(persistence={"postgres_base_dsn": "postgresql://localhost:5432"})
+        with pytest.raises(ValueError, match="Database key 'unknown' not found"):
+            cfg.resolve_postgres_dsn_for_database("unknown")
 
 
 class TestPropagateEnv:

@@ -477,14 +477,8 @@ class ConfigWatcher:
                 if path in self._watched_paths:
                     self._watcher._on_file_modified(path)
 
-            def on_created(self, event: FileSystemEvent) -> None:
-                """Forward creation events for watched paths (e.g., editor atomic save)."""
-                # Handle file creation (e.g., after editor atomic save)
-                if event.is_directory:
-                    return
-                path = Path(event.src_path).resolve()
-                if path in self._watched_paths:
-                    self._watcher._on_file_modified(path)
+            # Editor atomic saves surface as creation events.
+            on_created = on_modified
 
         handler = ConfigFileHandler(self)
 

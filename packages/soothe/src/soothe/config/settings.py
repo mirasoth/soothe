@@ -95,6 +95,11 @@ def default_vector_store_router() -> VectorStoreRouter:
 _logger = logging.getLogger(__name__)
 
 
+def _duplicate_names(names: list[str]) -> list[str]:
+    """Return the occurrences of names that appear more than once."""
+    return [n for n in names if names.count(n) > 1]
+
+
 class _SootheConfigLoggingFileView:
     """Maps flat `observability.log_file_*` fields to the nested `file` view shape."""
 
@@ -281,10 +286,9 @@ class SootheConfig(BaseSettings):
         """
         if not isinstance(data, dict):
             return data
-        explicit_providers = bool(data.get("providers")) or bool(
-            provider_entries_from_env(os.environ)
-        )
-        data = apply_env_contract(data)
+        contract_providers = provider_entries_from_env(os.environ)
+        explicit_providers = bool(data.get("providers")) or bool(contract_providers)
+        data = apply_env_contract(data, contract_providers=contract_providers)
         return validate_explicit_provider_refs(data, explicit_providers=explicit_providers)
 
     @model_validator(mode="before")
@@ -397,7 +401,7 @@ class SootheConfig(BaseSettings):
         """Ensure router profile names are unique."""
         if self.router_profiles:
             names = [p.name for p in self.router_profiles]
-            duplicates = [n for n in names if names.count(n) > 1]
+            duplicates = _duplicate_names(names)
             if duplicates:
                 raise ValueError(
                     f"Router profile names must be unique. Duplicates: {set(duplicates)}"
@@ -467,7 +471,7 @@ class SootheConfig(BaseSettings):
         """Ensure MCP server names are unique."""
         if self.mcp_servers:
             names = [s.name for s in self.mcp_servers]
-            duplicates = [n for n in names if names.count(n) > 1]
+            duplicates = _duplicate_names(names)
             if duplicates:
                 raise ValueError(f"MCP server names must be unique. Duplicates: {set(duplicates)}")
         return self
@@ -633,6 +637,27 @@ class SootheConfig(BaseSettings):
 
     # --- Persistence helpers ---
 
+    def _resolved_postgres_base_dsn(self) -> str | None:
+        """Return the fully expanded multi-database base DSN, or `None`."""
+        # Unresolved `${VAR}` placeholders (template defaults) fall through to
+        # `soothe_postgres_dsn` — same dual-support rule as Langfuse/deepxiv.
+        base_raw = self.persistence.postgres_base_dsn
+        if base_raw:
+            base_dsn = _resolve_env(base_raw)
+            if not _ENV_VAR_RE.search(base_dsn):
+                return base_dsn
+        return None
+
+    def _postgres_dsn_for_database(self, base_dsn: str, db_key: str) -> str:
+        """Append a database component name to an already-resolved base DSN."""
+        db_name = self.persistence.postgres_databases.get(db_key)
+        if not db_name:
+            raise ValueError(
+                f"Database key '{db_key}' not found in postgres_databases mapping. "
+                f"Available keys: {list(self.persistence.postgres_databases.keys())}"
+            )
+        return f"{base_dsn}/{db_name}"
+
     def resolve_postgres_dsn_for_database(self, db_key: str) -> str:
         """Resolve PostgreSQL DSN for a specific database component.
 
@@ -649,19 +674,9 @@ class SootheConfig(BaseSettings):
             ValueError: If db_key is not in postgres_databases mapping.
         """
         # Prefer multi-database base DSN when set and fully resolved (plain or ${ENV}).
-        # Unresolved `${VAR}` placeholders (template defaults) fall through to
-        # `soothe_postgres_dsn` — same dual-support rule as Langfuse/deepxiv.
-        base_raw = self.persistence.postgres_base_dsn
-        if base_raw:
-            base_dsn = _resolve_env(base_raw)
-            if not _ENV_VAR_RE.search(base_dsn):
-                db_name = self.persistence.postgres_databases.get(db_key)
-                if not db_name:
-                    raise ValueError(
-                        f"Database key '{db_key}' not found in postgres_databases mapping. "
-                        f"Available keys: {list(self.persistence.postgres_databases.keys())}"
-                    )
-                return f"{base_dsn}/{db_name}"
+        base_dsn = self._resolved_postgres_base_dsn()
+        if base_dsn is not None:
+            return self._postgres_dsn_for_database(base_dsn, db_key)
 
         return _resolve_env(self.persistence.soothe_postgres_dsn)
 
@@ -675,11 +690,9 @@ class SootheConfig(BaseSettings):
         Returns:
             The configured DSN for context/memory/durability/checkpointer.
         """
-        base_raw = self.persistence.postgres_base_dsn
-        if base_raw:
-            base_dsn = _resolve_env(base_raw)
-            if not _ENV_VAR_RE.search(base_dsn):
-                return self.resolve_postgres_dsn_for_database("checkpoints")
+        base_dsn = self._resolved_postgres_base_dsn()
+        if base_dsn is not None:
+            return self._postgres_dsn_for_database(base_dsn, "checkpoints")
 
         return _resolve_env(self.persistence.soothe_postgres_dsn)
 
