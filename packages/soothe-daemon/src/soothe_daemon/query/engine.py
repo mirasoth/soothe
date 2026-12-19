@@ -28,6 +28,7 @@ from soothe_daemon.bootstrap.logging import set_client_id, set_loop_id
 from soothe_daemon.protocol.intent_hints import is_daemon_intent_hint
 from soothe_daemon.query.error_format import emit_error_event
 from soothe_daemon.query.stream_delivery import StreamDeliveryCoalescer
+from soothe_daemon.query.turn_boundary import format_turn_id
 from soothe_daemon.services.intent_hint_turn import run_intent_hint_turn
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,55 @@ def _extract_follow_on(data: Any) -> dict[str, Any] | None:
     if isinstance(raw, dict) and raw:
         return dict(raw)
     return None
+
+
+async def _shared_execution_pool(daemon: Any) -> Any | None:
+    """Return the shared thread/process execution pool when configured."""
+    factory = getattr(daemon, "_runner_factory", None)
+    if factory is None or not hasattr(factory, "get_shared_execution_pool"):
+        return None
+    return await factory.get_shared_execution_pool()
+
+
+def _bounded_text_parts(parts: list[str], *, current_chars: int) -> tuple[list[str], int]:
+    """Append text parts while keeping the accumulation below its cap."""
+    accepted: list[str] = []
+    for part in parts:
+        if current_chars + len(part) < _MAX_FULL_RESPONSE_CHARS:
+            accepted.append(part)
+            current_chars += len(part)
+    return accepted, current_chars
+
+
+def _turn_event_signals(
+    data: dict[str, Any],
+    *,
+    clarification_inflight: bool,
+    clarification_park: bool,
+    tokens_seen: int,
+) -> tuple[bool, bool, int]:
+    """Fold one custom event into clarification-park and token-telemetry state."""
+    from soothe_nano.core.events import (
+        LOOP_CLARIFICATION_ANSWERED,
+        LOOP_CLARIFICATION_DEFERRED,
+        LOOP_CLARIFICATION_REQUESTED,
+    )
+
+    evt_type = data.get("type")
+    if evt_type == LOOP_CLARIFICATION_REQUESTED:
+        clarification_inflight = True
+    elif evt_type == LOOP_CLARIFICATION_ANSWERED:
+        clarification_inflight = False
+    elif evt_type == LOOP_CLARIFICATION_DEFERRED:
+        clarification_park = True
+    raw_tokens = data.get("total_tokens_used")
+    if (
+        isinstance(raw_tokens, int)
+        and not isinstance(raw_tokens, bool)
+        and raw_tokens > tokens_seen
+    ):
+        tokens_seen = raw_tokens
+    return clarification_inflight, clarification_park, tokens_seen
 
 
 class QueryAdmission(StrEnum):
@@ -209,10 +259,7 @@ class AsyncCancelOrchestrator:
 
     async def _get_execution_pool(self) -> Any | None:
         """Return the shared thread/process execution pool."""
-        factory = getattr(self._daemon, "_runner_factory", None)
-        if factory is None or not hasattr(factory, "get_shared_execution_pool"):
-            return None
-        return await factory.get_shared_execution_pool()
+        return await _shared_execution_pool(self._daemon)
 
     async def _get_worker_id_for_loop(self, loop_id: str) -> str | None:
         """Get worker_id handling the given loop_id from the execution pool."""
@@ -392,10 +439,34 @@ class QueryEngine:
 
     async def _get_execution_pool(self) -> Any | None:
         """Return the shared thread/process execution pool when configured."""
-        factory = getattr(self._daemon, "_runner_factory", None)
-        if factory is None or not hasattr(factory, "get_shared_execution_pool"):
-            return None
-        return await factory.get_shared_execution_pool()
+        return await _shared_execution_pool(self._daemon)
+
+    async def _touch_thread_activity(self, thread_id: str) -> None:
+        """Stamp runner and registry activity for `thread_id`."""
+        d = self._daemon
+        await d._runner.touch_thread_activity_timestamp(thread_id)
+        st = d._thread_registry.get(thread_id)
+        if st:
+            st.last_activity = datetime.now(UTC)
+
+    async def _broadcast_custom_event(
+        self,
+        loop_id: str,
+        data: dict[str, Any],
+        *,
+        turn_generation: int | None = None,
+    ) -> None:
+        """Broadcast one root-namespace custom event frame."""
+        await self._broadcast_loop_message(
+            loop_id,
+            {"type": "event", "namespace": [], "mode": "custom", "data": data},
+            turn_generation=turn_generation,
+        )
+
+    def _turn_id_for_broadcast(self, loop_id: str, turn_generation: int | None = None) -> str:
+        """Return the client-visible turn id for an outbound frame."""
+        gen = self._resolve_broadcast_generation(loop_id, turn_generation)
+        return format_turn_id(loop_id, gen) if gen > 0 else ""
 
     async def await_loop_ready_for_turn(self, loop_id: str) -> None:
         """Wait for cancel orchestration and worker teardown before a new turn.
@@ -661,13 +732,10 @@ class QueryEngine:
         turn_generation: int | None = None,
     ) -> dict[str, Any]:
         """Build a client-visible frame: `loop_id`, `turn_id`, `seq`."""
-        from soothe_daemon.query.turn_boundary import format_turn_id
-
         out = dict(payload)
         out["loop_id"] = str(loop_id).strip()
         out.pop("thread_id", None)
-        gen = self._resolve_broadcast_generation(loop_id, turn_generation)
-        turn_id = format_turn_id(loop_id, gen) if gen > 0 else ""
+        turn_id = self._turn_id_for_broadcast(loop_id, turn_generation)
         if turn_id and "turn_id" not in out:
             out["turn_id"] = turn_id
         if "seq" not in out:
@@ -709,13 +777,10 @@ class QueryEngine:
         """Broadcast `soothe.stream.end` with `scope=turn`."""
         from soothe_nano.core.events import STREAM_END
 
-        from soothe_daemon.query.turn_boundary import format_turn_id
-
         data: dict[str, Any] = {"type": STREAM_END, "scope": "turn"}
         if reason:
             data["reason"] = reason
-        gen = self._resolve_broadcast_generation(loop_id, turn_generation)
-        turn_id = format_turn_id(loop_id, gen) if gen > 0 else ""
+        turn_id = self._turn_id_for_broadcast(loop_id, turn_generation)
         if turn_id:
             data["turn_id"] = turn_id
         await self._broadcast_loop_message(
@@ -775,6 +840,19 @@ class QueryEngine:
             d._active_threads[thread_id] = task
             d._current_query_task = task
 
+    async def _release_failed_query_creation(
+        self,
+        *,
+        thread_id: str,
+        effective_loop_id: str | None,
+        client_id: str | None,
+    ) -> None:
+        """Undo admission and ownership when spawning a query task fails."""
+        await self._unregister_query_task(thread_id)
+        await self._release_query_admission(effective_loop_id)
+        if client_id:
+            await self._daemon._session_manager.release_loop_ownership(client_id)
+
     async def _unregister_query_task(
         self, thread_id: str, task: asyncio.Task[Any] | None = None
     ) -> None:
@@ -814,14 +892,9 @@ class QueryEngine:
             code = "LOOP_BUSY"
 
         if effective_loop_id:
-            await self._broadcast_loop_message(
+            await self._broadcast_custom_event(
                 effective_loop_id,
-                {
-                    "type": "event",
-                    "namespace": [],
-                    "mode": "custom",
-                    "data": {"type": ERROR, "error": error, "code": code},
-                },
+                {"type": ERROR, "error": error, "code": code},
             )
             await self._broadcast_loop_message(
                 effective_loop_id,
@@ -1284,11 +1357,7 @@ class QueryEngine:
 
         thread_logger.log_user_input(effective_text)
 
-        await d._runner.touch_thread_activity_timestamp(thread_id)
-
-        st_activity = d._thread_registry.get(thread_id)
-        if st_activity:
-            st_activity.last_activity = datetime.now(UTC)
+        await self._touch_thread_activity(thread_id)
 
         # Add to global cross-thread input history
         if d._global_history:
@@ -1384,9 +1453,12 @@ class QueryEngine:
                     "Query for loop %s cancelled before stream start",
                     effective_loop_id[:16],
                 )
-                if effective_loop_id:
+                stream_task = asyncio.current_task()
+                owns_turn = self._owns_turn(effective_loop_id, turn_generation)
+                try:
                     d._active_stream_loop_ids.discard(effective_loop_id)
-                    self._loops_finalizing.add(effective_loop_id)
+                    if owns_turn:
+                        self._loops_finalizing.add(effective_loop_id)
                     try:
                         await self._emit_turn_stream_end(
                             effective_loop_id,
@@ -1400,12 +1472,18 @@ class QueryEngine:
                             turn_generation=turn_generation,
                         )
                     finally:
-                        self._loops_finalizing.discard(effective_loop_id)
-                        self._broadcast_turn_generation.pop(effective_loop_id, None)
-                if client_id:
-                    await d._session_manager.release_loop_ownership(client_id)
-                await self._release_query_admission(effective_loop_id)
-                self._clear_loop_cancel_armed_state(effective_loop_id)
+                        if owns_turn:
+                            self._loops_finalizing.discard(effective_loop_id)
+                            self._broadcast_turn_generation.pop(effective_loop_id, None)
+                    if client_id:
+                        await d._session_manager.release_loop_ownership(client_id)
+                    await self._release_query_admission(effective_loop_id)
+                    self._clear_loop_cancel_armed_state(effective_loop_id)
+                finally:
+                    await self._unregister_query_task(thread_id, stream_task)
+                    async with d._query_state_lock:
+                        if d._current_query_task is stream_task:
+                            d._current_query_task = None
                 return
 
             # Once the stream has started (past the race window), a recorded
@@ -1555,17 +1633,14 @@ class QueryEngine:
                                     remaining,
                                 )
                                 if effective_loop_id:
-                                    await self._broadcast_loop_message(
+                                    await self._broadcast_custom_event(
                                         effective_loop_id,
                                         {
-                                            "type": "event",
-                                            "namespace": [],
-                                            "mode": "custom",
-                                            "data": {
-                                                "type": "query_timeout_warning",
-                                                "message": f"Query will timeout in {remaining:.0f} seconds",
-                                                "remaining_seconds": remaining,
-                                            },
+                                            "type": "query_timeout_warning",
+                                            "message": (
+                                                f"Query will timeout in {remaining:.0f} seconds"
+                                            ),
+                                            "remaining_seconds": remaining,
                                         },
                                     )
 
@@ -1598,18 +1673,15 @@ class QueryEngine:
                             ):
                                 # Apply bounded accumulation to prevent memory leak
                                 text_parts = extract_text_from_ai_message(msg)
-                                for part in text_parts:
-                                    if full_response_chars + len(part) < _MAX_FULL_RESPONSE_CHARS:
-                                        full_response.append(part)
-                                        full_response_chars += len(part)
+                                parts, full_response_chars = _bounded_text_parts(
+                                    text_parts, current_chars=full_response_chars
+                                )
+                                full_response.extend(parts)
                                 if assistant_output_phase(msg) == "goal_completion":
-                                    for part in text_parts:
-                                        if (
-                                            goal_completion_chars + len(part)
-                                            < _MAX_FULL_RESPONSE_CHARS
-                                        ):
-                                            goal_completion_response.append(part)
-                                            goal_completion_chars += len(part)
+                                    parts, goal_completion_chars = _bounded_text_parts(
+                                        text_parts, current_chars=goal_completion_chars
+                                    )
+                                    goal_completion_response.extend(parts)
                             # Detect phase-tagged loop assistant output so the
                             # finally block can skip the legacy concat row.
                             if not phase_tagged_assistant_written[0]:
@@ -1621,12 +1693,7 @@ class QueryEngine:
                             # Bug #3: capture plan-mode approve follow-on exec
                             # signal from the completed event before coalescer
                             # ingestion (coalescer doesn't surface payload fields).
-                            from soothe_nano.core.events import (
-                                LOOP_CLARIFICATION_ANSWERED,
-                                LOOP_CLARIFICATION_DEFERRED,
-                                LOOP_CLARIFICATION_REQUESTED,
-                                STRANGE_LOOP_COMPLETED,
-                            )
+                            from soothe_nano.core.events import STRANGE_LOOP_COMPLETED
 
                             if (
                                 mode == "custom"
@@ -1642,23 +1709,18 @@ class QueryEngine:
                             # in-flight request counts only when it was never
                             # answered within the turn.
                             if mode == "custom" and isinstance(data, dict):
-                                evt_type = data.get("type")
-                                if evt_type == LOOP_CLARIFICATION_REQUESTED:
-                                    clarification_inflight = True
-                                elif evt_type == LOOP_CLARIFICATION_ANSWERED:
-                                    clarification_inflight = False
-                                elif evt_type == LOOP_CLARIFICATION_DEFERRED:
-                                    clarification_park = True
-                                # Turn telemetry: loop events may carry a
-                                # running token total; keep the max seen so
-                                # the boundary marker gets the final value.
-                                raw_tokens = data.get("total_tokens_used")
-                                if (
-                                    isinstance(raw_tokens, int)
-                                    and not isinstance(raw_tokens, bool)
-                                    and raw_tokens > turn_total_tokens[0]
-                                ):
-                                    turn_total_tokens[0] = raw_tokens
+                                # Loop events carry a running token total; keep
+                                # the max seen for the boundary marker.
+                                (
+                                    clarification_inflight,
+                                    clarification_park,
+                                    turn_total_tokens[0],
+                                ) = _turn_event_signals(
+                                    data,
+                                    clarification_inflight=clarification_inflight,
+                                    clarification_park=clarification_park,
+                                    tokens_seen=turn_total_tokens[0],
+                                )
                             outputs = await coalescer.ingest(ns_tuple, mode, data)
                             if outputs:
                                 await self._broadcast_coalescer_outputs(
@@ -1809,14 +1871,9 @@ class QueryEngine:
             except Exception as exc:
                 logger.exception("Daemon query error")
                 if effective_loop_id:
-                    await self._broadcast_loop_message(
+                    await self._broadcast_custom_event(
                         effective_loop_id,
-                        {
-                            "type": "event",
-                            "namespace": [],
-                            "mode": "custom",
-                            "data": emit_error_event(exc),
-                        },
+                        emit_error_event(exc),
                     )
             finally:
                 # Turn ownership guards every shared-state teardown below: a
@@ -2050,7 +2107,7 @@ class QueryEngine:
                         if d._current_query_task is stream_task:
                             d._current_query_task = None
                 finally:
-                    if effective_loop_id:
+                    if owns_turn and effective_loop_id:
                         self._loops_finalizing.discard(effective_loop_id)
                         self._broadcast_turn_generation.pop(effective_loop_id, None)
 
@@ -2077,10 +2134,11 @@ class QueryEngine:
             raise
         except Exception:
             logger.exception("Failed to create query task")
-            await self._unregister_query_task(thread_id)
-            await self._release_query_admission(effective_loop_id)
-            if client_id:
-                await d._session_manager.release_loop_ownership(client_id)
+            await self._release_failed_query_creation(
+                thread_id=thread_id,
+                effective_loop_id=effective_loop_id,
+                client_id=client_id,
+            )
             raise
 
     async def _start_intent_hint_background(
@@ -2130,10 +2188,11 @@ class QueryEngine:
             raise
         except Exception:
             logger.exception("Failed to create intent-hint task")
-            await self._unregister_query_task(thread_id)
-            await self._release_query_admission(effective_loop_id)
-            if client_id:
-                await d._session_manager.release_loop_ownership(client_id)
+            await self._release_failed_query_creation(
+                thread_id=thread_id,
+                effective_loop_id=effective_loop_id,
+                client_id=client_id,
+            )
             raise
 
     async def _run_intent_hint_body(
@@ -2178,10 +2237,7 @@ class QueryEngine:
         user_log_line = text.strip() if text.strip() else f"[{intent_hint_value}]"
         thread_logger.log_user_input(user_log_line)
 
-        await d._runner.touch_thread_activity_timestamp(thread_id)
-        st_activity = d._thread_registry.get(thread_id)
-        if st_activity:
-            st_activity.last_activity = datetime.now(UTC)
+        await self._touch_thread_activity(thread_id)
 
         try:
             answer = await run_intent_hint_turn(
@@ -2218,15 +2274,7 @@ class QueryEngine:
             raise
         except Exception as exc:
             logger.exception("Intent-hint turn failed")
-            await self._broadcast_loop_message(
-                effective_loop_id,
-                {
-                    "type": "event",
-                    "namespace": [],
-                    "mode": "custom",
-                    "data": emit_error_event(exc),
-                },
-            )
+            await self._broadcast_custom_event(effective_loop_id, emit_error_event(exc))
         finally:
             direct_task = asyncio.current_task()
             await self._unregister_query_task(thread_id, direct_task)

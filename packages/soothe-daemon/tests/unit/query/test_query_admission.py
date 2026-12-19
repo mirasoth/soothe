@@ -143,3 +143,26 @@ async def test_register_query_task_under_lock() -> None:
     await task
     await engine._unregister_query_task("thread-1")
     assert "thread-1" not in daemon._active_threads
+
+
+@pytest.mark.asyncio
+async def test_failed_query_creation_releases_task_and_admission() -> None:
+    daemon = _daemon_factory(broadcasts=[])
+    engine = QueryEngine(daemon)
+
+    async def noop() -> None:
+        return None
+
+    task = asyncio.create_task(noop())
+    await task
+    daemon._active_threads["thread-1"] = task
+    daemon._loops_with_active_query.add("loop-a")
+
+    await engine._release_failed_query_creation(
+        thread_id="thread-1",
+        effective_loop_id="loop-a",
+        client_id=None,
+    )
+
+    assert "thread-1" not in daemon._active_threads
+    assert daemon._loops_with_active_query == set()

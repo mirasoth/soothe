@@ -21,6 +21,7 @@ from langchain_core.messages import AIMessageChunk, ToolMessage
 
 from soothe_daemon.config import SootheDaemonConfig
 from soothe_daemon.query import QueryEngine
+from soothe_daemon.query.engine import _MAX_FULL_RESPONSE_CHARS, _bounded_text_parts
 from soothe_daemon.runtime.loop_broadcast_budget import LoopBroadcastBudget
 
 
@@ -233,3 +234,14 @@ async def test_legacy_assistant_row_omitted_without_ai_text() -> None:
     await engine.run_query("ask me two questions and collect my answers", loop_id="loop-assist")
 
     assert assistant_rows == []
+
+
+def test_bounded_text_parts_stops_at_the_cap() -> None:
+    """Accumulation keeps part order and never reaches the character cap."""
+    accepted, total = _bounded_text_parts(["abc", "de"], current_chars=0)
+    assert accepted == ["abc", "de"]
+    assert total == 5
+
+    accepted, total = _bounded_text_parts(["x", "y"], current_chars=_MAX_FULL_RESPONSE_CHARS - 2)
+    assert accepted == ["x"]
+    assert total == _MAX_FULL_RESPONSE_CHARS - 1

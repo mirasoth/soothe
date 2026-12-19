@@ -296,6 +296,30 @@ async def test_await_loop_ready_waits_while_finalizing() -> None:
     assert elapsed >= 0.04
 
 
+@pytest.mark.asyncio
+async def test_stale_turn_finalize_preserves_successor_broadcast_state() -> None:
+    """A superseded turn must not clear the successor's finalize/generation markers."""
+    broadcasts: list[dict[str, Any]] = []
+    runner = _ENGINE_CANCEL._ChunkedRunner(chunk_count=3, chunk_delay=0.03)
+    daemon = _daemon_factory(runner=runner, broadcasts=broadcasts)
+    daemon._thread_registry = _ENGINE_CANCEL._RegistryMapsThreadLoop({"thread-1": "loop-a"})
+    engine = QueryEngine(daemon)
+
+    await engine.run_query("first", loop_id="loop-a")
+    task = daemon._current_query_task
+    assert task is not None
+    await asyncio.sleep(0.01)
+
+    # Successor admitted while the prior turn is still unwinding.
+    engine._loop_turn_generation["loop-a"] = 2
+    engine._broadcast_turn_generation["loop-a"] = 2
+    engine._loops_finalizing.add("loop-a")
+    await task
+
+    assert "loop-a" in engine._loops_finalizing
+    assert engine._broadcast_turn_generation.get("loop-a") == 2
+
+
 def test_pre_admit_running_omits_prior_turn_id() -> None:
     """Early running before admit must not stamp the prior turn generation."""
     daemon = _daemon_factory(runner=_CompletedTurnRunner(), broadcasts=[])

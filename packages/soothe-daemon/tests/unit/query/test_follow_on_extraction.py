@@ -9,7 +9,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from soothe_daemon.query.engine import _extract_follow_on
+from soothe_nano.core.events import (
+    LOOP_CLARIFICATION_ANSWERED,
+    LOOP_CLARIFICATION_DEFERRED,
+    LOOP_CLARIFICATION_REQUESTED,
+)
+
+from soothe_daemon.query.engine import _extract_follow_on, _turn_event_signals
 
 
 def _completed(data: dict[str, Any]) -> dict[str, Any]:
@@ -44,3 +50,28 @@ def test_malformed_payloads_return_none() -> None:
     assert _extract_follow_on(_completed({"follow_on": "flat-string"})) is None
     assert _extract_follow_on(_completed({"follow_on": {}})) is None
     assert _extract_follow_on(_completed({"unrelated": {}})) is None
+
+
+def test_turn_event_signals_tracks_clarification_park_and_token_max() -> None:
+    state = (False, False, 0)
+    state = _turn_event_signals(
+        {"type": LOOP_CLARIFICATION_REQUESTED},
+        clarification_inflight=state[0],
+        clarification_park=state[1],
+        tokens_seen=state[2],
+    )
+    assert state == (True, False, 0)
+    state = _turn_event_signals(
+        {"type": LOOP_CLARIFICATION_DEFERRED, "total_tokens_used": 42},
+        clarification_inflight=state[0],
+        clarification_park=state[1],
+        tokens_seen=state[2],
+    )
+    assert state == (True, True, 42)
+    state = _turn_event_signals(
+        {"type": LOOP_CLARIFICATION_ANSWERED, "total_tokens_used": True},
+        clarification_inflight=state[0],
+        clarification_park=state[1],
+        tokens_seen=state[2],
+    )
+    assert state == (False, True, 42)

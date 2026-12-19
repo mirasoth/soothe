@@ -642,6 +642,23 @@ async def test_pending_cancel_aborts_query_before_stream_starts() -> None:
 
 
 @pytest.mark.asyncio
+async def test_pending_cancel_abort_unregisters_query_task() -> None:
+    """Early abort must not leave a finished task in the active-query registry."""
+    broadcasts: list[dict[str, Any]] = []
+    runner = _ChunkedRunner(chunk_count=5, chunk_delay=0.03)
+    daemon = _daemon_factory(runner=runner, broadcasts=broadcasts)
+    daemon._thread_registry = _RegistryMapsThreadLoop({"thread-1": "loop-a"})
+    engine = QueryEngine(daemon)
+
+    engine._pending_cancels.add("loop-a")
+    await engine.run_query("hello", loop_id="loop-a")
+    await asyncio.sleep(0.15)
+
+    assert daemon._active_threads == {}
+    assert daemon._current_query_task is None
+
+
+@pytest.mark.asyncio
 async def test_cancel_running_query_does_not_poison_immediate_resubmit() -> None:
     """Ctrl+C on a running query must not leave a stale ``_pending_cancels`` token."""
     broadcasts: list[dict[str, Any]] = []
