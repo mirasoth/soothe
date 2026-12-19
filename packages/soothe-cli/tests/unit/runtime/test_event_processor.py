@@ -596,6 +596,35 @@ class TestEventProcessorToolAndAssistantFiltering:
         assert len(processor.state.task_spawn_queue) == 1
         assert processor.state.emitted_tool_call_ids == {"tc-task-1"}
 
+    def test_headless_tool_message_dict_leaves_result_state_untouched(self) -> None:
+        """Headless dict ToolMessages must not consume dedup ids or pending tool calls."""
+        renderer = MockRenderer()
+        processor = EventProcessor(renderer, headless_output=True)
+        pending = {
+            "name": "read_file",
+            "args_str": '{"path": "a.txt"}',
+            "emitted": False,
+            "is_main": True,
+        }
+        processor.state.pending_tool_calls["tc-headless-dict"] = pending
+        pending_before = dict(pending)
+
+        processor.process_event(
+            _stream_messages_event(
+                {
+                    "type": "ToolMessage",
+                    "name": "read_file",
+                    "content": "file contents",
+                    "tool_call_id": "tc-headless-dict",
+                }
+            )
+        )
+
+        assert processor.state.emitted_tool_result_ids == set()
+        assert processor.state.emitted_tool_call_ids == set()
+        assert processor.state.pending_tool_calls == {"tc-headless-dict": pending_before}
+        assert renderer.calls == []
+
     def test_tool_result_surfaces_to_renderer(self) -> None:
         """Tool results route to on_tool_result when not headless."""
         renderer = MockRenderer()

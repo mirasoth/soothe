@@ -646,29 +646,32 @@ class EventProcessor:
                         namespace=namespace,
                     )
 
-    def _handle_tool_message(
+    def _handle_tool_result(
         self,
-        msg: ToolMessage,
+        msg: ToolMessage | dict[str, Any],
+        tool_name: str,
+        tool_call_id: str,
+        content: str,
         *,
         is_main: bool,
         namespace: tuple[str, ...],
     ) -> None:
-        """Handle ToolMessage objects."""
-        if self._headless_output:
-            return
-        if not self._presentation.tier_visible(VerbosityTier.NORMAL):
-            return
+        """Deduplicate, finalize, and render a normalized tool result.
 
-        tool_name = getattr(msg, "name", "tool")
-        tool_call_id = getattr(msg, "tool_call_id", None) or ""
-
+        Args:
+            msg: Tool message or serialized dict, for result-payload extraction.
+            tool_name: Normalized tool name.
+            tool_call_id: Normalized tool call id.
+            content: Normalized tool result text.
+            is_main: True if from main agent.
+            namespace: LangGraph stream namespace for subgraph correlation.
+        """
         # Deduplicate tool results by ID
         if tool_call_id and tool_call_id in self._state.emitted_tool_result_ids:
             return
         if tool_call_id:
             self._state.emitted_tool_result_ids.add(tool_call_id)
 
-        content = msg.content if isinstance(msg.content, str) else str(msg.content)
         brief = extract_tool_brief(tool_name, content)
 
         # Finalize pending tool call if needed
@@ -701,6 +704,31 @@ class EventProcessor:
             brief,
             tool_call_id,
             is_error=is_error,
+            is_main=is_main,
+            namespace=namespace,
+        )
+
+    def _handle_tool_message(
+        self,
+        msg: ToolMessage,
+        *,
+        is_main: bool,
+        namespace: tuple[str, ...],
+    ) -> None:
+        """Handle ToolMessage objects."""
+        if self._headless_output:
+            return
+        if not self._presentation.tier_visible(VerbosityTier.NORMAL):
+            return
+
+        tool_name = getattr(msg, "name", "tool")
+        tool_call_id = getattr(msg, "tool_call_id", None) or ""
+        content = msg.content if isinstance(msg.content, str) else str(msg.content)
+        self._handle_tool_result(
+            msg,
+            tool_name,
+            tool_call_id,
+            content,
             is_main=is_main,
             namespace=namespace,
         )
@@ -852,54 +880,21 @@ class EventProcessor:
         is_main: True if from main agent.
         namespace: LangGraph stream namespace for subgraph correlation.
         """
+        if self._headless_output:
+            return
         if not self._presentation.tier_visible(VerbosityTier.NORMAL):
             return
 
         tool_name = msg.get("name", "tool")
         tool_call_id = msg.get("tool_call_id", "")
-
-        # Deduplicate tool results by ID
-        if tool_call_id and tool_call_id in self._state.emitted_tool_result_ids:
-            return
-        if tool_call_id:
-            self._state.emitted_tool_result_ids.add(tool_call_id)
-
         content = msg.get("content", "")
         if not isinstance(content, str):
             content = str(content)
-
-        brief = extract_tool_brief(tool_name, content)
-
-        # Finalize pending tool call if needed
-        parsed_args, pending, needs_emit, raw_args_str = finalize_pending_tool_call(
-            self._state.pending_tool_calls,
-            tool_call_id,
-        )
-        if needs_emit:
-            # Pass raw args for display fallback when parsed args unavailable
-            args_to_display = parsed_args or ({"_raw": raw_args_str} if raw_args_str else {})
-            pending_is_main = pending.get("is_main", is_main)
-            emit_ns = () if pending_is_main else namespace
-            self._emit_tool_call_for_renderer(
-                pending.get("name") or tool_name,
-                args_to_display,
-                tool_call_id,
-                is_main=pending_is_main,
-                namespace=emit_ns,
-            )
-
-        payload = extract_tool_result_payload(msg)
-        is_error = (
-            payload.is_error
-            if payload is not None
-            else infer_tool_output_suggests_error(content, tool_name)
-        )
-
-        self._emit_tool_result_for_renderer(
+        self._handle_tool_result(
+            msg,
             tool_name,
-            brief,
             tool_call_id,
-            is_error=is_error,
+            content,
             is_main=is_main,
             namespace=namespace,
         )
