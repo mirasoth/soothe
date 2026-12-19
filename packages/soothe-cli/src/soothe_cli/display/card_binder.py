@@ -20,6 +20,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
+from soothe_client.core.events import (
+    STRANGE_LOOP_COMPLETED,
+    STRANGE_LOOP_STARTED,
+    STRANGE_LOOP_STEP_COMPLETED,
+    STRANGE_LOOP_STEP_STARTED,
+)
 from soothe_client.display.transcript_types import MessageData, MessageType, ToolStatus
 
 from soothe_cli.display.text_extract import (
@@ -400,7 +406,7 @@ def convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
 
         if isinstance(event_data, dict):
             event_type = str(event_data.get("type") or "").strip()
-            if event_type == "soothe.cognition.strange_loop.completed":
+            if event_type == STRANGE_LOOP_COMPLETED:
                 # Live UX consumes this event as a status transition (loop →
                 # "completed") not as a chat card; elapsed time belongs on the
                 # thinking row above the input box, not in the final answer body.
@@ -424,13 +430,13 @@ def convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
                     cognition_plan_strategy=plan_reasoning,
                     cognition_plan_last_message=last_agent_message or None,
                 )
-            if event_type == "soothe.cognition.strange_loop.started":
+            if event_type == STRANGE_LOOP_STARTED:
                 # The goal-tree pin (📍 goal · iter<=N) is suppressed on
                 # history replay: it only adds value while the loop is
                 # actively planning. Replayed transcripts already show the
                 # user prompt, step cards, and the completion summary.
                 return None
-            if event_type == "soothe.cognition.strange_loop.step.started":
+            if event_type == STRANGE_LOOP_STEP_STARTED:
                 step_id = str(event_data.get("step_id") or "").strip()
                 if not step_id:
                     return None
@@ -442,7 +448,7 @@ def convert_event_to_message_data(event: dict[str, Any]) -> MessageData | None:
                     step_progress_description=str(event_data.get("description") or "(step)"),
                     step_progress_phase="running",
                 )
-            if event_type == "soothe.cognition.strange_loop.step.completed":
+            if event_type == STRANGE_LOOP_STEP_COMPLETED:
                 step_id = str(event_data.get("step_id") or "").strip()
                 if not step_id:
                     return None
@@ -677,10 +683,7 @@ def _has_cognition_step_events(events: list[dict[str, Any]]) -> bool:
         if not isinstance(data, dict):
             continue
         event_type = str(data.get("type") or "").strip()
-        if event_type in (
-            "soothe.cognition.strange_loop.step.started",
-            "soothe.cognition.strange_loop.step.completed",
-        ):
+        if event_type in (STRANGE_LOOP_STEP_STARTED, STRANGE_LOOP_STEP_COMPLETED):
             return True
     return False
 

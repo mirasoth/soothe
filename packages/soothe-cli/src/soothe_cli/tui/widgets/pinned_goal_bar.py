@@ -8,13 +8,8 @@ from textual.content import Content
 from textual.widgets import Static
 
 from soothe_cli.display import theme
-from soothe_cli.settings import (
-    MODE_DISPLAY_GLYPHS,
-    PREFIX_TO_MODE,
-    is_ascii_mode,
-)
-from soothe_cli.tui.input import EMAIL_PREFIX_PATTERN, FILE_MENTION_PATTERN, command_token_span
-from soothe_cli.tui.widgets.messages._helpers import _mode_color
+from soothe_cli.settings import is_ascii_mode
+from soothe_cli.tui.widgets.messages.user import build_user_message_parts
 
 _MAX_WIDTH_FALLBACK = 80
 """Fallback terminal width when the app hasn't measured the viewport yet."""
@@ -105,46 +100,7 @@ class PinnedGoalBar(Static):
             return Content("")
 
         colors = theme.get_theme_colors(self)
-        content = self._content
-
-        parts: list[str | tuple[str, str]] = []
-        parts.append(("> ", f"bold {colors.primary}"))
-
-        # Mode-specific prefix glyph (same logic as UserMessage.render).
-        mode = PREFIX_TO_MODE.get(content[:1]) if content else None
-        if mode:
-            glyph = MODE_DISPLAY_GLYPHS.get(mode, content[0])
-            parts.append((f"{glyph} ", f"bold {_mode_color(mode, self)}"))
-            content = content[1:]
-
-        # Highlight leading command token and @file mentions.
-        last_end = 0
-        if mode == "command":
-            start, end = command_token_span(content)
-            if end > start:
-                parts.append((content[start:end], f"bold {colors.mode_command}"))
-                last_end = end
-
-        for match in FILE_MENTION_PATTERN.finditer(content):
-            start, end = match.span()
-            if start < last_end:
-                continue
-            token = match.group()
-
-            if start > 0:
-                char_before = content[start - 1]
-                if EMAIL_PREFIX_PATTERN.match(char_before):
-                    continue
-
-            if start > last_end:
-                parts.append((content[last_end:start], colors.foreground))
-
-            parts.append((token, f"bold {colors.primary}"))
-            last_end = end
-
-        if last_end < len(content):
-            parts.append((content[last_end:], colors.foreground))
-
+        parts = build_user_message_parts(self._content, colors, self)
         assembled = Content.assemble(*parts)
         return assembled.truncate(self._available_width(), ellipsis=True)
 

@@ -27,6 +27,22 @@ from soothe_cli.tui.widgets.file_change_preview import (
 )
 
 
+def _read_existing_file_text(path_str: str, assistant_id: str | None) -> str:
+    """Read UTF-8 text of an existing file at a tool path.
+
+    Args:
+        path_str: Virtual or relative path from tool arguments.
+        assistant_id: Agent id for `/memories/` path resolution.
+
+    Returns:
+        File contents, or an empty string when the path is missing or unreadable.
+    """
+    physical = resolve_physical_path(path_str, assistant_id)
+    if physical and physical.is_file():
+        return read_physical_file_text(physical) or ""
+    return ""
+
+
 def build_file_change_preview(
     tool_name: str,
     args: dict[str, Any],
@@ -53,10 +69,7 @@ def build_file_change_preview(
         file_extension = "text"
         if "." in path_str:
             file_extension = path_str.rsplit(".", 1)[-1]
-        physical = resolve_physical_path(path_str, assistant_id)
-        before = ""
-        if physical and physical.is_file():
-            before = read_physical_file_text(physical) or ""
+        before = _read_existing_file_text(path_str, assistant_id)
         is_new_file = not before
         data: dict[str, Any] = {
             "file_path": path_str,
@@ -86,10 +99,7 @@ def build_file_change_preview(
             return None
         start_line, end_line = line_range
         new_string = str(args.get("new_content") or "")
-        before = ""
-        physical = resolve_physical_path(path_str, assistant_id)
-        if physical and physical.is_file():
-            before = read_physical_file_text(physical) or ""
+        before = _read_existing_file_text(path_str, assistant_id)
         old_segment = extract_line_range_text(before, start_line, end_line) if before else ""
         return EditFileLinesPreviewWidget, {
             "file_path": path_str,
@@ -105,10 +115,7 @@ def build_file_change_preview(
         if line is None:
             return None
         insert_content = str(args.get("content") or "")
-        before = ""
-        physical = resolve_physical_path(path_str, assistant_id)
-        if physical and physical.is_file():
-            before = read_physical_file_text(physical) or ""
+        before = _read_existing_file_text(path_str, assistant_id)
         after_text = apply_insert_lines_to_content(before, line, insert_content) or before
         return InsertLinesPreviewWidget, {
             "file_path": path_str,
@@ -123,10 +130,7 @@ def build_file_change_preview(
         if line_range is None:
             return None
         start_line, end_line = line_range
-        before = ""
-        physical = resolve_physical_path(path_str, assistant_id)
-        if physical and physical.is_file():
-            before = read_physical_file_text(physical) or ""
+        before = _read_existing_file_text(path_str, assistant_id)
         old_segment = extract_line_range_text(before, start_line, end_line) if before else ""
         after_text = apply_edit_lines_to_content(before, start_line, end_line, "") if before else ""
         if after_text is None:
@@ -142,10 +146,7 @@ def build_file_change_preview(
 
     if tool_name == "apply_diff":
         diff_text = str(args.get("diff") or "")
-        before = ""
-        physical = resolve_physical_path(path_str, assistant_id)
-        if physical and physical.is_file():
-            before = read_physical_file_text(physical) or ""
+        before = _read_existing_file_text(path_str, assistant_id)
         diff_lines = [ln for ln in diff_text.splitlines() if ln.strip()]
         return EditFilePreviewWidget, {
             "file_path": path_str,
@@ -155,13 +156,7 @@ def build_file_change_preview(
         }
 
     if tool_name == "delete_file":
-        content = ""
-        physical = resolve_physical_path(path_str, assistant_id)
-        if physical and physical.is_file():
-            try:
-                content = physical.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                content = ""
+        content = _read_existing_file_text(path_str, assistant_id)
         lines = content.splitlines() if content else []
         return DeleteFilePreviewWidget, {
             "file_path": path_str,

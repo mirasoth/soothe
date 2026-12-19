@@ -17,6 +17,62 @@ from soothe_cli.tui.input import EMAIL_PREFIX_PATTERN, FILE_MENTION_PATTERN, com
 from soothe_cli.tui.widgets.messages._helpers import _mode_color
 
 
+def build_user_message_parts(
+    content: str,
+    colors: theme.ThemeColors,
+    widget: object,
+) -> list[str | tuple[str, str]]:
+    """Build styled spans for a user message body.
+
+    Args:
+        content: Raw user message text.
+        colors: Active theme palette.
+        widget: Widget for theme-aware mode glyph color lookup.
+
+    Returns:
+        Ordered spans ready for `Content.assemble`.
+    """
+    parts: list[str | tuple[str, str]] = []
+    parts.append(("> ", f"bold {colors.primary}"))
+
+    # The display glyph may differ from the trigger (e.g. "$" for shell).
+    mode = PREFIX_TO_MODE.get(content[:1]) if content else None
+    if mode:
+        glyph = MODE_DISPLAY_GLYPHS.get(mode, content[0])
+        parts.append((f"{glyph} ", f"bold {_mode_color(mode, widget)}"))
+        content = content[1:]
+
+    last_end = 0
+    if mode == "command":
+        start, end = command_token_span(content)
+        if end > start:
+            parts.append((content[start:end], f"bold {colors.mode_command}"))
+            last_end = end
+
+    for match in FILE_MENTION_PATTERN.finditer(content):
+        start, end = match.span()
+        if start < last_end:
+            continue
+        token = match.group()
+
+        # Skip @mentions that look like email addresses
+        if start > 0:
+            char_before = content[start - 1]
+            if EMAIL_PREFIX_PATTERN.match(char_before):
+                continue
+
+        if start > last_end:
+            parts.append((content[last_end:start], colors.foreground))
+
+        parts.append((token, f"bold {colors.primary}"))
+        last_end = end
+
+    if last_end < len(content):
+        parts.append((content[last_end:], colors.foreground))
+
+    return parts
+
+
 class UserMessage(Static):
     """Widget displaying a user message with enhanced styling."""
 
@@ -62,51 +118,5 @@ class UserMessage(Static):
         Styled Content with role header, mode prefix, and highlighted mentions.
         """
         colors = theme.get_theme_colors(self)
-        parts: list[str | tuple[str, str]] = []
-        content = self._content
-
-        # Add role indicator header
-        parts.append(("> ", f"bold {colors.primary}"))
-
-        # Use mode-specific prefix indicator when content starts with a
-        # mode trigger character (e.g. "!" for shell, "/" for commands).
-        # The display glyph may differ from the trigger (e.g. "$" for shell).
-        mode = PREFIX_TO_MODE.get(content[:1]) if content else None
-        if mode:
-            glyph = MODE_DISPLAY_GLYPHS.get(mode, content[0])
-            parts.append((f"{glyph} ", f"bold {_mode_color(mode, self)}"))
-            content = content[1:]
-
-        # Highlight the leading command token (after `/` moved into the glyph)
-        # and any @file mentions. Shared with the live input box via
-        # `command_token_span` so `/skill:name` highlights in full.
-        last_end = 0
-        if mode == "command":
-            start, end = command_token_span(content)
-            if end > start:
-                parts.append((content[start:end], f"bold {colors.mode_command}"))
-                last_end = end
-
-        for match in FILE_MENTION_PATTERN.finditer(content):
-            start, end = match.span()
-            if start < last_end:
-                continue
-            token = match.group()
-
-            # Skip @mentions that look like email addresses
-            if start > 0:
-                char_before = content[start - 1]
-                if EMAIL_PREFIX_PATTERN.match(char_before):
-                    continue
-
-            if start > last_end:
-                parts.append((content[last_end:start], colors.foreground))
-
-            parts.append((token, f"bold {colors.primary}"))
-            last_end = end
-
-        # Add remaining text after last match
-        if last_end < len(content):
-            parts.append((content[last_end:], colors.foreground))
-
+        parts = build_user_message_parts(self._content, colors, self)
         return Content.assemble(*parts)

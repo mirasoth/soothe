@@ -970,20 +970,18 @@ def _route_pending_main_tools_to_orphans(
     router: StepTaskRouter,
 ) -> int:
     """Flush root-ns buffered tools onto orphan SubAgent cards when step ids match."""
-    pending = router.take_pending_main_tools_matching(
-        lambda item: _orphan_card_for_tool_call(adapter, tool_call_id=item.tool_call_id) is not None
-    )
-    routed = 0
-    for item in pending:
+    matched: list[tuple[Any, Any]] = []
+
+    def _matches(item: Any) -> bool:
         orphan = _orphan_card_for_tool_call(adapter, tool_call_id=item.tool_call_id)
         if orphan is None:
-            router.buffer_main_tool(
-                item.tool_call_id,
-                item.name,
-                item.args,
-                raw_args=item.raw_args,
-            )
-            continue
+            return False
+        matched.append((item, orphan))
+        return True
+
+    router.take_pending_main_tools_matching(_matches)
+    routed = 0
+    for item, orphan in matched:
         _ingest_tool_on_display_card(
             adapter,
             orphan,
