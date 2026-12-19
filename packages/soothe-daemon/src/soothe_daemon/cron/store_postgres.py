@@ -45,7 +45,6 @@ class PostgresCronJobStore:
         self._pool: Any | None = None
         self._init_lock = asyncio.Lock()
         self._writer_lock = asyncio.Lock()
-        self._schema_ready = False
         logger.info("PostgresCronJobStore initialized: dsn_db=metadata")
 
     async def _ensure_pool(self) -> Any:
@@ -84,7 +83,6 @@ class PostgresCronJobStore:
                     cur.execute("ALTER TABLE cron_jobs ADD COLUMN last_loop_id TEXT")
             conn.commit()
         self._pool = pool
-        self._schema_ready = True
 
     async def create(self, job: CronJob) -> CronJob:
         async with self._writer_lock:
@@ -459,12 +457,14 @@ class PostgresCronJobStore:
         )
 
     async def close(self) -> None:
-        async with self._init_lock:
-            pool = self._pool
-            self._pool = None
-            self._schema_ready = False
-        if pool is not None:
-            await asyncio.to_thread(pool.close)
+        # Writes hold `_writer_lock` across `_ensure_pool` and the SQL, so
+        # closing under the same lock waits for in-flight writes to finish.
+        async with self._writer_lock:
+            async with self._init_lock:
+                pool = self._pool
+                self._pool = None
+            if pool is not None:
+                await asyncio.to_thread(pool.close)
         logger.info("PostgresCronJobStore connections closed")
 
 
