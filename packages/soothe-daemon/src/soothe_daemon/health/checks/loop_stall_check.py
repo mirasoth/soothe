@@ -17,8 +17,6 @@ is available, and the check returns WARNING.
 from __future__ import annotations
 
 import logging
-import os
-import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -27,6 +25,7 @@ from soothe.config import SootheConfig
 from soothe_daemon.config import SootheDaemonConfig
 from soothe_daemon.health.formatters import aggregate_status
 from soothe_daemon.health.models import CategoryResult, CheckResult, CheckStatus
+from soothe_daemon.runtime.auto_resume import _loop_has_active_runner, _parse_updated_at
 
 logger = logging.getLogger(__name__)
 
@@ -37,33 +36,6 @@ LOOP_STALL_DETECTED = "soothe.loop.stall_detected"
 _DEFAULT_STALL_TIMEOUT_MINUTES = 30
 
 
-def _parse_updated_at(raw: Any) -> datetime | None:
-    """Parse an ISO 8601 timestamp from a loop row's ``updated_at`` field."""
-    if not isinstance(raw, str) or not raw.strip():
-        return None
-    try:
-        normalized = re.sub(r"Z$", "+00:00", raw.strip())
-        parsed = datetime.fromisoformat(normalized)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
-
-
-def _is_process_alive(pid: int) -> bool:
-    """Return whether the process with *pid* is currently running."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
-
-
 def _stall_timeout_minutes(daemon_config: SootheDaemonConfig | None) -> float:
     """Resolve the stall timeout from daemon config, falling back to default."""
     if daemon_config is None:
@@ -72,28 +44,6 @@ def _stall_timeout_minutes(daemon_config: SootheDaemonConfig | None) -> float:
     if recon is None:
         return float(_DEFAULT_STALL_TIMEOUT_MINUTES)
     return float(getattr(recon, "stall_timeout_minutes", _DEFAULT_STALL_TIMEOUT_MINUTES))
-
-
-def _loop_has_active_runner(daemon: Any, loop_id: str) -> bool:
-    """Check whether the daemon has an active runner for *loop_id*.
-
-    Mirrors the liveness probe in `auto_resume._loop_has_active_runner` so
-    the stall scanner does not false-positive on loops with in-flight
-    runners that simply have not checkpointed recently.
-    """
-    if loop_id in getattr(daemon, "_active_stream_loop_ids", set()):
-        return True
-    if loop_id in getattr(daemon, "_loops_with_active_query", set()):
-        return True
-    qe = getattr(daemon, "_query_engine", None)
-    if qe is not None:
-        runners = getattr(qe, "_active_runners", {}) or {}
-        if loop_id in runners:
-            return True
-        starting = getattr(qe, "_loops_turn_starting", set()) or set()
-        if loop_id in starting:
-            return True
-    return False
 
 
 async def _emit_stall_event(

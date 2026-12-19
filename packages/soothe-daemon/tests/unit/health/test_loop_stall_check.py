@@ -9,7 +9,6 @@ import pytest
 
 from soothe_daemon.health.checks.loop_stall_check import (
     LOOP_STALL_DETECTED,
-    _is_process_alive,
     _loop_has_active_runner,
     _parse_updated_at,
     _stall_timeout_minutes,
@@ -82,17 +81,6 @@ def test_parse_updated_at_invalid_returns_none() -> None:
     assert _parse_updated_at("") is None
     assert _parse_updated_at(None) is None
     assert _parse_updated_at(12345) is None  # type: ignore[arg-type]
-
-
-def test_is_process_alive_self() -> None:
-    """The current process is always alive."""
-    import os
-
-    assert _is_process_alive(os.getpid()) is True
-
-
-def test_is_process_alive_nonexistent() -> None:
-    assert _is_process_alive(999_999) is False
 
 
 def test_stall_timeout_minutes_from_config() -> None:

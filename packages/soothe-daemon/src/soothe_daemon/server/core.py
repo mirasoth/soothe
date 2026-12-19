@@ -1257,6 +1257,7 @@ class SootheDaemon(DaemonHandlersMixin):
 
         from soothe_daemon.runtime.auto_resume import (
             _loop_has_active_runner,
+            _parse_updated_at,
             peek_clarification_pending,
         )
 
@@ -1282,16 +1283,8 @@ class SootheDaemon(DaemonHandlersMixin):
             if _loop_has_active_runner(self, loop_id):
                 continue
             updated_at_raw = row.get("updated_at")
-            if not isinstance(updated_at_raw, str) or not updated_at_raw:
-                continue
-            try:
-                # SQLite stores ISO with offset; PG list_loops returns isoformat too.
-                updated_at = datetime.fromisoformat(updated_at_raw.replace("Z", "+00:00"))
-            except ValueError:
-                continue
-            if updated_at.tzinfo is None:
-                updated_at = updated_at.replace(tzinfo=UTC)
-            if updated_at >= stale_before:
+            updated_at = _parse_updated_at(updated_at_raw)
+            if updated_at is None or updated_at >= stale_before:
                 continue
             # Skip loops parked on a pending clarification (AWAIT_USER /
             # plan-mode review). These have no active runner by design — the
