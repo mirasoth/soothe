@@ -19,6 +19,17 @@ from soothe_daemon.health.models import (
     category_result_from_dict,
 )
 
+
+def _error_category(category: str, message: str) -> CategoryResult:
+    """Build an empty ERROR category result."""
+    return CategoryResult(
+        category=category,
+        status=CheckStatus.ERROR,
+        checks=[],
+        message=message,
+    )
+
+
 # Default vitals — answer "can soothed run agent work?"
 VITAL_CATEGORIES: list[str] = [
     "configuration",
@@ -57,6 +68,15 @@ _NANO_CATEGORIES: frozenset[str] = frozenset(
 
 # Categories owned by soothe.diagnose
 _HOST_CATEGORIES: frozenset[str] = frozenset({"host"})
+
+
+def _category_owner(category: str) -> str | None:
+    """Return the diagnose package responsible for `category`, if any."""
+    if category in _NANO_CATEGORIES:
+        return "nano"
+    if category in _HOST_CATEGORIES:
+        return "host"
+    return None
 
 
 class DoctorProgress(Protocol):
@@ -112,7 +132,7 @@ class HealthChecker:
         live_llm: bool,
     ) -> dict[str, CategoryResult]:
         """Lazily run nano.diagnose once per report for requested nano categories."""
-        needed = [c for c in selected if c in _NANO_CATEGORIES]
+        needed = [c for c in selected if _category_owner(c) == "nano"]
         if not needed:
             return {}
         if self._nano_cache is not None and self._nano_live_llm == live_llm:
@@ -132,7 +152,7 @@ class HealthChecker:
 
     async def _ensure_host(self, selected: list[str]) -> dict[str, CategoryResult]:
         """Lazily run soothe.diagnose once per report for requested host categories."""
-        needed = [c for c in selected if c in _HOST_CATEGORIES]
+        needed = [c for c in selected if _category_owner(c) == "host"]
         if not needed:
             return {}
         if self._host_cache is not None:
@@ -152,29 +172,19 @@ class HealthChecker:
         *,
         live_llm: bool,
     ) -> CategoryResult | None:
-        if category_name in _NANO_CATEGORIES:
-            nano = await self._ensure_nano(selected, live_llm=live_llm)
-            result = nano.get(category_name)
-            if result is not None:
-                return result
-            return CategoryResult(
-                category=category_name,
-                status=CheckStatus.ERROR,
-                checks=[],
-                message=f"nano diagnose did not return category: {category_name}",
-            )
-        if category_name in _HOST_CATEGORIES:
-            host = await self._ensure_host(selected)
-            result = host.get(category_name)
-            if result is not None:
-                return result
-            return CategoryResult(
-                category=category_name,
-                status=CheckStatus.ERROR,
-                checks=[],
-                message=f"host diagnose did not return category: {category_name}",
-            )
-        return None
+        owner = _category_owner(category_name)
+        if owner == "nano":
+            results = await self._ensure_nano(selected, live_llm=live_llm)
+        elif owner == "host":
+            results = await self._ensure_host(selected)
+        else:
+            return None
+        result = results.get(category_name)
+        if result is not None:
+            return result
+        return _error_category(
+            category_name, f"{owner} diagnose did not return category: {category_name}"
+        )
 
     async def run_all_checks(
         self,
@@ -231,21 +241,13 @@ class HealthChecker:
                 else:
                     method = check_methods.get(category_name)
                     if method is None:
-                        result = CategoryResult(
-                            category=category_name,
-                            status=CheckStatus.ERROR,
-                            checks=[],
-                            message=f"Unknown category: {category_name}",
+                        result = _error_category(
+                            category_name, f"Unknown category: {category_name}"
                         )
                     else:
                         result = await method()
             except Exception as exc:
-                result = CategoryResult(
-                    category=category_name,
-                    status=CheckStatus.ERROR,
-                    checks=[],
-                    message=f"Check failed with exception: {exc}",
-                )
+                result = _error_category(category_name, f"Check failed with exception: {exc}")
 
             if on_progress is not None:
                 on_progress.category_done(result)

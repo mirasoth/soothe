@@ -7,6 +7,33 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# Command name -> handler name. Bound at dispatch time so instance-level
+# overrides keep working without rebuilding the table per request.
+_COMMAND_HANDLERS: dict[str, str] = {
+    "clear": "_cmd_clear",
+    "exit": "_cmd_exit",
+    "quit": "_cmd_quit",
+    "detach": "_cmd_detach",
+    "cancel": "_cmd_cancel",
+    "memory": "_cmd_memory",
+    "policy": "_cmd_policy",
+    "history": "_cmd_history",
+    "config": "_cmd_config",
+    "review": "_cmd_review",
+    "plan": "_cmd_plan",
+    "thread": "_cmd_thread",
+    "resume": "_cmd_resume",
+    "cron_add": "_cmd_cron_add",
+}
+
+
+def _profiler_disabled() -> dict[str, Any]:
+    """Return the disabled-profiler response shared by memory command modes."""
+    return {
+        "memory_stats": {"error": "Memory profiling not enabled"},
+        "hint": "Set memory_profiling.enabled=true in daemon.yml",
+    }
+
 
 async def _handle_command_request(self, msg: dict[str, Any]) -> None:
     """Handle structured RPC command requests.
@@ -57,24 +84,8 @@ async def _handle_command_request(self, msg: dict[str, Any]) -> None:
 
     try:
         # Dispatch to handlers
-        handler_map = {
-            "clear": self._cmd_clear,
-            "exit": self._cmd_exit,
-            "quit": self._cmd_quit,
-            "detach": self._cmd_detach,
-            "cancel": self._cmd_cancel,
-            "memory": self._cmd_memory,
-            "policy": self._cmd_policy,
-            "history": self._cmd_history,
-            "config": self._cmd_config,
-            "review": self._cmd_review,
-            "plan": self._cmd_plan,
-            "thread": self._cmd_thread,
-            "resume": self._cmd_resume,
-            "cron_add": self._cmd_cron_add,
-        }
-
-        handler = handler_map.get(command)
+        handler_name = _COMMAND_HANDLERS.get(command)
+        handler = getattr(self, handler_name) if handler_name else None
         if not handler:
             await self._send_command_response(
                 command or "",
@@ -314,43 +325,28 @@ async def _cmd_memory(
     # Daemon-level memory profiling via MemoryProfiler
     if mode == "daemon":
         if self._memory_profiler is None:
-            return {
-                "memory_stats": {"error": "Memory profiling not enabled"},
-                "hint": "Set memory_profiling.enabled=true in daemon.yml",
-            }
+            return _profiler_disabled()
         return {"memory_stats": self._memory_profiler.get_current_stats()}
 
     if mode == "gc":
         if self._memory_profiler is None:
-            return {
-                "memory_stats": {"error": "Memory profiling not enabled"},
-                "hint": "Set memory_profiling.enabled=true in daemon.yml",
-            }
+            return _profiler_disabled()
         return {"memory_stats": self._memory_profiler.force_gc_and_report()}
 
     if mode == "snapshot":
         if self._memory_profiler is None:
-            return {
-                "memory_stats": {"error": "Memory profiling not enabled"},
-                "hint": "Set memory_profiling.enabled=true in daemon.yml",
-            }
+            return _profiler_disabled()
         self._memory_profiler.update_last_snapshot()
         return {"memory_stats": self._memory_profiler.get_current_stats()}
 
     if mode == "objects":
         if self._memory_profiler is None:
-            return {
-                "memory_stats": {"error": "Memory profiling not enabled"},
-                "hint": "Set memory_profiling.enabled=true in daemon.yml",
-            }
+            return _profiler_disabled()
         return {"memory_stats": {"object_counts": self._memory_profiler.get_object_counts()}}
 
     if mode == "compare":
         if self._memory_profiler is None:
-            return {
-                "memory_stats": {"error": "Memory profiling not enabled"},
-                "hint": "Set memory_profiling.enabled=true in daemon.yml",
-            }
+            return _profiler_disabled()
         try:
             return {"memory_stats": self._memory_profiler.compare_snapshots()}
         except ValueError as e:
