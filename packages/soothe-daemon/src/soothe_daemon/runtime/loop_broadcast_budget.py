@@ -51,11 +51,12 @@ class LoopBroadcastBudget:
         finally:
             sem.release()
 
-    def drop_loop(self, loop_id: str) -> None:
+    async def drop_loop(self, loop_id: str) -> None:
         """Drop cached semaphore state when a loop is garbage-collected."""
         key = str(loop_id or "").strip()
         if key:
-            self._semaphores.pop(key, None)
+            async with self._guard:
+                self._semaphores.pop(key, None)
 
 
 __all__ = ["LoopBroadcastBudget"]

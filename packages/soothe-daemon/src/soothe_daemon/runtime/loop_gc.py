@@ -26,7 +26,7 @@ async def _cancel_and_detach_loop(daemon: Any, loop_id: str) -> None:
     await daemon._loop_input_dispatcher.cleanup_loop(loop_id)
     budget = getattr(daemon, "_loop_broadcast_budget", None)
     if budget is not None:
-        budget.drop_loop(loop_id)
+        await budget.drop_loop(loop_id)
     daemon._thread_registry.cleanup_loop(loop_id)
 
 

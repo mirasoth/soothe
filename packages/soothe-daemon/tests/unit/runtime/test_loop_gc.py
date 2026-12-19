@@ -38,6 +38,7 @@ async def test_purge_reclaims_running_zombie() -> None:
     daemon._query_engine.cancel_loop = AsyncMock()
     daemon._session_manager._sessions = {}
     daemon._loop_input_dispatcher.cleanup_loop = AsyncMock()
+    daemon._loop_broadcast_budget.drop_loop = AsyncMock()
     daemon._thread_registry.cleanup_loop.return_value = []
     daemon._runner = None
     daemon._persistence_manager.purge_loop_execution_data = AsyncMock()
@@ -47,6 +48,7 @@ async def test_purge_reclaims_running_zombie() -> None:
     }
     ok = await purge_loop_execution_data(daemon, "loop-zombie", metadata)
     assert ok is True
+    daemon._loop_broadcast_budget.drop_loop.assert_awaited_once_with("loop-zombie")
     daemon._persistence_manager.purge_loop_execution_data.assert_awaited_once_with("loop-zombie")
 
 
@@ -56,6 +58,7 @@ async def test_purge_ephemeral_loop_calls_cleanup() -> None:
     daemon._query_engine.cancel_loop = AsyncMock()
     daemon._session_manager._sessions = {}
     daemon._loop_input_dispatcher.cleanup_loop = AsyncMock()
+    daemon._loop_broadcast_budget.drop_loop = AsyncMock()
     daemon._thread_registry.cleanup_loop.return_value = []
     daemon._runner = None
     daemon._persistence_manager.purge_loop_execution_data = AsyncMock()

@@ -46,3 +46,17 @@ async def test_budget_isolates_loops() -> None:
     async with budget.slot("loop-a"):
         async with budget.slot("loop-b"):
             pass
+
+
+@pytest.mark.asyncio
+async def test_drop_loop_waits_for_the_creation_guard() -> None:
+    budget = LoopBroadcastBudget(max_in_flight_per_loop=1)
+    await budget._semaphore_for("loop-a")
+
+    async with budget._guard:
+        drop = asyncio.create_task(budget.drop_loop("loop-a"))
+        await asyncio.sleep(0.05)
+        assert not drop.done()
+
+    await asyncio.wait_for(drop, timeout=1.0)
+    assert budget._semaphores == {}
