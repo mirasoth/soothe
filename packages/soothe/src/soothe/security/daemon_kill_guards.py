@@ -13,6 +13,8 @@ from soothe.config import SOOTHE_HOME
 PRODUCTION_DAEMON_WS_PORT = 8765
 
 _installed = False
+# The hook is registered once; a later host install binds its configured port.
+_current_port = PRODUCTION_DAEMON_WS_PORT
 
 
 def _soothed_pid_from_pidfile() -> int | None:
@@ -81,10 +83,11 @@ def ensure_daemon_kill_guards_installed(*, port: int = PRODUCTION_DAEMON_WS_PORT
     Args:
         port: Configured WebSocket port of the live daemon.
     """
-    global _installed
+    global _installed, _current_port
+    _current_port = port
     if _installed:
         return
-    register_protected_kill_hook(lambda pid: daemon_protected_kill_refusal(pid, port=port))
+    register_protected_kill_hook(lambda pid: daemon_protected_kill_refusal(pid, port=_current_port))
     _installed = True
 
 
