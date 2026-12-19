@@ -126,9 +126,30 @@ _HANDSHAKE_EXEMPT_TYPES = frozenset({"connection_init", "ping", "pong"})
 _ENVELOPE_TYPES = frozenset({"request", "notification", "subscribe", "unsubscribe"})
 
 # Method-name → handler method name for envelope dispatch (RFC-450 §5/§9). The
-# daemon accepts protocol-1 envelopes only; the five method names below map to
-# handlers whose internal names predate the envelope method naming. All other
-# methods (`loop_list`, `job_create`, …) map to `_handle_<method>`.
+# daemon accepts protocol-1 envelopes only; the entries below map to handlers
+# whose internal names predate the envelope method naming, plus the retired job
+# RPCs that share one rejection handler. All other methods (`loop_list`,
+# `job_create`, …) map to `_handle_<method>`.
+_REMOVED_JOB_RPC_MESSAGES: dict[str, str] = {
+    "job_status": (
+        "Job status query requires the legacy AutopilotService DAG "
+        "path, which has been removed. Query the loop returned by "
+        "job_create via loop_get / loop_state_get instead."
+    ),
+    "job_pause": (
+        "Job pause requires the legacy AutopilotService DAG path, which has been removed."
+    ),
+    "job_resume": (
+        "Job resume requires the legacy AutopilotService DAG path, which has been removed."
+    ),
+    "job_cancel": (
+        "Job cancel requires the legacy AutopilotService DAG path, which has been removed."
+    ),
+    "job_dag": (
+        "Job DAG snapshot requires the legacy AutopilotService DAG path, which has been removed."
+    ),
+}
+
 _METHOD_TO_HANDLER: dict[str, str] = {
     # notification methods
     "slash_command": "_handle_command",
@@ -137,6 +158,7 @@ _METHOD_TO_HANDLER: dict[str, str] = {
     "loop_events": "_handle_loop_subscribe",
     # request methods
     "rpc_command": "_handle_command_request",
+    **{name: "_reject_removed_job_rpc" for name in _REMOVED_JOB_RPC_MESSAGES},
 }
 
 
@@ -294,6 +316,37 @@ def _coerce_loop_input_text(content: Any) -> str | None:
                     return s
         return None
     return None
+
+
+@dataclasses.dataclass(frozen=True)
+class _LoopWorkspaceResolution:
+    """Resolved workspace fields for a freshly created loop."""
+
+    client_workspace: str | None
+    effective_workspace: Any
+    user: str | None
+    client_workspace_id: str | None
+    host_root: str | None
+    container_root: str | None
+
+    def metadata(self, *, is_ephemeral: bool = False) -> dict[str, Any]:
+        """Return the loop metadata updates shared by both creation paths."""
+        updates: dict[str, Any] = {
+            "is_ephemeral": is_ephemeral,
+            "current_workspace": str(self.effective_workspace),
+        }
+        if self.client_workspace is not None:
+            updates["client_workspace"] = self.client_workspace
+        if self.user is not None:
+            updates["user_id"] = self.user
+        if self.client_workspace_id is not None:
+            updates["client_workspace_id"] = self.client_workspace_id
+        if self.host_root is not None:
+            updates["workspace_mapping"] = {
+                "host_root": self.host_root,
+                "container_root": self.container_root,
+            }
+        return updates
 
 
 class MessageRouter:
@@ -1933,41 +1986,33 @@ class MessageRouter:
             {"loop_id": loop_id, "success": True},
         )
 
-    async def _handle_loop_new(self, client_id: str, msg: dict[str, Any]) -> None:
-        """Handle loop_new RPC request.
+    async def _resolve_new_loop_workspace(
+        self,
+        client_id: str,
+        msg: dict[str, Any],
+        loop_id: str,
+        request_id: str | None,
+    ) -> _LoopWorkspaceResolution | None:
+        """Validate and resolve workspace fields for a fresh loop.
 
-        Create fresh loop with new loop_id for new query/conversation. If the client
-        provides a `workspace` field (e.g., user's CWD), validate it and record it
-        as the loop's filesystem workspace. If client provides `user` field, store
-        for workspace isolation (per-user workspace under `$SOOTHE_HOME/data/workspaces/`).
-
-        Args:
-            client_id: Client connection identifier.
-            msg: Request message; may contain optional `workspace` and `user` fields.
+        Sends the workspace-resolution error envelope and returns `None` when
+        the request must be rejected.
         """
         from soothe.workspace import (
+            resolve_daemon_workspace,
             resolve_loop_workspace,
             translate_client_path_to_container,
             validate_client_workspace,
         )
-        from uuid_utils import uuid7
 
         d = self._daemon
-        request_id = msg.get("request_id")
-        is_ephemeral = bool(msg.get("is_ephemeral", False))
-
         mount = d._config.workspace_mount
         host_root = mount.host_root if mount and mount.is_configured else None
         container_root = mount.container_root if mount and mount.is_configured else None
 
-        # Generate new loop_id
-        loop_id = str(uuid7())
-
-        # Workspace sync is a host-side capability driven through
-        # TurnScopedWorkspaces; the daemon does not wire it.
+        # Workspace sync is a host-side capability; the daemon does not wire it.
         raw_workspace = msg.get("client_workspace") or msg.get("workspace")
         sync_source = msg.get("workspace_sync_source")
-
         if isinstance(sync_source, str) and sync_source.strip():
             await d._send_client_message(
                 client_id,
@@ -1977,7 +2022,7 @@ class MessageRouter:
                     request_id=request_id,
                 ),
             )
-            return
+            return None
         if isinstance(raw_workspace, str) and "://" in raw_workspace:
             scheme = raw_workspace.split("://", 1)[0].lower()
             await d._send_client_message(
@@ -1988,13 +2033,9 @@ class MessageRouter:
                     request_id=request_id,
                 ),
             )
-            return
+            return None
 
-        # --- Resolve effective workspace ---
         client_workspace: str | None = None
-        user: str | None = None
-        client_workspace_id: str | None = None
-        # Existing local-path resolution (RFC-621)
         if isinstance(raw_workspace, str) and raw_workspace.strip():
             try:
                 resolved = validate_client_workspace(raw_workspace)
@@ -2037,13 +2078,13 @@ class MessageRouter:
                         resolved,
                     )
 
-        # Extract user identity for workspace isolation
-        user = None
+        user: str | None = None
         raw_user = msg.get("user_id") or msg.get("user")
         if isinstance(raw_user, str) and raw_user.strip():
             user = raw_user.strip()
             logger.info("[loop_new] Loop %s user identity: %s", loop_id, user)
 
+        client_workspace_id: str | None = None
         raw_client_ws_id = msg.get("client_workspace_id")
         if isinstance(raw_client_ws_id, str) and raw_client_ws_id.strip():
             client_workspace_id = raw_client_ws_id.strip()
@@ -2081,15 +2122,49 @@ class MessageRouter:
                         request_id=request_id,
                     ),
                 )
-                return
+                return None
             logger.warning(
                 "[loop_new] Loop %s workspace resolution failed (%s); using daemon workspace",
                 loop_id,
                 e,
             )
-            from soothe.workspace import resolve_daemon_workspace
-
             effective_workspace = resolve_daemon_workspace()
+
+        return _LoopWorkspaceResolution(
+            client_workspace=client_workspace,
+            effective_workspace=effective_workspace,
+            user=user,
+            client_workspace_id=client_workspace_id,
+            host_root=host_root,
+            container_root=container_root,
+        )
+
+    async def _handle_loop_new(self, client_id: str, msg: dict[str, Any]) -> None:
+        """Handle loop_new RPC request.
+
+        Create fresh loop with new loop_id for new query/conversation. If the client
+        provides a `workspace` field (e.g., user's CWD), validate it and record it
+        as the loop's filesystem workspace. If client provides `user` field, store
+        for workspace isolation (per-user workspace under `$SOOTHE_HOME/data/workspaces/`).
+
+        Args:
+            client_id: Client connection identifier.
+            msg: Request message; may contain optional `workspace` and `user` fields.
+        """
+        from uuid_utils import uuid7
+
+        d = self._daemon
+        request_id = msg.get("request_id")
+        is_ephemeral = bool(msg.get("is_ephemeral", False))
+
+        loop_id = str(uuid7())
+        resolution = await self._resolve_new_loop_workspace(client_id, msg, loop_id, request_id)
+        if resolution is None:
+            return
+        client_workspace = resolution.client_workspace
+        effective_workspace = resolution.effective_workspace
+        host_root = resolution.host_root
+        container_root = resolution.container_root
 
         # Create loop directory (still needed for goals/ and working_memory/ subdirs)
         loop_dir = PersistenceDirectoryManager.get_loop_directory(loop_id)
@@ -2104,21 +2179,7 @@ class MessageRouter:
 
         # last_message_at is populated on first counter increment, not at creation,
         # so empty-loop GC can detect bootstrap-only loops via COALESCE(last_message_at, created_at).
-        meta_updates: dict[str, Any] = {
-            "is_ephemeral": is_ephemeral,
-            "current_workspace": str(effective_workspace),
-        }
-        if client_workspace is not None:
-            meta_updates["client_workspace"] = client_workspace
-        if user is not None:
-            meta_updates["user_id"] = user
-        if client_workspace_id is not None:
-            meta_updates["client_workspace_id"] = client_workspace_id
-        if host_root is not None:
-            meta_updates["workspace_mapping"] = {
-                "host_root": host_root,
-                "container_root": container_root,
-            }
+        meta_updates = resolution.metadata(is_ephemeral=is_ephemeral)
         await d._persistence_manager.update_loop_metadata(loop_id, **meta_updates)
 
         logger.info(
@@ -2915,7 +2976,7 @@ class MessageRouter:
             client_id,
             goal_text=goal_text.strip(),
             rail_id=rail_id.strip(),
-            workspace=msg.get("workspace"),
+            msg=msg,
             request_id=request_id,
         )
 
@@ -2925,7 +2986,7 @@ class MessageRouter:
         *,
         goal_text: str,
         rail_id: str,
-        workspace: Any,
+        msg: dict[str, Any],
         request_id: str | None,
     ) -> None:
         """Forward a rail-scoped goal through the normal loop submission path.
@@ -2940,42 +3001,16 @@ class MessageRouter:
             client_id: Client connection identifier.
             goal_text: Stripped goal description.
             rail_id: Builtin rail id to bind.
-            workspace: Optional raw client workspace hint.
+            msg: Original request message carrying optional workspace fields.
             request_id: RPC correlation id for the response.
         """
         d = self._daemon
         from uuid_utils import uuid7
 
         loop_id = str(uuid7())
-
-        # Resolve workspace (same logic as _handle_loop_new, simplified).
-        client_workspace: str | None = None
-        if isinstance(workspace, str) and workspace.strip():
-            try:
-                from soothe.workspace import validate_client_workspace
-
-                resolved = validate_client_workspace(workspace.strip())
-                if resolved.exists():
-                    client_workspace = str(resolved)
-            except (ValueError, OSError):
-                pass
-
-        # Create the loop via the persistence manager (mirrors _handle_loop_new).
-        from soothe.workspace import resolve_loop_workspace
-
-        try:
-            effective_workspace = resolve_loop_workspace(
-                loop_id=loop_id,
-                client_workspace=client_workspace,
-            )
-        except ValueError:
-            from soothe.workspace import resolve_daemon_workspace
-
-            effective_workspace = resolve_daemon_workspace()
-
-        from soothe.sloop.checkpoints.directory_manager import (
-            PersistenceDirectoryManager,
-        )
+        resolution = await self._resolve_new_loop_workspace(client_id, msg, loop_id, request_id)
+        if resolution is None:
+            return
 
         loop_dir = PersistenceDirectoryManager.get_loop_directory(loop_id)
         loop_dir.mkdir(parents=True, exist_ok=True)
@@ -2985,11 +3020,7 @@ class MessageRouter:
             current_thread_id="",
             status="created",
         )
-        await d._persistence_manager.update_loop_metadata(
-            loop_id,
-            current_workspace=str(effective_workspace),
-            **({"client_workspace": client_workspace} if client_workspace else {}),
-        )
+        await d._persistence_manager.update_loop_metadata(loop_id, **resolution.metadata())
 
         # Subscribe the client to the new loop so it receives stream events.
         await d._session_manager.subscribe_loop(
@@ -3033,19 +3064,8 @@ class MessageRouter:
             goal_text[:50],
         )
 
-    async def _handle_job_status(self, client_id: str, msg: dict[str, Any]) -> None:
-        """Handle job_status RPC request.
-
-        The AutopilotService-backed DAG status path was removed with the
-        autopilot dependency. This handler now returns a service-unavailable
-        error; job state should be queried via the loop-native RPCs
-        (`loop_get` / `loop_state_get`) on the loop id returned by
-        `job_create`.
-
-        Args:
-            client_id: Client connection identifier.
-            msg: Request with job_id (required), request_id.
-        """
+    async def _reject_removed_job_rpc(self, client_id: str, msg: dict[str, Any]) -> None:
+        """Reject a retired job RPC with its original service-unavailable text."""
         d = self._daemon
         request_id = msg.get("request_id")
         job_id = msg.get("job_id")
@@ -3065,146 +3085,7 @@ class MessageRouter:
             client_id,
             build_error_response(
                 ErrorCode.AUTOPILOT_NOT_READY,
-                "Job status query requires the legacy AutopilotService DAG "
-                "path, which has been removed. Query the loop returned by "
-                "job_create via loop_get / loop_state_get instead.",
-                request_id=request_id,
-            ),
-        )
-
-    async def _handle_job_pause(self, client_id: str, msg: dict[str, Any]) -> None:
-        """Handle job_pause RPC request.
-
-        The AutopilotService-backed pause path was removed with the autopilot
-        dependency. Returns a service-unavailable error.
-
-        Args:
-            client_id: Client connection identifier.
-            msg: Request with job_id (required), request_id.
-        """
-        d = self._daemon
-        request_id = msg.get("request_id")
-        job_id = msg.get("job_id")
-
-        if not isinstance(job_id, str) or not job_id.strip():
-            await d._send_client_message(
-                client_id,
-                build_error_response(
-                    ErrorCode.INVALID_REQUEST,
-                    "job_id is required",
-                    request_id=request_id,
-                ),
-            )
-            return
-
-        await d._send_client_message(
-            client_id,
-            build_error_response(
-                ErrorCode.AUTOPILOT_NOT_READY,
-                "Job pause requires the legacy AutopilotService DAG path, which has been removed.",
-                request_id=request_id,
-            ),
-        )
-
-    async def _handle_job_resume(self, client_id: str, msg: dict[str, Any]) -> None:
-        """Handle job_resume RPC request.
-
-        The AutopilotService-backed resume path was removed with the autopilot
-        dependency. Returns a service-unavailable error.
-
-        Args:
-            client_id: Client connection identifier.
-            msg: Request with job_id (required), request_id.
-        """
-        d = self._daemon
-        request_id = msg.get("request_id")
-        job_id = msg.get("job_id")
-
-        if not isinstance(job_id, str) or not job_id.strip():
-            await d._send_client_message(
-                client_id,
-                build_error_response(
-                    ErrorCode.INVALID_REQUEST,
-                    "job_id is required",
-                    request_id=request_id,
-                ),
-            )
-            return
-
-        await d._send_client_message(
-            client_id,
-            build_error_response(
-                ErrorCode.AUTOPILOT_NOT_READY,
-                "Job resume requires the legacy AutopilotService DAG path, which has been removed.",
-                request_id=request_id,
-            ),
-        )
-
-    async def _handle_job_cancel(self, client_id: str, msg: dict[str, Any]) -> None:
-        """Handle job_cancel RPC request.
-
-        The AutopilotService-backed cancel path was removed with the autopilot
-        dependency. Returns a service-unavailable error.
-
-        Args:
-            client_id: Client connection identifier.
-            msg: Request with job_id (required), request_id.
-        """
-        d = self._daemon
-        request_id = msg.get("request_id")
-        job_id = msg.get("job_id")
-
-        if not isinstance(job_id, str) or not job_id.strip():
-            await d._send_client_message(
-                client_id,
-                build_error_response(
-                    ErrorCode.INVALID_REQUEST,
-                    "job_id is required",
-                    request_id=request_id,
-                ),
-            )
-            return
-
-        await d._send_client_message(
-            client_id,
-            build_error_response(
-                ErrorCode.AUTOPILOT_NOT_READY,
-                "Job cancel requires the legacy AutopilotService DAG path, which has been removed.",
-                request_id=request_id,
-            ),
-        )
-
-    async def _handle_job_dag(self, client_id: str, msg: dict[str, Any]) -> None:
-        """Handle job_dag RPC request.
-
-        The AutopilotService-backed DAG snapshot path was removed with the
-        autopilot dependency. Returns a service-unavailable error.
-
-        Args:
-            client_id: Client connection identifier.
-            msg: Request with job_id (required), request_id.
-        """
-        d = self._daemon
-        request_id = msg.get("request_id")
-        job_id = msg.get("job_id")
-
-        if not isinstance(job_id, str) or not job_id.strip():
-            await d._send_client_message(
-                client_id,
-                build_error_response(
-                    ErrorCode.INVALID_REQUEST,
-                    "job_id is required",
-                    request_id=request_id,
-                ),
-            )
-            return
-
-        await d._send_client_message(
-            client_id,
-            build_error_response(
-                ErrorCode.AUTOPILOT_NOT_READY,
-                "Job DAG snapshot requires the legacy AutopilotService DAG "
-                "path, which has been removed.",
+                _REMOVED_JOB_RPC_MESSAGES[str(msg.get("type"))],
                 request_id=request_id,
             ),
         )
