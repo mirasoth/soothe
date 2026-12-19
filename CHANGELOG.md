@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dedup eval continuation proposals against existing action steps and window hard-trigger audit evidence to the latest round, so a stale signal cannot force an audit at every boundary.
 - Unregister query tasks aborted by a pre-start cancel, so the daemon no longer reports a finished turn as active or counts it against the concurrency limit.
 - Keep a superseded turn's teardown from clearing the successor's finalizing marker and broadcast generation, so turn ids stay stamped and the next admit waits for the prior terminals.
+- Fix rail worktree verbs failing with a recursion error when worktrees are enabled.
+- Reject run ids containing `..` when opening synced workspaces, matching the sync backend's path validation.
+- Exclude escaping symlinks found by workspace scans from checkpoints instead of committing them as dirty files.
+- Honor the daemon's configured WebSocket port in kill protection even when guards were installed earlier.
+- Stop headless CLI tool-result messages from consuming dedup ids and pending tool calls.
 
 ### Removed
 
