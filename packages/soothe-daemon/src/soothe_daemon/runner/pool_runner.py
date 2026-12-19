@@ -1739,6 +1739,7 @@ class ProcessPool:
             self._workers_by_loop_id.pop(loop_id, None)
             self._pending_responses.pop(worker.current_request_id or "", None)
             self._stream_drop_counts.pop(worker.current_request_id or "", None)
+            await self._notify_worker_slot_available()
             return
 
         logger.warning(
@@ -1804,6 +1805,7 @@ class ProcessPool:
         self._workers_by_loop_id.pop(loop_id, None)
         self._pending_responses.pop(worker.current_request_id or "", None)
         self._stream_drop_counts.pop(worker.current_request_id or "", None)
+        await self._notify_worker_slot_available()
 
         logger.info("Worker %s force terminated", worker_id)
 
@@ -1898,6 +1900,20 @@ class ProcessPool:
         logger.info("ProcessPool: shutting down %d workers", len(self._workers))
 
         loop = asyncio.get_event_loop()
+
+        # Signal cooperative cancel on any worker mid-request so the in-flight
+        # stream unwinds as a cancelled terminal instead of a stream error.
+        for worker in self._workers.values():
+            if worker.is_alive() and worker.current_request_id is not None:
+                if not worker.cancel_event.is_set():
+                    worker.cancel_event.set()
+                    logger.info(
+                        "ProcessPool: cooperative cancel on shutdown for worker %s "
+                        "(loop_id=%s, request_id=%s)",
+                        worker.worker_id,
+                        worker.current_loop_id,
+                        worker.current_request_id,
+                    )
 
         # Send shutdown sentinel to all workers
         for worker in self._workers.values():
