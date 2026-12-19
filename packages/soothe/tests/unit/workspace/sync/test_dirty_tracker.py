@@ -171,6 +171,22 @@ class TestDirtyTracker:
         await tracker.stop()
 
     @pytest.mark.asyncio
+    async def test_scan_detected_escaping_symlink_is_rejected(
+        self, tracker: DirtyTracker, workspace_dir: Path, tmp_path: Path
+    ) -> None:
+        """Stat-scan discoveries get the same rejected status as mark_dirty()."""
+        external = tmp_path / "secret.txt"
+        external.write_text("secret")
+        tracker.start()
+        os.symlink(external, workspace_dir / "input" / "evil.txt")
+        tracker.scan_now()
+
+        assert tracker.dirty_files["input/evil.txt"].status == "rejected_symlink"
+        assert "input/evil.txt" not in tracker.get_dirty()
+        assert "input/evil.txt" in tracker.get_rejected()
+        await tracker.stop()
+
+    @pytest.mark.asyncio
     async def test_internal_symlink_is_allowed(
         self, tracker: DirtyTracker, workspace_dir: Path
     ) -> None:

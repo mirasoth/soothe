@@ -305,6 +305,25 @@ class DirtyTracker:
         """Scan the workspace synchronously and diff against the baseline."""
         self._diff(self._scan_workspace())
 
+    def _is_rejected_symlink(self, relative_path: str) -> bool:
+        """Return whether a scanned path is an escaping symlink, logging the rejection.
+
+        Args:
+            relative_path: Workspace-relative path from the snapshot.
+
+        Returns:
+            `True` when the path is a symlink whose target escapes the root.
+        """
+        full_path = self._root / relative_path
+        try:
+            st = os.lstat(full_path)
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode) and _is_symlink_escaping(full_path, self._root):
+            logger.warning("Rejecting escaping symlink: %s", relative_path)
+            return True
+        return False
+
     def _diff(self, current: dict[str, tuple[float, int]]) -> None:
         """Diff a workspace snapshot against the baseline and update dirty state.
 
@@ -316,14 +335,20 @@ class DirtyTracker:
         for path, (mtime, size) in current.items():
             prev = self._baseline.get(path)
             if prev is None or prev != (mtime, size):
+                status = "rejected_symlink" if self._is_rejected_symlink(path) else "dirty"
                 if path not in self._dirty_files:
                     kind = FileEventKind.CREATE if prev is None else FileEventKind.MODIFY
-                    self._dirty_files[path] = FileEvent(kind=kind, mtime=mtime, size=size)
+                    self._dirty_files[path] = FileEvent(
+                        kind=kind, mtime=mtime, size=size, status=status
+                    )
                     changed = True
                 else:
                     event = self._dirty_files[path]
                     event.mtime = mtime
                     event.size = size
+                    if event.status != status:
+                        event.status = status
+                        changed = True
 
         for path in self._baseline:
             if path not in current and path not in self._deleted_files:

@@ -8,12 +8,12 @@ process never resets manifest state.
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from soothe.workspace.sync.dirty_tracker import DirtyTracker
+from soothe.workspace.sync.paths import validate_path_component
 from soothe.workspace.sync.reserved import merge_watched_subdirs
 from soothe.workspace.sync.workspace import Workspace
 
@@ -23,10 +23,6 @@ if TYPE_CHECKING:
     from soothe.workspace.sync.workspace_sync import Manifest, WorkspaceSyncBackend
 
 logger = logging.getLogger(__name__)
-
-# Run IDs double as workspace directory names, so they must be one safe
-# path component.
-_RUN_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$")
 
 
 class WorkspaceManager:
@@ -73,11 +69,10 @@ class WorkspaceManager:
             The workspace root path.
 
         Raises:
-            ValueError: When the run id is not a single safe path
-                component.
+            ValueError: When the run id is not a valid single path
+                component (same rule the sync backend enforces).
         """
-        if not _RUN_ID_RE.match(run_id):
-            raise ValueError(f"run id {run_id!r} must be a single safe path component")
+        validate_path_component(run_id, name="run_id")
         return self._workspaces_root / run_id
 
     def _create_workspace_dirs(self, run_id: str) -> Path:

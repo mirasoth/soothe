@@ -108,6 +108,28 @@ class TestWorkspaceManager:
         )
         await ws.close()
 
+    async def test_open_rejects_run_id_with_traversal_sequence(
+        self, manager: WorkspaceManager
+    ) -> None:
+        """The path-component owner rejects `..` inside otherwise safe run ids."""
+        with pytest.raises(ValueError, match="run_id"):
+            await manager.open("a..b")
+        assert manager.get("a..b") is None
+        assert not (manager.workspaces_root / "a..b").exists()
+
+    def test_workspace_root_rejects_run_id_with_traversal_sequence(
+        self, manager: WorkspaceManager
+    ) -> None:
+        """`a..b` is rejected at the run-id → directory mapping too."""
+        with pytest.raises(ValueError, match="run_id"):
+            manager._workspace_root("a..b")
+
+    async def test_open_accepts_leading_dot_run_id(self, manager: WorkspaceManager) -> None:
+        """The shared validator admits `.hidden`, matching the backend's rules."""
+        ws = await manager.open(".hidden")
+        assert ws.root.name == ".hidden"
+        await ws.close()
+
     async def test_open_with_unsafe_watched_subdirs_fails_loud(self, tmp_path: Path) -> None:
         """Unsafe watched subdir entries raise at construction (bad config fails fast)."""
         with pytest.raises(ValueError, match="unsafe watched subdir"):

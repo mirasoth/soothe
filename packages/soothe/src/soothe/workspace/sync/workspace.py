@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from soothe.workspace.sync.dirty_tracker import DirtyTracker
 from soothe.workspace.sync.paths import validate_relative_path
-from soothe.workspace.sync.reserved import ENGINE_SKIP_PREFIXES
+from soothe.workspace.sync.reserved import DEFAULT_WATCHED_SUBDIRS, ENGINE_SKIP_PREFIXES
 from soothe.workspace.sync.streaming import iter_content_chunks, put_content_file_from_file
 from soothe.workspace.sync.workspace_sync import Manifest, ManifestEntry
 
@@ -230,7 +230,7 @@ class Workspace:
         """
         keep = set(remote_rel_paths)
         keep.update(protected)
-        keep_roots = {"input", "working", "output", ".soothe"}
+        keep_roots = {*DEFAULT_WATCHED_SUBDIRS, ".soothe"}
         # Configured watched subtrees (e.g. "deliverables") are engine-managed
         # roots too — an empty one must survive reconcile pruning.
         watched = getattr(self._dirty_tracker, "watched_subdirs", None)
