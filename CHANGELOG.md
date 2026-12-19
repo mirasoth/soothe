@@ -9,44 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Record fine-grained goal and step status changes in the Context Engine as they happen, so step retries, tool-budget exhaustion and clarification pauses survive a restart.
-- Give steps parked behind a clarification an explicit paused presentation: `StepExecution` carries `paused`/`pause_interrupt_id`, the display binder flips a step-origin pending question onto the step card as a `paused` phase, and the daemon reconciler maps parked running cards to paused while the clarification is pending.
-- Support closing a clarification-parked goal boundary in place on the answer turn (`LoopCardLedger.rewrite_last_boundary` merges the two card segments with per-step id remapping), so one real goal keeps exactly one boundary.
-- Assign stable stored directive ids to human clarification answers at write time, and keep the eval parent's `coverage_verdict` execution on the StepDAG across the `decomposed` transition, so audit rounds can see prior verdicts and what they spawned.
-- Let the coverage verdict declare `derived_from_step_ids` backlinks; commit them on continuation steps and render them in the audit envelope.
-- Run Soothe from environment variables alone: `SOOTHE_MODEL` / `SOOTHE_MODEL_*` role models, `SOOTHE_EMBEDDING_MODEL` + `SOOTHE_EMBEDDING_DIMENSIONS`, `SOOTHE_PROVIDER_<NAME>__*` providers, and an explicitly enabled `TYPESAFE_*` classifier backend are synthesized when no YAML config supplies them. YAML still wins — an env key is ignored, and logged, when the YAML defines the matching block.
-- Fail config load when an explicitly configured router role names a provider that is not configured, instead of silently falling back to litellm defaults (`SOOTHE_ALLOW_IMPLICIT_PROVIDER=1` opts out); `soothed doctor` now reports unresolved role/embedding references and the classifier backend state.
-
-### Fixed
-
-- Bind a hot-swapped clarification mode to the live goal's thread instead of an empty thread id.
-- Make the rail feedback gates read the same acceptance latch on every dispatch layer (rail state or goal maturity).
-- Classify `non_standard` tool blocks as actionable in the client stream filter so tool calls wrapped that way are no longer dropped.
-- Mark a gate-proposed clarification with a dedicated flag so the deferred-event reason can no longer carry an out-of-taxonomy kind on legacy checkpoints.
-- Treat autopilot retry placeholders as non-answers when replaying prior clarification Q&A, so a retry sentinel can no longer be replayed as a real answer or skip a coverage gate.
-- Accept `retry` as a clarification answer source so checkpointed autopilot retry answers deserialize instead of failing.
-- Pass the auto-confirm proposal (answer, confidence, timeout) through to the clarification card so a client can start its confirm window.
-- Preserve a clarification ticket's step and goal tags across a consume rollback so a failed parse can no longer drop the answer's dispatch target.
-- Restore a checkpointed clarification queue verbatim instead of applying new-entry duplicate suppression to restored entries.
-- Classify a step's clarification pause from its own captured question only, so a sibling's pending answer no longer parks completed steps as permanently active.
-- Scope the clarification resume payload, resume marker, thread reuse and prior duration to the answered ticket's owner step, and hold steps with unanswered questions out of wave dispatch.
-- Suppress a duplicate clarification ticket for the same step and identical question instead of stacking a second ticket.
-- Persist paused step segments as progress, not failure, with segment-local durations.
-- Close the clarification-parked goal segment in place on the answer turn, keeping the original goal text instead of recording the answer as a new goal.
-- Persist finished step outcomes when a wave parks for a clarification, so the resumed wave does not re-run completed sibling steps.
-- Append clarification history to the graph channel so resume turns no longer clobber prior answers or renumber directive ids mid-goal.
-- Retain the directive id high-water mark across history trimming so a retired id is never reused.
-- Replay the prior human answer for an execute question already answered, instead of parking the step and re-asking.
-- Dedup eval continuation proposals against existing action steps so the same scope cannot re-enter under a reworded title.
-- Window hard-trigger audit evidence to the latest audit round and consume spent monitor signals, so a stale exit cannot force an audit at every boundary.
+- Run Soothe without a YAML config through `SOOTHE_MODEL`/`SOOTHE_MODEL_*`, `SOOTHE_EMBEDDING_*`, `SOOTHE_PROVIDER_<NAME>__*` and `TYPESAFE_*` env keys; YAML still takes precedence and ignored env keys are logged.
+- Record goal and step status changes in the Context Engine as they happen, so retries, tool-budget exhaustion and clarification pauses survive a restart.
+- Show steps waiting on a clarification as `paused` in the TUI, and keep one goal boundary per goal when the answer arrives.
+- Expose coverage-verdict backlinks (`derived_from_step_ids`) in the audit envelope so clients can trace which steps an audit round spawned.
 
 ### Changed
 
+- Reject router roles and embeddings that name an unconfigured provider at config load (`SOOTHE_ALLOW_IMPLICIT_PROVIDER=1` opts out), and report unresolved references in `soothed doctor`.
 - Bound eval-envelope step rows to outcome previews so a one-tool verdict no longer consumes tens of thousands of input tokens.
+
+### Fixed
+
+- Keep clarification answers, paused steps, goal boundaries and directive ids consistent across resumes, restarts and coverage audits, closing the parked goal segment in place with its original goal text.
+- Replay prior human answers, suppress duplicate clarification tickets and preserve finished step outcomes when a wave parks, so a resumed wave does not re-ask or re-run completed steps.
+- Scope clarification resume to the answered step and hold steps with unanswered questions out of wave dispatch.
+- Apply the same workspace validation and user isolation to rail-scoped goals as to new loops, rejecting unsupported workspace schemes and sync sources.
+- Stop process-pool submissions from hanging after a worker is killed, and report cooperative cancellation for in-flight runs during shutdown.
+- Keep cron writes from being lost on shutdown, and make stale-loop reconciliation and stall detection agree on one timestamp parser.
+- Deduplicate WhatsApp bridge messages that arrive without an id, and pause before reconnecting after a normal bridge close.
+- Keep tool calls wrapped in `non_standard` blocks from being dropped by the client stream filter.
+- Pass the auto-confirm proposal (answer, confidence, timeout) through to the clarification card so clients can start their confirm window.
+- Dedup eval continuation proposals against existing action steps and window hard-trigger audit evidence to the latest round, so a stale signal cannot force an audit at every boundary.
 
 ### Removed
 
-- Drop backward-compatibility for pre-upgrade checkpoints: a parked clarification written by an older build no longer resumes cleanly (resume flag, defer kind, sentinel spellings, unnumbered directive history, and the retired `static`/`fallback` answer sources are no longer translated).
+- Drop backward-compatibility for pre-upgrade checkpoints: a parked clarification written by an older build no longer resumes cleanly.
 - Drop the retired `soothe.cognition.intent.classified` wire event from the display pipeline; persisted logs from before its retirement no longer render an intent card.
 
 ## [v1.5.0] - 2026-12-16
