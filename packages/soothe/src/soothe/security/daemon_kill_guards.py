@@ -77,14 +77,19 @@ def daemon_protected_kill_refusal(pid: int, *, port: int = PRODUCTION_DAEMON_WS_
     return None
 
 
-def ensure_daemon_kill_guards_installed(*, port: int = PRODUCTION_DAEMON_WS_PORT) -> None:
+def ensure_daemon_kill_guards_installed(*, port: int | None = None) -> None:
     """Idempotently register host daemon kill guards into nano's hook registry.
 
+    The first install binds the default port; a later call that passes a
+    configured port rebinds the single registered hook. A call without a port
+    never downgrades a configured port back to the default.
+
     Args:
-        port: Configured WebSocket port of the live daemon.
+        port: Configured WebSocket port of the live daemon, when known.
     """
     global _installed, _current_port
-    _current_port = port
+    if port is not None:
+        _current_port = port
     if _installed:
         return
     register_protected_kill_hook(lambda pid: daemon_protected_kill_refusal(pid, port=_current_port))

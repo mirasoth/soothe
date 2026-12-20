@@ -112,6 +112,41 @@ def test_ensure_daemon_kill_guards_installed_updates_effective_port(monkeypatch)
         ensure_daemon_kill_guards_installed()
 
 
+def test_ensure_daemon_kill_guards_installed_keeps_configured_port(
+    monkeypatch,
+) -> None:
+    """A later default-port install must not downgrade the daemon's port."""
+    from soothe_nano.toolkits import shell
+
+    clear_protected_kill_hooks()
+    monkeypatch.setattr("soothe.security.daemon_kill_guards._installed", False)
+    monkeypatch.setattr(
+        "soothe.security.daemon_kill_guards._soothed_pid_from_pidfile",
+        lambda: None,
+    )
+    probed: list[int] = []
+
+    def _listener(port: int) -> int | None:
+        probed.append(port)
+        return 55555 if port == 9999 else None
+
+    monkeypatch.setattr("soothe.security.daemon_kill_guards._pid_listening_on_port", _listener)
+
+    # Real startup order: daemon installs its configured port, then the agent
+    # builder installs without a port.
+    ensure_daemon_kill_guards_installed(port=9999)
+    ensure_daemon_kill_guards_installed()
+    try:
+        assert len(shell._protected_kill_hooks) == 1
+        msg = _protected_kill_refusal(55555)
+        assert msg is not None
+        assert "9999" in msg
+        assert probed == [9999]
+    finally:
+        clear_protected_kill_hooks()
+        monkeypatch.setattr("soothe.security.daemon_kill_guards._installed", False)
+
+
 def test_shell_kill_of_daemon_pid_denied_via_operation_security(monkeypatch) -> None:
     """``run_command: kill <daemon-pid>`` must hit the same host guard as kill_process."""
     from soothe_nano.protocols.operation_security import (

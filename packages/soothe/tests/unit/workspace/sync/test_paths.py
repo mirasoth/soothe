@@ -20,6 +20,7 @@ class TestValidatePathComponent:
             "run-abc-123",
             "abc.def",
             "abc_def",
+            ".hidden",
         ],
     )
     def test_valid_components(self, value: str) -> None:
@@ -38,6 +39,8 @@ class TestValidatePathComponent:
             "abc;def",  # special char
             "../etc/passwd",  # traversal
             "/etc/passwd",  # absolute
+            ".",  # current directory
+            "..",  # parent directory
         ],
     )
     def test_invalid_components(self, value: str) -> None:

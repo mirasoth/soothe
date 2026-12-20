@@ -124,6 +124,13 @@ class TestWorkspaceManager:
         with pytest.raises(ValueError, match="run_id"):
             manager._workspace_root("a..b")
 
+    def test_workspace_root_rejects_current_directory_run_id(
+        self, manager: WorkspaceManager
+    ) -> None:
+        """`.` resolves to the shared root, so it must not open as a run."""
+        with pytest.raises(ValueError, match="run_id"):
+            manager._workspace_root(".")
+
     async def test_open_accepts_leading_dot_run_id(self, manager: WorkspaceManager) -> None:
         """The shared validator admits `.hidden`, matching the backend's rules."""
         ws = await manager.open(".hidden")

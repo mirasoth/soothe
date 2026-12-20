@@ -17,8 +17,9 @@ _MAX_PATH_LENGTH = 4096
 def validate_path_component(component: str, *, name: str) -> str:
     """Validate a single path component (run_id, sha256).
 
-    Rejects empty strings, null bytes, path separators, and characters
-    outside the safe set (alphanumeric + hyphens + underscores + dots).
+    Rejects empty strings, null bytes, path separators, relative path
+    segments (`.` / `..`), and characters outside the safe set (alphanumeric
+    + hyphens + underscores + dots).
 
     Args:
         component: The path component to validate.
@@ -29,12 +30,14 @@ def validate_path_component(component: str, *, name: str) -> str:
 
     Raises:
         ValueError: If the component is empty, contains null bytes,
-            path separators, or disallowed characters.
+            path separators, relative segments, or disallowed characters.
     """
     if not component:
         raise ValueError(f"invalid {name}: empty")
     if "\x00" in component:
         raise ValueError(f"invalid {name}: contains null bytes")
+    if component in {".", ".."}:
+        raise ValueError(f"invalid {name}: must not be a relative path segment: {component!r}")
     if ".." in component:
         raise ValueError(f"invalid {name}: contains path traversal sequence '..': {component!r}")
     if len(component) > 128:
