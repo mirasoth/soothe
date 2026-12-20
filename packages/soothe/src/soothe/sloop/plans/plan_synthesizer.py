@@ -25,12 +25,11 @@ _PLAN_SYNTHESIS_HUMAN_TRIGGER = (
     "Output only the plan document following the template."
 )
 
-# Matches the ``## Plan: <title>`` heading of a plan document (same shape as
+# Matches the `## Plan: <title>` heading of a plan document (same shape as
 # the plan-mode review marker). Used to drop the plan body from refinement
 # evidence so the model is not anchored on the stale draft.
 # Single source: `plans.artifact.PLAN_TITLE_RE` (the extraction path and this
 # evidence-stripping path must agree on what marks a plan document).
-_PLAN_TITLE_LINE_RE = PLAN_TITLE_RE
 
 # Cap the prior plan body fed back during a refinement pass to avoid
 # blowing up the input-token budget on large plans.
@@ -215,7 +214,7 @@ def _project_refinement_evidence(state: Any, config: SootheConfig | None) -> lis
     evidence: list[Any] = []
     for msg in projection.messages:
         text = extract_text_from_message_content(getattr(msg, "content", None))
-        if _PLAN_TITLE_LINE_RE.search(text):
+        if PLAN_TITLE_RE.search(text):
             continue
         evidence.append(msg)
     return evidence

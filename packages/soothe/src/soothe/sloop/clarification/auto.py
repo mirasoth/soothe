@@ -40,9 +40,8 @@ _REASON_TEMPLATES: dict[DeferKind, str] = {
 }
 
 # Sentinel answer for autopilot retry — tells the LLM to try a different
-# action (IG-797: honest sentinel — declares itself NOT an answer). Single
-# source in directive_history; the prior-answer filters recognize it there.
-_RETRY_SENTINEL = VERITAS_RETRY_SENTINEL
+# action (honest sentinel — declares itself NOT an answer). Single source in
+# directive_history; the prior-answer filters recognize it there.
 
 
 class AutoClarificationPolicy:
@@ -357,7 +356,7 @@ class AutoClarificationPolicy:
         """
         n_questions = len(request.questions) or 1
         return ClarificationAnswer(
-            answers=tuple([_RETRY_SENTINEL] * n_questions),
+            answers=tuple([VERITAS_RETRY_SENTINEL] * n_questions),
             source="retry",
             confidence=0.0,
             audit={"reason": "veritas failed; autopilot retry"},

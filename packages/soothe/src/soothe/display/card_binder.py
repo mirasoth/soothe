@@ -20,11 +20,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
+from soothe_nano.core.events import LOOP_CLARIFICATION_REQUESTED
 
 from soothe.display.paused_step import (
     PAUSED_STEP_PHASE,
     PAUSED_STEP_SUMMARY,
-    STEP_PAUSE_EVENT_TYPE,
     paused_step_id_from_event,
 )
 from soothe.display.text_extract import (
@@ -58,7 +58,7 @@ CARD_EVENT_TYPES: frozenset[str] = frozenset(
         STRANGE_LOOP_STEP_STARTED,
         STRANGE_LOOP_STEP_COMPLETED,
         STRANGE_LOOP_STEP_RETRY,
-        STEP_PAUSE_EVENT_TYPE,
+        LOOP_CLARIFICATION_REQUESTED,
     }
 )
 

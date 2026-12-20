@@ -40,7 +40,6 @@ from soothe.sloop.clarification.directive_history import (
 from soothe.sloop.clarification.gate_kinds import (
     METADATA_AUTO_ANSWER,
     METADATA_AUTO_CONFIDENCE,
-    MODE_AUTO_CONFIRM,
     AskUserResumeMarker,
     VeritasProposal,
     classify_gate,
@@ -59,7 +58,6 @@ from soothe.sloop.middleware.observability import stream_observability_event
 from soothe.sloop.utils.config_keys import (
     SOOTHE_ASK_USER_RESUME_KEY,
     SOOTHE_VERITAS_LOOP_ID_KEY,
-    SOOTHE_VERITAS_LOOP_VIEW_KEY,
     read_veritas_loop_view,
 )
 from soothe.subagents.veritas.schemas import VeritasAnswerSchema
@@ -68,18 +66,10 @@ from soothe.utils.text import truncate_text
 logger = logging.getLogger(__name__)
 
 _ASK_USER_TOOL = "ask_user"
-GATE_KIND_AUTO_CONFIRM = MODE_AUTO_CONFIRM
-
-# Configurable key the executor writes the per-step LoopStateView under.
-_LOOP_VIEW_KEY = SOOTHE_VERITAS_LOOP_VIEW_KEY
-_LOOP_ID_KEY = SOOTHE_VERITAS_LOOP_ID_KEY
 
 # Honest sentinels — they declare themselves NOT answers, so the agent never
-# mistakes them for one (IG-797 closure invariant). Single source in
-# directive_history; the prior-answer filters recognize the same constants.
-_BYPASS_SENTINEL = BYPASS_SENTINEL
-_RETRY_SENTINEL = VERITAS_RETRY_SENTINEL
-_NO_ANSWER_SENTINEL = VERITAS_NO_ANSWER_SENTINEL
+# mistakes them for one. Single source in directive_history; the prior-answer
+# filters recognize the same constants.
 
 
 class _GateOutcome:
@@ -309,7 +299,7 @@ class AskUserGateMiddleware(AgentMiddleware):
                 # B-a: bypass renders the honest bypass sentinel; the
                 # autopilot opt-in retry renders the deferred sentinel.
                 # Neither pretends to be an answer.
-                sentinel = _BYPASS_SENTINEL if ctx.bypass else _RETRY_SENTINEL
+                sentinel = BYPASS_SENTINEL if ctx.bypass else VERITAS_RETRY_SENTINEL
                 content = self._render_answers(
                     outcome.questions, [sentinel] * len(outcome.questions)
                 )
@@ -354,7 +344,7 @@ class AskUserGateMiddleware(AgentMiddleware):
             result = await self._veritas_answer(
                 request,
                 thread_id=str(ctx.configurable.get("thread_id") or "") or None,
-                loop_id=str(ctx.configurable.get(_LOOP_ID_KEY) or "") or None,
+                loop_id=str(ctx.configurable.get(SOOTHE_VERITAS_LOOP_ID_KEY) or "") or None,
             )
         except Exception:
             logger.warning(
@@ -468,7 +458,7 @@ class AskUserGateMiddleware(AgentMiddleware):
                 # Missing slots render an explicit no-answer marker — never
                 # a fabricated duplicate of the last answer (IG-797).
                 while len(slice_) < n:
-                    slice_.append(_NO_ANSWER_SENTINEL)
+                    slice_.append(VERITAS_NO_ANSWER_SENTINEL)
             pos += n
             answers_by_idx[idx] = self._render_answers(outcome.questions, slice_)
 
@@ -521,7 +511,7 @@ class AskUserGateMiddleware(AgentMiddleware):
 
 def _bundle_proposal(
     deferred: list[tuple[int, Any, _GateOutcome]],
-) -> tuple[tuple[str, ...], float, str] | None:
+) -> VeritasProposal | None:
     """Veritas proposal for a deferred bundle, or `None` for a human gate.
 
     A bundle is proposable only when every deferred call is a confident

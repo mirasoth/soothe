@@ -41,7 +41,6 @@ from soothe.sloop.middleware.auto_mode_context import AutoModeContext
 from soothe.sloop.middleware.observability import stream_observability_event
 from soothe.sloop.utils.config_keys import (
     SOOTHE_VERITAS_LOOP_ID_KEY,
-    SOOTHE_VERITAS_LOOP_VIEW_KEY,
     read_veritas_loop_view,
 )
 from soothe.utils.text import truncate_text
@@ -76,11 +75,6 @@ def _classify_veritas_token(answer_text: str) -> Literal["approve", "deny", "unk
     if token in _DENY_TOKENS:
         return "deny"
     return "unknown"
-
-
-# Configurable key the executor writes the per-step LoopStateView under
-# (single source in `utils/config_keys`; the shared reader lives there too).
-_LOOP_VIEW_KEY = SOOTHE_VERITAS_LOOP_VIEW_KEY
 
 
 class _Verdict:

@@ -36,9 +36,9 @@ class StepResumeRouting:
     The consumed answer belongs to exactly one step — the ticket's owner —
     and every step with a still-unanswered ticket stays out of the wave so a
     re-dispatch cannot park on its own stale entry. Carrying the trio as one
-    object keeps the contract explicit (loop 7e4b: the shared payload was
-    consumed by whichever step streamed first, and siblings inherited another
-    step's resume ticket duration).
+    object keeps the contract explicit: a shared payload consumed by whichever
+    step streamed first lets siblings inherit another step's resume ticket
+    duration.
 
     Attributes:
         owner_step_id: Consumed ticket's owning step; the only step that
@@ -209,13 +209,13 @@ class _PendingInterruptFetch:
 class _StepCaptureState:
     """Per-step clarification capture flags for one `_run_step`.
 
-    ``captured_for_step`` is set only when *this* step's stream captured a
+    `captured_for_step` is set only when *this* step's stream captured a
     clarification interrupt for its own `step_id` — never merely because a
     sibling parked a ticket at the shared wave inbox head. All four shared-head
     gates (deliverable break, `GraphInterrupt` early return, post-stream
     classification, pause-result emission) read this flag instead of
     `RelayInbox.head`, so a sibling's pending question can no longer park a
-    completed step as a zombie (loop 7e4b).
+    completed step as a zombie.
     """
 
     captured_for_step: bool = False
@@ -390,20 +390,9 @@ def gather_failed(raw: Any) -> bool:
 
 
 __all__ = [
-    "_DELEGATE_FINAL_PER_TASK_CAP",
-    "_CONTENT_CAP",
-    "_LAST_AGENT_MESSAGE_DISPLAY_CAP",
-    "_ExecuteStepResult",
-    "_StreamCollectChunk",
     "ToolOutcome",
-    "_first_tool_error",
     "TOOL_BUDGET_EXHAUSTED",
     "no_tool_succeeded",
-    "_PendingInterruptFetch",
-    "_StepCaptureState",
-    "_ParallelStepDone",
-    "_ParallelLiveQueueItem",
-    "_TUPLE_LEN",
     "StreamEvent",
     "StepResumeRouting",
     "StepCompletionReport",
@@ -411,7 +400,6 @@ __all__ = [
     "StepRetryNotice",
     "StepWaveQueued",
     "StepWaveStart",
-    "_fan_out_event",
     "gather_failed",
     "gather_slot",
 ]
