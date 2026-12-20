@@ -175,7 +175,7 @@ async def test_replay_to_client_reads_persisted_cards() -> None:
 
 @pytest.mark.asyncio
 async def test_live_cognition_custom_events_bind_to_ledger(isolated_display_db) -> None:
-    """Flat live ``soothe.cognition.*`` customs must project plan cards."""
+    """Flat live `soothe.cognition.*` customs must project plan cards."""
     manager = LoopCardManager(
         SimpleNamespace(_runner=MagicMock()),
         flush_debounce_ms=0,

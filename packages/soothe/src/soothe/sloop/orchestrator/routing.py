@@ -63,8 +63,8 @@ def _has_relay_answer(state: dict[str, Any]) -> bool:
 def _read_only_mode(state: dict[str, Any]) -> str | None:
     """Return the goal's read-only interaction mode (`plan` / `ask`), if any.
 
-    Reads the `interaction_mode` channel — the goal's authority for the mode
-    (RFC-LOOP-031 D1). The mode set is `READONLY_INTERACTION_MODES` — the
+    Reads the `interaction_mode` channel — the goal's authority for the mode.
+    The mode set is `READONLY_INTERACTION_MODES` — the
     same single source every read-only guard reads.
     """
     mode = state.get("interaction_mode")

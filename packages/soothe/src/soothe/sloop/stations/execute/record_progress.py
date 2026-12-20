@@ -87,8 +87,8 @@ async def attach_decompose_parent_execution(
     RECONCILE owns the parent's `decomposed` transition, so the parent must
     not be completed/failed here — but its `StepExecution` (an Eval parent's
     carries the `coverage_verdict`) is durable audit evidence. Without this
-    attach, the verdict vanished from the StepDAG and the next Eval round
-    could not see what the previous round already decided (loop 9ed4).
+    attach, the verdict vanishes from the StepDAG and the next Eval round
+    cannot see what the previous round already decided.
     Best-effort: failures log and never block the wave.
     """
     if ce is None or not goal_id:

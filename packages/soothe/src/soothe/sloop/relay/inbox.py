@@ -7,7 +7,7 @@ pending LangGraph interrupt) and resumes via `Command(resume=...)` when its
 entry reaches the head and is answered. One exception: an unanswered
 duplicate for the same step with the same structural question signature is
 suppressed at enqueue so a re-dispatched step cannot stack a second ticket
-for a question already queued (loop 7e4b: `a904` stacked behind `33cb`).
+for a question already queued.
 """
 
 from __future__ import annotations

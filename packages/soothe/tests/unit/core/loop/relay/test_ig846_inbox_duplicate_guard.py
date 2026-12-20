@@ -1,7 +1,7 @@
-"""IG-846: `RelayInbox` per-step/question duplicate suppression.
+"""`RelayInbox` per-step/question duplicate suppression.
 
-Loop 7e4b: a re-dispatched step stacked a second ticket (`a904`) for the same
-unanswered question behind its own earlier entry (`33cb`), so one question
+Regression: a re-dispatched step stacked a second ticket for the same
+unanswered question behind its own earlier entry, so one question
 consumed two answer turns. The guard compares structural fields only — origin,
 whitespace-normalized question text, and tool-approval action requests — no
 keyword heuristics.

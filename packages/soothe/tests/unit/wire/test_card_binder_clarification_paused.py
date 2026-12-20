@@ -1,4 +1,4 @@
-"""IG-846: step-origin clarification requests flip the step card to paused."""
+"""Step-origin clarification requests flip the step card to paused."""
 
 from __future__ import annotations
 

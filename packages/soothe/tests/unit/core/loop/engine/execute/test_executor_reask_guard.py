@@ -1,8 +1,8 @@
-"""Execute-origin re-ask guard: already-answered asks replay the prior answer (IG-843).
+"""Execute-origin re-ask guard: already-answered asks replay the prior answer.
 
-Loop 9ed4 regression: ILI-01 re-asked the cleanse question HMR-01 had already
+Regression: a later step re-asked a question an earlier step had already
 asked (the operator answered twice with opposite choices), parking the step and
-losing 135 tools of completed work to the close report. An execute-origin
+losing its completed work to the close report. An execute-origin
 `ask_user` whose questions a human already answered in this goal run must never
 reach the relay — the prior answer is replayed as the interrupt resume value.
 """

@@ -252,8 +252,8 @@ def _isolate_env_contract(monkeypatch):
     """Keep ambient env-contract variables out of config construction.
 
     The env contract gap-fills providers, role models, embeddings, and the
-    classifier backend from ``SOOTHE_MODEL*`` / ``SOOTHE_PROVIDER_*`` /
-    ``TYPESAFE_*`` variables.  A developer shell that exports them (a real
+    classifier backend from `SOOTHE_MODEL*` / `SOOTHE_PROVIDER_*` /
+    `TYPESAFE_*` variables.  A developer shell that exports them (a real
     env-only deployment) would otherwise leak into every test that builds a
     config, silently replacing defaults and failing assertions that predate
     the contract.  Tests that exercise the contract set their own values.

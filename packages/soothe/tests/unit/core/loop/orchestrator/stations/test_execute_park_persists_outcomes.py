@@ -1,9 +1,9 @@
-"""Park-path CE persistence for clarification-paused waves (loop 3c5c).
+"""Park-path CE persistence for clarification-paused waves.
 
 When a wave parks for a clarification (ask_user interrupt), the finished
 siblings' outcomes must reach the Context Engine BEFORE the graph routes to
-``await_clarification`` — ``record_iteration`` never runs for that wave.
-Without this write, every sibling stays ``active`` in CE and the resumed
+`await_clarification` — `record_iteration` never runs for that wave.
+Without this write, every sibling stays `active` in CE and the resumed
 wave re-dispatches it from scratch with a refilled tool budget.
 """
 
@@ -164,7 +164,7 @@ async def test_park_persists_sibling_outcomes_to_ce(
 ) -> None:
     """Finished siblings must be completed/failed in CE when the wave parks.
 
-    Regression for loop 3c5c: SKW-01..04 finished before SKW-05's ask_user
+    Regression: SKW-01..04 finished before SKW-05's ask_user
     parked the goal, but their outcomes never reached CE (record_iteration
     skipped), so the resumed wave re-executed all five steps.
     """

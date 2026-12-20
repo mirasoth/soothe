@@ -807,9 +807,6 @@ async def test_answered_event_carries_the_answers_for_surface_cleanup() -> None:
     assert answered[0]["source"] == "veritas"
 
 
-# ── IG-843: channel-authoritative history + stable directive ids ──────────
-
-
 def _prior_directive_entry() -> dict[str, Any]:
     return {
         "questions": ["Cleanse before committing?"],
@@ -821,7 +818,7 @@ def _prior_directive_entry() -> dict[str, Any]:
 
 
 async def test_resume_turn_appends_to_channel_history_without_clobber() -> None:
-    """Loop 9ed4 regression: the resume turn must append to the channel
+    """Regression: the resume turn must append to the channel
     history, not rebuild from the fresh per-run in-memory state — otherwise
     the first directive vanishes and H1 flips meaning mid-goal."""
     from soothe.sloop.clarification.directive_history import human_directive_ids

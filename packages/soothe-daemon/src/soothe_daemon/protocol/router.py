@@ -363,7 +363,8 @@ class MessageRouter:
     # Maps message `type` → handler method name for the non-envelope control
     # types (connection_init, ping, pong). All RPC/notification/subscribe
     # methods are dispatched by envelope `method` via :data:`_METHOD_TO_HANDLER`
-    # (for the five method-name overrides) or the `_handle_<method>` convention.
+    # (for the explicit handler-name overrides, including the retired job RPCs)
+    # or the `_handle_<method>` convention.
     HANDLER_REGISTRY: dict[str, str] = {
         "connection_init": "_handle_connection_init",
         "ping": "_handle_ping",
@@ -375,8 +376,9 @@ class MessageRouter:
         """Return the handler method name for a flattened envelope method.
 
         `flat_type` is the envelope `method` (or the unsubscribe-inferred
-        key). The five method-name overrides in :data:`_METHOD_TO_HANDLER` map
-        to their handlers; every other method maps to `_handle_<method>`.
+        key). The explicit handler-name overrides in :data:`_METHOD_TO_HANDLER`
+        (including the retired job RPCs) map to their handlers; every other
+        method maps to `_handle_<method>`.
 
         Args:
             flat_type: Flattened method/handler key.

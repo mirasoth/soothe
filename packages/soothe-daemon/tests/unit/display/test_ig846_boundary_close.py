@@ -1,6 +1,6 @@
-"""IG-846: one goal boundary per real goal; parked cards read as paused.
+"""One goal boundary per real goal; parked cards read as paused.
 
-Loop 7e4b evidence: every clarification answer committed a ghost
+Regression: every clarification answer committed a ghost
 `goal_boundary` whose `goal_text` was the answer itself, and each resume turn
 re-created step cards in a fresh segment. A resume turn now closes the parked
 boundary in place (original goal text kept, card segments merged), and
@@ -163,7 +163,7 @@ async def test_close_parked_boundary_requires_a_parked_boundary(isolated_display
 @pytest.mark.asyncio
 async def test_resume_close_keeps_park_status_when_turn_parks_again(isolated_display_db) -> None:
     """A resume turn that parks again rewrites the same boundary — the ghost
-    goal_index inflation from loop 7e4b (0,1,2,3 per answer cycle) is gone."""
+    goal_index inflation (0,1,2,3 per answer cycle) is gone."""
     manager = LoopCardManager(SimpleNamespace(_runner=None))
     loop_id = "ig846_repark"
     await manager.record_user_prompt(loop_id, "original goal")

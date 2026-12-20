@@ -51,7 +51,7 @@ def accumulate_segment_evidence(
 
     A step that paused on a clarification resumes in a fresh segment;
     without this merge the close assessment sees only the resumed segment
-    (loop 9ed4: "User answered: Q…A…" with 263 prior tools invisible).
+    (an answer line with the prior tools invisible).
 
     Args:
         pause_executions: `StepExecution` snapshots persisted on the StepNode
@@ -109,9 +109,9 @@ def _render_segment_evidence(evidence: dict[str, Any]) -> str:
 def _unassessed_report() -> StepCloseReport:
     """Mark the close report unassessed when the structured call cannot run.
 
-    Never fabricate ``early_exit=True`` on a missing/failed assessment.
+    Never fabricate `early_exit=True` on a missing/failed assessment.
     The report stays not-complete (so the deterministic clean-evidence skip
-    cannot fire) but carries no early-exit claim; ``assessment_unavailable``
+    cannot fire) but carries no early-exit claim; `assessment_unavailable`
     tells the coverage gate and the Eval that it is untrusted evidence.
     """
     return StepCloseReport(

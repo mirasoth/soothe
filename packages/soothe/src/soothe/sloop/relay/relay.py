@@ -169,7 +169,7 @@ def _inbox_matches_checkpoint(
     Compares against `checkpoint_inbox_iids` — the exact filter + parse the
     hydration walks — so a resume turn's repeated node entries don't rebuild
     — and re-enqueue — the same parked interrupt, and the guard can never
-    drift from the rebuild it mirrors. Returns ``False`` when a rebuild is
+    drift from the rebuild it mirrors. Returns `False` when a rebuild is
     needed (fresh worker, stale-goal entries, or a changed checkpoint).
     """
     ckpt_iids = checkpoint_inbox_iids(relay_state, current_goal_id=current_goal_id)
@@ -602,7 +602,7 @@ class LoopRelay:
         """Re-enqueue entries dequeued by ``consume_answer_batch`` (parse failure).
 
         Inserts the FULL entries at the inbox head in original order so a
-        downstream ``ValueError`` / ``TypeError`` during state parsing in the
+        downstream `ValueError` / `TypeError` during state parsing in the
         caller does not permanently lose the user's answer. `ConsumedAnswer`
         carries the entry itself — `step_id` / `goal_id` live on the entry,
         not on the ticket, and must survive the rollback byte-for-byte.

@@ -1,6 +1,6 @@
-"""Eval continuation dedup, backlink persistence, and verdict lineage (IG-843).
+"""Eval continuation dedup, backlink persistence, and verdict lineage.
 
-Loop 9ed4 regression: the Eval re-proposed the same scope three times under
+Regression: the Eval re-proposed the same scope three times under
 reworded titles (IQR-02 → ILI-01 → OVI-02) because the only structural guard
 fingerprinted the whole subtask set, and the previous rounds' verdicts never
 reached the next envelope. Continuations now dedup per subtask against
@@ -358,7 +358,7 @@ def test_eval_envelope_renders_verdict_lineage_and_backlink() -> None:
 
 
 def test_eval_envelope_outcome_is_compact() -> None:
-    """IG-843 cost: the full outcome dict (envelope briefs, prior-AI tails)
+    """Cost: the full outcome dict (envelope briefs, prior-AI tails)
     rides the ledger; the audit prompt renders only a bounded preview."""
     from soothe.sloop.eval.outcome_preview import STEP_OUTCOME_PREVIEW_CAP
 

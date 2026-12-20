@@ -473,13 +473,13 @@ def rewrite_boundary_tail(
 ) -> list[CardMutation]:
     """Merge a resumed segment's card mutations onto the pre-boundary cards.
 
-    Companion to ``align_cards_preserving_ids`` for the boundary-close path:
-    removing a parked ``goal_boundary`` merges its two segments, and the
+    Companion to `align_cards_preserving_ids` for the boundary-close path:
+    removing a parked `goal_boundary` merges its two segments, and the
     resumed turn's cards must fold onto the pre-park ones instead of stacking
     duplicates:
 
-    * a step-card ``create`` whose stable key (``step:{step_id}``) matches a
-      pre-boundary step card becomes an ``update`` carrying the changed
+    * a step-card `create` whose stable key (`step:{step_id}`) matches a
+      pre-boundary step card becomes an `update` carrying the changed
       updatable fields — the pre-boundary card keeps its id, so the step
       renders as one card across the park/answer cycle;
     * later mutations on a rewritten card id are remapped onto the

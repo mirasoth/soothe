@@ -13,8 +13,6 @@ from typing import Final, Literal
 
 LoopCheckpointStatus = Literal["idle", "running", "interrupted"]
 
-# --- Goal-index + checkpoint lifecycle statuses (single source) ---
-
 STATUS_IDLE: Final = "idle"
 STATUS_RUNNING: Final = "running"
 STATUS_COMPLETED: Final = "completed"

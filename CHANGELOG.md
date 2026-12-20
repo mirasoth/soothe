@@ -16,28 +16,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Reject router roles and embeddings that name an unconfigured provider at config load (`SOOTHE_ALLOW_IMPLICIT_PROVIDER=1` opts out), and report unresolved references in `soothed doctor`.
+- Reject router roles that name an unconfigured provider at config load when providers are configured explicitly (`SOOTHE_ALLOW_IMPLICIT_PROVIDER=1` opts out), and report unresolved role and embedding references in `soothed doctor`.
+- Let `SOOTHE_MODEL*` role variables win over the vendor-key default router, and keep an explicitly configured `providers` block untouched by the classifier env keys.
 - Bound eval-envelope step rows to outcome previews so a one-tool verdict no longer consumes tens of thousands of input tokens.
+- Batch Context Engine saves for step additions and recovery passes instead of saving after every change.
 
 ### Fixed
 
+- Keep secrets out of config-load validation errors.
 - Keep clarification answers, paused steps, goal boundaries and directive ids consistent across resumes, restarts and coverage audits, closing the parked goal segment in place with its original goal text.
+- Keep the newest clarification answer when the history is trimmed, and assign ids to entries written before ids existed.
+- Leave a parked goal boundary untouched when the clarification-answer turn is cancelled.
 - Replay prior human answers, suppress duplicate clarification tickets and preserve finished step outcomes when a wave parks, so a resumed wave does not re-ask or re-run completed steps.
 - Scope clarification resume to the answered step and hold steps with unanswered questions out of wave dispatch.
 - Apply the same workspace validation and user isolation to rail-scoped goals as to new loops, rejecting unsupported workspace schemes and sync sources.
+- Restore rail wave fan-out decisions after a restart by reading the goal's stored rail tags.
+- Finalize instead of re-auditing when a completed coverage audit already saw the same evidence.
+- Report a failed plan-draft save as a refinement failure instead of discarding the revised plan.
+- Count iteration-exhaustion failures toward the consecutive-failure metric again.
+- Keep unsaved Context Engine changes when a convergence write fails.
+- List vendor provider keys in the `soothed doctor` environment-contract check.
 - Stop process-pool submissions from hanging after a worker is killed, and report cooperative cancellation for in-flight runs during shutdown.
 - Keep cron writes from being lost on shutdown, and make stale-loop reconciliation and stall detection agree on one timestamp parser.
 - Deduplicate WhatsApp bridge messages that arrive without an id, and pause before reconnecting after a normal bridge close.
-- Keep tool calls wrapped in `non_standard` blocks from being dropped by the client stream filter.
+- Keep tool calls wrapped in `non_standard` blocks from being dropped by the client stream filter (requires a client built from source; the released `soothe-client-python` does not carry it yet).
 - Pass the auto-confirm proposal (answer, confidence, timeout) through to the clarification card so clients can start their confirm window.
 - Dedup eval continuation proposals against existing action steps and window hard-trigger audit evidence to the latest round, so a stale signal cannot force an audit at every boundary.
 - Unregister query tasks aborted by a pre-start cancel, so the daemon no longer reports a finished turn as active or counts it against the concurrency limit.
 - Keep a superseded turn's teardown from clearing the successor's finalizing marker and broadcast generation, so turn ids stay stamped and the next admit waits for the prior terminals.
 - Fix rail worktree verbs failing with a recursion error when worktrees are enabled.
-- Reject run ids containing `..` when opening synced workspaces, matching the sync backend's path validation.
+- Reject run ids containing `.` or `..` when opening synced workspaces, matching the sync backend's path validation.
 - Exclude escaping symlinks found by workspace scans from checkpoints instead of committing them as dirty files.
 - Honor the daemon's configured WebSocket port in kill protection even when guards were installed earlier.
-- Stop headless CLI tool-result messages from consuming dedup ids and pending tool calls.
+- Stop headless turns from leaking tool-result state into later turns.
 
 ### Removed
 

@@ -16,7 +16,7 @@ from soothe.sloop.eval.step_close_report import (
 
 @pytest.mark.asyncio
 async def test_missing_fast_model_marks_report_unassessed(caplog) -> None:
-    """IG-845: unavailable assessment must not fabricate ``early_exit=True``."""
+    """An unavailable assessment must not fabricate `early_exit=True`."""
     with caplog.at_level("WARNING"):
         report = await assess_step_close(
             fast_model=None,
@@ -138,9 +138,6 @@ def test_segment_preview_skips_bookkeeping_tool_result() -> None:
     )
     assert "last_tool=edit_file" in preview
     assert "files_changed" in preview
-
-
-# ── IG-843: pause-segment work evidence (loop 9ed4) ──────────────────────
 
 
 def _pause_execution(tool_calls: int, *, preview_text: str = "wrote engine.py") -> StepExecution:

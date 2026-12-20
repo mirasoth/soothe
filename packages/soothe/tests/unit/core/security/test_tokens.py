@@ -187,11 +187,6 @@ class TestGenerateRefreshToken:
         assert refresh_claims.expires_at > access_claims.expires_at
 
 
-# ---------------------------------------------------------------------------
-# Claims / payload shape
-# ---------------------------------------------------------------------------
-
-
 class TestClaimsPayloadShape:
     """Nails the single claims shape shared by issuing and validation."""
 

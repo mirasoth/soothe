@@ -214,7 +214,7 @@ class LoopCardLedger:
         appending a new one, so one real goal keeps exactly one boundary.
         The parked boundary divided the pre-park cards from the resumed
         turn's cards; removing it merges them into one segment, terminated
-        by ``mutation`` — `rewrite_boundary_tail` does the card merging
+        by `mutation` — `rewrite_boundary_tail` does the card merging
         (duplicate step-card creates become updates of the pre-park card;
         see that function for the full contract).
         """

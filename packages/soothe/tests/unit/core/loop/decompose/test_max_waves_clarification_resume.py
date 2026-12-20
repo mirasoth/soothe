@@ -1,8 +1,8 @@
 """Max-waves continuation after a clarification resume.
 
 A clarification park persists the iteration cursor in
-``execution_checkpoint["iteration"]``; the resume restores it into
-``LoopState.iteration``, which DISPATCH and ROOT_EVAL both use as the wave
+`execution_checkpoint["iteration"]`; the resume restores it into
+`LoopState.iteration`, which DISPATCH and ROOT_EVAL both use as the wave
 counter. The cap must be evaluated against that restored cursor: at the cap
 the loop continues via a coverage Eval (the only step kind DISPATCH still
 claims), and never spins ROOT_EVAL ↔ DISPATCH.

@@ -4,12 +4,12 @@ Every coverage consumer (Eval envelope, close assessment segment previews,
 Eval-required decision table) renders one step's outcome through these helpers
 so they agree on what the evidence is:
 
-- the step's **final answer** (``output_summary["last"]`` / recorded
-  ``final_answer``) rather than the head of the accumulated stream buffer;
+- the step's **final answer** (`output_summary["last"]` / recorded
+  `final_answer`) rather than the head of the accumulated stream buffer;
 - the **last non-bookkeeping action tool** rather than a trailing
-  ``write_todos``;
+  `write_todos`;
 - **landed evidence** derived structurally from tool outcome metadata
-  (successful ``file_write`` entities, ``code_exec`` exit code).
+  (successful `file_write` entities, `code_exec` exit code).
 
 All classification here is structural (tool registry names / outcome types
 from tool metadata), never text-content heuristics.
@@ -43,9 +43,9 @@ _FILES_CAP = 5
 def outcome_final_answer_text(outcome: Any) -> str:
     """Return the step's final answer text from an outcome dict.
 
-    Preference order: recorded ``final_answer`` (resolved assistant text),
-    then ``output_summary["last"]`` (tail of the stream), then
-    ``output_summary["first"]`` (single-chunk short outputs / legacy records).
+    Preference order: recorded `final_answer` (resolved assistant text),
+    then `output_summary["last"]` (tail of the stream), then
+    `output_summary["first"]` (single-chunk short outputs / legacy records).
     """
     if not isinstance(outcome, dict):
         return ""
@@ -119,10 +119,10 @@ def _derive_landed_evidence(meta: Any) -> dict[str, Any]:
 def outcome_landed_evidence(outcome: Any) -> dict[str, Any]:
     """Return structural landed evidence for one step outcome.
 
-    Shape: ``{"file_writes": int, "files_changed": [str], "verification":
-    {"tool_name": str, "exit_code": int | None, "has_error": bool} | None}``.
+    Shape: `{"file_writes": int, "files_changed": [str], "verification":
+    {"tool_name": str, "exit_code": int | None, "has_error": bool} | None}`.
     Empty dict when no structural evidence exists. When the aggregated
-    ``landed_evidence`` field is absent, derives from the last action tool the
+    `landed_evidence` field is absent, derives from the last action tool the
     executor recorded on the outcome.
     """
     if not isinstance(outcome, dict):
@@ -169,15 +169,15 @@ def render_outcome_parts(
     preview_cap: int,
     include_error: bool = False,
 ) -> list[str]:
-    """Render bounded ``key=value`` evidence parts for one outcome.
+    """Render bounded `key=value` evidence parts for one outcome.
 
     Args:
-        outcome: Persisted step outcome dict (or ``None``).
+        outcome: Persisted step outcome dict (or `None`).
         preview_cap: Max characters rendered for the output preview.
         include_error: Include the step error / tool error preview.
 
     Returns:
-        Ordered list of ``key=value`` strings.
+        Ordered list of `key=value` strings.
     """
     if not isinstance(outcome, dict):
         return ["last_tool=unknown"]

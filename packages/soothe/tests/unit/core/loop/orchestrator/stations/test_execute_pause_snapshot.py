@@ -1,6 +1,6 @@
-"""Pause-segment snapshot persistence for clarification-paused steps (IG-843).
+"""Pause-segment snapshot persistence for clarification-paused steps.
 
-Regression for loop 9ed4: a step that paused on `ask_user` after 263 tools
+Regression: a step that paused on `ask_user` after 263 tools
 closed its resume segment with only the answer echo, and the close assessment
 never saw the paused segment's work. The station now persists each paused
 segment as a `StepNode.pause_executions` snapshot; the resumed dispatch's

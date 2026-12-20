@@ -1,8 +1,8 @@
-"""IG-846: step-scoped clarification capture, resume, and dispatch filtering.
+"""Step-scoped clarification capture, resume, and dispatch filtering.
 
-Loop 7e4b evidence: whenever any sibling parked a ticket at the shared relay
+Regression: whenever any sibling parked a ticket at the shared relay
 inbox head, every other finishing step was classified
-``paused_by_clarification=True`` and became a zombie `active` step; the resume
+`paused_by_clarification=True` and became a zombie `active` step; the resume
 payload / ticket were consumed by whichever step streamed first; and a step
 with an unanswered ticket was re-dispatched, stacking duplicate interrupts.
 """
@@ -130,7 +130,7 @@ def _make_stateful_executor(agent: Any, ce: Any, capture: RelayInbox) -> Executo
 
 @pytest.mark.asyncio
 async def test_sibling_ticket_does_not_pause_completing_step() -> None:
-    """Loop 7e4b defect 1.1: a sibling's inbox head must not park this step.
+    """A sibling's inbox head must not park this step.
 
     Pre-fix, `s1` finishing while `s0` (or a pre-seeded sibling) held the
     inbox head was misclassified `paused_by_clarification=True` — a zombie
@@ -177,7 +177,7 @@ async def test_sibling_ticket_does_not_pause_completing_step() -> None:
 
 @pytest.mark.asyncio
 async def test_resume_payload_reaches_only_owner_step() -> None:
-    """Loop 7e4b defect 1.2: the resume payload is step-scoped.
+    """The resume payload is step-scoped.
 
     A non-owner step must never receive `Command(resume=...)` — pre-fix the
     first step to stream consumed the shared payload (cross-step ticket
@@ -249,7 +249,7 @@ async def test_resume_owner_receives_command_resume() -> None:
 
 @pytest.mark.asyncio
 async def test_blocked_step_ids_exclude_unanswered_ticket_steps() -> None:
-    """Loop 7e4b defect 1.2: a step with an unanswered ticket is not dispatched."""
+    """A step with an unanswered ticket is not dispatched."""
     from ._pause_harness import _ScriptedAgent
 
     ce = _make_ce()
@@ -326,7 +326,7 @@ async def test_blocked_filter_survives_the_breaker_pass_in_dependency_mode() -> 
 async def test_pending_interrupts_uncapturable_ask_not_misclassified() -> None:
     """Gate 1: an uncapturable ask with a sibling head is not 'captured'.
 
-    Pre-fix the shared-head check set ``captured_clarification=True`` purely
+    Pre-fix the shared-head check set `captured_clarification=True` purely
     because a sibling's ticket sat at the inbox head.
     """
     core = _StateInterruptAgent()

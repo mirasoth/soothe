@@ -157,7 +157,7 @@ async def test_empty_ask_user_does_not_auto_resume_spin() -> None:
 
 @pytest.mark.asyncio
 async def test_resumable_stream_does_not_mutate_routing() -> None:
-    """IG-846: the payload is owner-scoped by `_run_step` — the stream itself
+    """The payload is owner-scoped by `_run_step` — the stream itself
     never clears shared routing state (the old one-shot shared-attribute
     clear is gone; scoping is covered by the step-scoped pause tests)."""
     core = _StubCoreAgent()

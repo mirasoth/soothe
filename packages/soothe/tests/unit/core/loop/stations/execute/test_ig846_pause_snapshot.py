@@ -1,4 +1,4 @@
-"""IG-846: pause-segment snapshot semantics — a pause is progress, not failure."""
+"""Pause-segment snapshot semantics — a pause is progress, not failure."""
 
 from __future__ import annotations
 

@@ -1,10 +1,10 @@
 """Idempotent CE status mutation across a clarification park/resume wave.
 
-The CE status mutation is idempotent: repeating ``complete_step`` /
-``fail_step`` on an already-terminal step keeps the status and replaces the
+The CE status mutation is idempotent: repeating `complete_step` /
+`fail_step` on an already-terminal step keeps the status and replaces the
 same execution slot instead of stacking records or flipping back to a
 non-terminal status. Park-time persistence and the resumed wave's
-``record_iteration`` therefore converge on one terminal status per step, and
+`record_iteration` therefore converge on one terminal status per step, and
 the resumed decision re-dispatches only the paused step.
 """
 
@@ -157,7 +157,7 @@ async def test_park_persistence_is_idempotent_on_repeated_application() -> None:
 
     A duplicate park projection or a replayed resume turn must not flip a
     terminal step back to a non-terminal status or lose the paused step's
-    ``active`` status. Goal-level duration/token counters are additive
+    `active` status. Goal-level duration/token counters are additive
     bookkeeping; the status surface is what must be idempotent.
     """
     ce = ContextEngine()

@@ -56,7 +56,7 @@ def _terminal_iteration_accounting(
     `record_progress` already checkpointed this cycle when the last hop routed
     to a terminal station (`after_record_route` in `AFTER_RECORD_ROUTES`), so
     the terminal must not double-count. Returns
-    ``(iteration_already_recorded, iteration_completed)``; advances
+    `(iteration_already_recorded, iteration_completed)`; advances
     `state.iteration` only on the not-yet-recorded path.
     """
     if graph_state.get("after_record_route") in AFTER_RECORD_ROUTES:

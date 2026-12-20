@@ -858,7 +858,7 @@ class TestResumeStreamConfigCase:
     checkpoint namespace (covered by test_stream_config_checkpoint_ns.py at
     the merge level). Here: the resume payload reaches the CoreAgent as the
     first stream input — scoped to the consumed ticket's owner step by the
-    caller (IG-846 owner-gating tests cover the scoping)."""
+    caller (the owner-gating tests cover the scoping)."""
 
     @pytest.mark.asyncio
     async def test_ask_user_resume_payload_shape_forwarded(self) -> None:
