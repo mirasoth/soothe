@@ -10,7 +10,8 @@ import json
 import os
 import signal
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 from soothe.runner.shell_drain import (
     drain_goal_runtime,
@@ -425,10 +426,14 @@ def test_drain_uses_one_shared_grace_window(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
     _make_bg_logs(workspace, [1001, 1002, 1003])
 
+    # Module-scoped fake clock: patching the stdlib `time` attribute would let
+    # any other in-process caller consume the scripted ticks.
+    clock = iter([0.0, 0.0, 0.1, 10.0])
+    fake_time = SimpleNamespace(monotonic=lambda: next(clock), sleep=MagicMock())
+
     with (
         patch("soothe.runner.shell_drain.os.killpg") as mock_killpg,
-        patch("soothe.runner.shell_drain.time.sleep") as mock_sleep,
-        patch("soothe.runner.shell_drain.time.monotonic", side_effect=[0.0, 0.0, 0.1, 10.0]),
+        patch("soothe.runner.shell_drain.time", fake_time),
         patch("soothe.runner.shell_drain.os.getpgid", side_effect=lambda p: p),
         patch("soothe.runner.shell_drain._pid_alive", return_value=True),
         patch(
@@ -440,7 +445,7 @@ def test_drain_uses_one_shared_grace_window(tmp_path: Path) -> None:
 
     assert reaped == 3
     # One shared grace window: a single poll pass, then SIGKILL for stragglers.
-    mock_sleep.assert_called_once_with(0.05)
+    fake_time.sleep.assert_called_once_with(0.05)
     assert [c.args[1] for c in mock_killpg.call_args_list].count(signal.SIGTERM) == 3
     assert [c.args[1] for c in mock_killpg.call_args_list].count(signal.SIGKILL) == 3
 
