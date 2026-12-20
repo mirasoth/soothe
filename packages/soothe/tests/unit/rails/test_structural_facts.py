@@ -77,11 +77,13 @@ def test_facts_are_frozen() -> None:
 
 def test_defaults_match_legacy_get_fallbacks() -> None:
     """Field defaults equal the old `.get(key, fallback)` fallbacks."""
+    from soothe.rails.builtins_exec import RailJobState
+
     facts = StructuralFacts()
     assert (
         facts.below_slice_budget is True
     )  # was get(below_slice_budget, get(wave_below_max, True))
-    assert facts.max_feedback_rounds == 8
+    assert facts.max_feedback_rounds == RailJobState.max_feedback_rounds
     assert facts.wave_plan_ready is False
     assert facts.acceptance_met is False
     assert facts.all_commit_terminal is True
@@ -90,6 +92,15 @@ def test_defaults_match_legacy_get_fallbacks() -> None:
     assert facts.pending_or_active_count == 0
     assert facts.implementation_goal_ids == []
     assert facts.unmerged_maker_ids == []
+
+
+def test_feedback_round_default_has_one_owner() -> None:
+    """The gate and the facts read the same declared default."""
+    from soothe.rails.budgets import MAX_FEEDBACK_ROUNDS_DEFAULT
+    from soothe.rails.builtins_exec import RailJobState
+
+    assert RailJobState.max_feedback_rounds == MAX_FEEDBACK_ROUNDS_DEFAULT
+    assert StructuralFacts().max_feedback_rounds == MAX_FEEDBACK_ROUNDS_DEFAULT
 
 
 def test_short_circuit_reads_contract_object() -> None:
@@ -140,6 +151,225 @@ def test_unknown_condition_falls_through_to_llm() -> None:
         )
         is None
     )
+
+
+# One positive and one negative case per registered condition name, so a
+# resolver that silently stops matching (or starts matching everything) fails.
+_MATCHED_CASES = [
+    pytest.param(
+        "architecture_ready",
+        "dag_idle",
+        [],
+        {"all_architecture_terminal": True},
+        id="architecture_ready",
+    ),
+    pytest.param(
+        "slices_ready_to_spawn",
+        "dag_idle",
+        [],
+        {"all_architecture_terminal": True, "slices_ready_unspawned": True},
+        id="slices_ready_to_spawn",
+    ),
+    pytest.param(
+        "maker_needs_merge",
+        "goal_completed",
+        ["implementation"],
+        {"trigger_needs_merge": True},
+        id="maker_needs_merge",
+    ),
+    pytest.param(
+        "maker_merged",
+        "goal_completed",
+        ["implementation"],
+        {"trigger_just_merged": True},
+        id="maker_merged",
+    ),
+    pytest.param(
+        "wave_makers_done",
+        "dag_idle",
+        [],
+        {"implementation_goal_ids": ["g1"], "all_implementation_completed": True},
+        id="wave_makers_done",
+    ),
+    pytest.param("needs_commit", "goal_completed", ["integrate"], {}, id="needs_commit"),
+    pytest.param(
+        "ready_for_next_wave",
+        "dag_idle",
+        [],
+        {
+            "fanout_enabled": True,
+            "all_architecture_terminal": True,
+            "slices_ready_unspawned": True,
+        },
+        id="ready_for_next_wave",
+    ),
+    pytest.param(
+        "ready_to_plan", "dag_idle", [], {"all_exploration_terminal": True}, id="ready_to_plan"
+    ),
+    pytest.param(
+        "ready_to_fix", "dag_idle", [], {"all_exploration_terminal": True}, id="ready_to_fix"
+    ),
+    pytest.param(
+        "scouts_done",
+        "dag_idle",
+        [],
+        {"all_exploration_terminal": True, "implementation_goal_ids": ["g1"]},
+        id="scouts_done",
+    ),
+    pytest.param("needs_review", "goal_completed", ["implementation"], {}, id="needs_review"),
+    pytest.param("needs_check", "goal_completed", ["implementation"], {}, id="needs_check"),
+    pytest.param("needs_qa", "goal_completed", ["review"], {}, id="needs_qa"),
+    pytest.param("branch_is_stuck", "goal_failed", ["maker"], {}, id="branch_is_stuck"),
+    pytest.param(
+        "architecture_failed", "goal_failed", ["architecture"], {}, id="architecture_failed"
+    ),
+    pytest.param(
+        "needs_feedback",
+        "dag_idle",
+        [],
+        {"fanout_enabled": True, "any_qa_completed": True},
+        id="needs_feedback",
+    ),
+    pytest.param("needs_human", "goal_completed", ["needs_human"], {}, id="needs_human"),
+    pytest.param(
+        "checker_failed_recoverable",
+        "goal_send_back",
+        ["review"],
+        {},
+        id="checker_failed_recoverable",
+    ),
+    pytest.param("job_complete", "dag_idle", [], {}, id="job_complete"),
+]
+
+# `expected` is the resolver's verdict: `False` for a decided no-match, `None`
+# when the resolver defers to the LLM path.
+_UNMATCHED_CASES = [
+    pytest.param(
+        "architecture_ready",
+        "dag_idle",
+        [],
+        {"all_architecture_terminal": False},
+        False,
+        id="architecture_ready",
+    ),
+    pytest.param(
+        "slices_ready_to_spawn",
+        "dag_idle",
+        [],
+        {"all_architecture_terminal": True, "slices_ready_unspawned": False},
+        False,
+        id="slices_ready_to_spawn",
+    ),
+    pytest.param("maker_needs_merge", "dag_idle", [], {}, False, id="maker_needs_merge"),
+    pytest.param(
+        "maker_merged", "goal_completed", ["implementation"], {}, False, id="maker_merged"
+    ),
+    pytest.param(
+        "wave_makers_done",
+        "dag_idle",
+        [],
+        {"implementation_goal_ids": ["g1"], "all_implementation_completed": False},
+        False,
+        id="wave_makers_done",
+    ),
+    pytest.param("needs_commit", "dag_idle", [], {}, False, id="needs_commit"),
+    pytest.param(
+        "ready_for_next_wave",
+        "dag_idle",
+        [],
+        {"all_architecture_terminal": True, "slices_ready_unspawned": True},
+        False,
+        id="ready_for_next_wave",
+    ),
+    pytest.param(
+        "ready_to_plan",
+        "dag_idle",
+        [],
+        {"all_exploration_terminal": True, "implementation_goal_ids": ["g1"]},
+        False,
+        id="ready_to_plan",
+    ),
+    pytest.param(
+        "ready_to_fix",
+        "dag_idle",
+        [],
+        {"all_exploration_terminal": True, "implementation_goal_ids": ["g1"]},
+        False,
+        id="ready_to_fix",
+    ),
+    pytest.param(
+        "scouts_done", "dag_idle", [], {"all_exploration_terminal": False}, False, id="scouts_done"
+    ),
+    pytest.param("needs_review", "dag_idle", [], {}, False, id="needs_review"),
+    pytest.param("needs_check", "dag_idle", [], {}, False, id="needs_check"),
+    pytest.param("needs_qa", "dag_idle", [], {}, False, id="needs_qa"),
+    pytest.param("branch_is_stuck", "goal_failed", ["planning"], {}, False, id="branch_is_stuck"),
+    pytest.param(
+        "architecture_failed",
+        "goal_failed",
+        ["implementation"],
+        {},
+        False,
+        id="architecture_failed",
+    ),
+    pytest.param(
+        "needs_feedback",
+        "dag_idle",
+        [],
+        {"fanout_enabled": True, "any_qa_completed": True, "acceptance_met": True},
+        False,
+        id="needs_feedback",
+    ),
+    pytest.param("needs_human", "goal_completed", [], {}, None, id="needs_human"),
+    pytest.param(
+        "checker_failed_recoverable",
+        "goal_send_back",
+        ["implementation"],
+        {},
+        None,
+        id="checker_failed_recoverable",
+    ),
+    pytest.param(
+        "job_complete", "dag_idle", [], {"pending_or_active_count": 2}, False, id="job_complete"
+    ),
+]
+
+
+@pytest.mark.parametrize(("name", "event", "tags", "facts_kwargs"), _MATCHED_CASES)
+def test_resolver_matches_its_positive_case(
+    name: str, event: str, tags: list[str], facts_kwargs: dict[str, object]
+) -> None:
+    result = _structural_short_circuit(
+        condition_name=name,
+        event=event,
+        trigger_tags=tags,
+        structural=StructuralFacts(job_id="J1", **facts_kwargs),  # type: ignore[arg-type]
+    )
+
+    assert result is not None
+    assert result.matched is True
+
+
+@pytest.mark.parametrize(("name", "event", "tags", "facts_kwargs", "expected"), _UNMATCHED_CASES)
+def test_resolver_rejects_its_negative_case(
+    name: str,
+    event: str,
+    tags: list[str],
+    facts_kwargs: dict[str, object],
+    expected: bool | None,
+) -> None:
+    result = _structural_short_circuit(
+        condition_name=name,
+        event=event,
+        trigger_tags=tags,
+        structural=StructuralFacts(job_id="J1", **facts_kwargs),  # type: ignore[arg-type]
+    )
+
+    if expected is None:
+        assert result is None
+    else:
+        assert result is not None
+        assert result.matched is False
 
 
 @pytest.mark.asyncio

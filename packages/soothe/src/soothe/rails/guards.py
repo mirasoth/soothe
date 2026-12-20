@@ -12,7 +12,7 @@ from typing import Any, Protocol
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
-from soothe.rails.builtins_exec import RailJobState
+from soothe.rails.budgets import MAX_FEEDBACK_ROUNDS_DEFAULT
 from soothe.rails.trace_store import GuardResult
 
 logger = logging.getLogger(__name__)
@@ -79,7 +79,7 @@ class StructuralFacts:
     any_integrate_completed: bool = False
     feedback_inflight: bool = False
     feedback_round: int = 0
-    max_feedback_rounds: int = RailJobState.max_feedback_rounds
+    max_feedback_rounds: int = MAX_FEEDBACK_ROUNDS_DEFAULT
     acceptance_met: bool = False
     below_slice_budget: bool = True
     slices_ready_unspawned: bool = False
@@ -387,9 +387,7 @@ def _resolve_needs_commit(view: _ConditionView) -> GuardResult:
 
 
 def _resolve_ready_for_next_wave(view: _ConditionView) -> GuardResult:
-    """Deprecated as a spawn barrier. Alias to
-    slices_ready_to_spawn so older YAML does not withhold ready slices.
-    """
+    """Fan-out-only spelling of the slice-spawn gate."""
     structural = view.structural
     if not _fanout_mode(structural):
         return GuardResult(

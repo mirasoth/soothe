@@ -11,13 +11,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from soothe.rails.budgets import ENGINE_PARALLEL_DEFAULT, SCOUT_COUNT_DEFAULT
+from soothe.rails.budgets import (
+    ENGINE_PARALLEL_DEFAULT,
+    MAX_FEEDBACK_ROUNDS_DEFAULT,
+    SCOUT_COUNT_DEFAULT,
+)
 from soothe.rails.builtins_exec import (
     BuiltinResult,
+    GoalAnnotation,
     RailBuiltinExecutor,
     RailJobState,
     acceptance_latch_met,
-    is_mergeable_maker_ann,
+    is_wave_maker_ann,
 )
 
 if TYPE_CHECKING:
@@ -416,7 +421,7 @@ class LoopRailInterpreter:
         job_state = await self._builtins.job_state(event.job_id)
         below_slice_budget = True
         feedback_round = 0
-        max_feedback_rounds = RailJobState.max_feedback_rounds
+        max_feedback_rounds = MAX_FEEDBACK_ROUNDS_DEFAULT
         rail_acceptance = False
         slices_ready_unspawned = False
         trigger_needs_merge = False
@@ -464,13 +469,12 @@ class LoopRailInterpreter:
             return getattr(node, "branch_status", None) if node is not None else None
 
         def _is_wave_maker(gid: str, tags: list[str]) -> bool:
-            """Active wave maker — exclude feedback optimize and pruned retries."""
-            ann = job_state.annotations.get(gid) if job_state is not None else None
-            if ann is not None:
-                # Single-source maker predicate (builtins_exec).
-                return is_mergeable_maker_ann(ann)
-            # Annotation absent (state trimmed): fall back to tags + CE status.
-            if "implementation" not in tags or "feedback" in tags:
+            """Active wave maker — exclude feedback optimize and pruned retries.
+
+            `tags` is the annotation ∪ CE `rail_tags` union, so a goal whose
+            annotation lost its tags after a restart still counts as a maker.
+            """
+            if not is_wave_maker_ann(GoalAnnotation(tags=list(tags))):
                 return False
             return _branch_status(gid) != "pruned"
 

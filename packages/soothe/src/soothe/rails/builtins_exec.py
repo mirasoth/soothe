@@ -28,6 +28,7 @@ from soothe.context.models import TERMINAL_STATES, GoalNode, StepExecution, Step
 from soothe.rails import worktree_ops
 from soothe.rails.budgets import (
     ENGINE_PARALLEL_DEFAULT,
+    MAX_FEEDBACK_ROUNDS_DEFAULT,
     MAX_SLICES_DEFAULT,
     SCOUT_COUNT_DEFAULT,
 )
@@ -146,7 +147,7 @@ class RailJobState:
     engine_max_parallel_goals: int | None = None
     # find→optimize→verify feedback rounds (fan-out rails)
     feedback_round: int = 0
-    max_feedback_rounds: int = 8
+    max_feedback_rounds: int = MAX_FEEDBACK_ROUNDS_DEFAULT
     acceptance_met: bool = False
     # RFC-231 M2: rail YAML ``verbs:`` overrides (brief/tags/role per catalog verb)
     verb_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -179,7 +180,7 @@ class RailJobState:
     def default_job_branch(job_id: str) -> str:
         """The fallback git branch name for a job (single source).
 
-        Every ``state.job_branch or <default>`` site previously spelled this
+        Every `state.job_branch or <default>` site previously spelled this
         literal; one typo'd site annotated goals against a differently-named
         branch (a latent merge-routing bug).
         """
@@ -273,8 +274,8 @@ def state_to_payload(state: RailJobState) -> dict[str, Any]:
 def state_from_payload(raw: dict[str, Any], job_id: str) -> RailJobState:
     """Reconstruct a `RailJobState` from its persisted payload (single read side).
 
-    Accepts the legacy `max_waves` alias for `max_slices` from older rail
-    state files.
+    Persisted payloads may carry `max_waves` instead of `max_slices`; both
+    name the same expansion budget.
     """
     annotations: dict[str, GoalAnnotation] = {}
     for gid, ann_raw in (raw.get("annotations") or {}).items():
@@ -324,7 +325,7 @@ def state_from_payload(raw: dict[str, Any], job_id: str) -> RailJobState:
             else None
         ),
         feedback_round=int(raw.get("feedback_round") or 0),
-        max_feedback_rounds=int(raw.get("max_feedback_rounds") or RailJobState.max_feedback_rounds),
+        max_feedback_rounds=int(raw.get("max_feedback_rounds") or MAX_FEEDBACK_ROUNDS_DEFAULT),
         acceptance_met=bool(raw.get("acceptance_met")),
         verb_overrides=_coerce_verb_overrides(raw.get("verb_overrides")),
         last_pause_clarify=(
@@ -1421,7 +1422,6 @@ class RailBuiltinExecutor:
             max_slices=max(
                 state.effective_max_slices(), state.effective_engine_max_parallel_goals()
             ),
-            require_plan=state.require_plan,
         )
         if resolution.source == "missing_plan" or not resolution.slices:
             detail = resolution.detail or "LLM wave plan missing; refusing rigid defaults"

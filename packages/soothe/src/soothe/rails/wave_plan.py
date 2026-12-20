@@ -39,6 +39,7 @@ from pydantic import (
 from soothe.rails.budgets import (
     MAX_SLICES_MAX,
     MAX_SLICES_MIN,
+    MAX_WAVES_MAX,
     MAX_WAVES_MIN,
     SCOUT_COUNT_MAX,
     SCOUT_COUNT_MIN,
@@ -116,7 +117,7 @@ class WavePlan(BaseModel):
     max_waves: int | None = Field(
         default=None,
         ge=MAX_WAVES_MIN,
-        le=MAX_SLICES_MAX,
+        le=MAX_WAVES_MAX,
         description="Expansion budget alias for max_slices (accepted on ingest)",
     )
     independence: str | None = None
@@ -218,11 +219,9 @@ class FanoutResolution(BaseModel):
     source: Literal[
         "decompose_plan",
         "wave_slices",
-        "wave_plan",
         "missing_plan",
     ]
     clamped_from: int | None = None
-    plan: WavePlan | None = None
     detail: str = ""
 
 
@@ -778,14 +777,12 @@ def resolve_fanout_slices(
     wave_slices: list[str] | None,
     decompose_plan: list[dict[str, Any]] | None,
     max_slices: int,
-    require_plan: bool = True,
 ) -> FanoutResolution:
     """Resolve maker slice ids from CE/rail state only (+ engine clamp).
 
-    The `wave_plan` source branch of the resolution ladder is unreachable in
-    production (the sole caller passes the applied-state view; a validated
-    WavePlan always lands in `wave_slices` via ingest first) — the dead
-    `plan` parameter and its branch were removed.
+    A validated WavePlan reaches rail state as `wave_slices` (or a
+    `decompose_plan`) before this runs, so the ladder reads applied state and
+    reports `missing_plan` when neither is present.
     """
     source: Literal["decompose_plan", "wave_slices", "missing_plan"]
     raw: list[str]
@@ -811,34 +808,22 @@ def resolve_fanout_slices(
             slices=[],
             source="missing_plan",
             clamped_from=None,
-            plan=None,
             detail=detail,
         )
 
     clamped, clamped_from = clamp_slice_list(raw, max_slices=max_slices)
     if not clamped:
-        detail = "wave plan resolved to an empty slice list after clamp"
-        if require_plan:
-            return FanoutResolution(
-                slices=[],
-                source="missing_plan",
-                clamped_from=clamped_from,
-                plan=None,
-                detail=detail,
-            )
         return FanoutResolution(
             slices=[],
             source="missing_plan",
             clamped_from=clamped_from,
-            plan=None,
-            detail=detail,
+            detail="wave plan resolved to an empty slice list after clamp",
         )
 
     return FanoutResolution(
         slices=clamped,
         source=source,
         clamped_from=clamped_from,
-        plan=None,
         detail="",
     )
 
