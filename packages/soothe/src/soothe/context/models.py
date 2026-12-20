@@ -221,6 +221,7 @@ class StepNode(BaseModel):
     replacement_of: str | None = None
     full_description: str | None = None
     expected_output: str | None = None
+    coverage_evidence_fingerprint: str | None = None
     execution_hint: ExecutionHint | None = None
     recompose_count: int = 0
     kind: StepKind = "action"

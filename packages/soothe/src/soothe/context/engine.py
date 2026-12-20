@@ -1123,12 +1123,14 @@ class ContextEngine:
         for step in steps:
             step.plan_iteration = plan_iteration
             goal.steps.add_step(step)
-            await self._record_status_event(
+            self._append_status_event(
                 goal_id,
                 kind="step_added",
                 status=step.status,
                 step_id=step.id,
             )
+        # One DAG write per batch; per-step writes multiplied plan commits by N.
+        await self._persist_status_now()
 
     async def activate_step(self, goal_id: str, step_id: str) -> None:
         """Mark a pending step as actively executing (live monitor / top)."""
@@ -1213,8 +1215,6 @@ class ContextEngine:
     async def get_ledger(self, phases: list[str] | None = None) -> list[BaseMessage]:
         """Return ledger messages, optionally filtered by phase."""
         return self._ledger.get_messages(phases)
-
-    # ── Status events ─────────────────────────────────────────────
 
     def _append_status_event(
         self,
@@ -1344,15 +1344,15 @@ class ContextEngine:
 
     async def save(self) -> None:
         """Persist current DAG and ledger state with full message fidelity."""
-        await self._persist_now()
-        self._save_dirty = False
+        written = await self._persist_now()
+        self._save_dirty = not written
 
     async def save_if_dirty(self) -> bool:
-        """Flush a deferred save; return True when a write was performed."""
+        """Flush a deferred save; return True when a write succeeded."""
         if not self._save_dirty:
             return False
         await self.save()
-        return True
+        return not self._save_dirty
 
     def persistence_snapshot(self) -> tuple[Any, list[dict[str, Any]]]:
         """Return DAG and ledger payloads for unified goal-boundary persist.
@@ -1367,8 +1367,13 @@ class ContextEngine:
             ledger_data.append(dump)
         return self._dag, ledger_data
 
-    async def _persist_now(self) -> None:
-        """Write DAG and ledger to the persistence backend."""
+    async def _persist_now(self) -> bool:
+        """Write DAG and ledger to the persistence backend.
+
+        Returns:
+            True when both writes landed; False when the backend failed (the
+            caller keeps the state dirty so a later boundary retries).
+        """
         try:
             dag, ledger_data = self.persistence_snapshot()
             await self._persistence.save_dag(dag)
@@ -1382,6 +1387,8 @@ class ContextEngine:
                 self._persist_fail_count,
                 exc_info=True,
             )
+            return False
+        return True
 
     async def load(self) -> bool:
         """Load persisted state. Returns True if DAG was loaded."""
@@ -1422,7 +1429,7 @@ class ContextEngine:
             goal = self._dag.get_goal(goal_id)
             if goal is None:
                 continue
-            await self._record_status_event(
+            self._append_status_event(
                 goal_id,
                 kind="goal_recovered",
                 status=goal.status,
@@ -1437,4 +1444,5 @@ class ContextEngine:
                     ),
                 )
                 failed.append(goal_id)
+        await self._persist_status_now()
         return [gid for gid in recovered if gid not in failed]

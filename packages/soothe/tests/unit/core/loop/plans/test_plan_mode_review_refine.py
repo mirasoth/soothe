@@ -251,6 +251,45 @@ def test_node_plan_review_keeps_old_draft_when_refinement_fails() -> None:
     assert result is handle_out
 
 
+def test_node_plan_review_reports_artifact_write_failure() -> None:
+    """A refined plan that cannot be written is a failure, not a completion."""
+    ctx = _build_ctx(plan_markdown="# Plan\n\nOriginal plan.")
+    ctx.scratch.plan_review_comments = "reuse deepagents tokens"
+    state = {
+        "relay_state": {
+            "answers": _answers_slot("reuse deepagents tokens"),
+            "inbox": [],
+            "active_origin": "plan_mode_review",
+            "scratch": {
+                "plan_draft_path": ctx.scratch.plan_draft_path,
+                "plan_draft_markdown": ctx.scratch.plan_draft_markdown,
+            },
+        }
+    }
+
+    handle_out = plan_mode_review.build_plan_mode_review_pending(ctx)
+    handle_out["plan_refinement_requested"] = True
+
+    with (
+        patch.object(plan_mode_review, "handle_plan_mode_review_answer", return_value=handle_out),
+        patch.object(
+            plan_mode_review,
+            "_refine_plan",
+            new=AsyncMock(return_value="## Plan: Revised"),
+        ),
+        patch.object(plan_mode_review, "save_plan_draft", return_value=None),
+        patch.object(plan_mode_review, "_record_plan_completion_ledger") as mock_ledger,
+        patch.object(plan_mode_review, "build_plan_mode_review_pending") as mock_pending,
+    ):
+        result = asyncio.run(plan_mode_review.node_plan_review(ctx, state))
+
+    mock_ledger.assert_not_called()
+    mock_pending.assert_not_called()
+    assert result is handle_out
+    assert ctx.scratch.plan_draft_markdown == "# Plan\n\nOriginal plan."
+    assert ctx.scratch.plan_review_comments is None
+
+
 def test_build_refinement_trigger_includes_comments_and_prior_plan() -> None:
     """The refinement trigger message carries the feedback + prior plan."""
     msg = _build_refinement_trigger("reuse deepagents tokens", "# Plan\n\nOriginal.")

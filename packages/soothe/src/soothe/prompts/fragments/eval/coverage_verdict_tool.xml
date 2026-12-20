@@ -56,9 +56,10 @@ RULES:
   cite the existing evidence in your reasoning instead, and mark complete
   when nothing actionable remains.
 - Landed evidence closes a gap: an executed step whose outcome shows
-  `files_changed` or a `verification` result for the scope means that scope
-  is already done. Do not emit a same-named continuation for it; emit a
-  subtask only for the actually missing part, with a distinct scope.
+  `files_changed` or a passing `verification` result (`exit_code=0`,
+  `has_error=false`) for the scope means that scope is already done. Do not
+  emit a same-named continuation for it; emit a subtask only for the actually
+  missing part, with a distinct scope.
 - A close report marked `UNTRUSTED` (`assessment_unavailable=true`) is
   neither completion nor gap evidence — the structured assessment never
   ran. If that step bears on the verdict, run ONE decisive verification

@@ -62,6 +62,7 @@ def _step_action_from_node(node: StepNode) -> StepAction:
         kind=kind,  # type: ignore[arg-type]
         is_dag_root=node.parent_step_id is None,
         task_complexity=node.task_complexity,
+        coverage_evidence_fingerprint=node.coverage_evidence_fingerprint,
     )
 
 

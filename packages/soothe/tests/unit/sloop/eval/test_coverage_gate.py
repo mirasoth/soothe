@@ -19,6 +19,7 @@ from soothe.context.models import (
 )
 from soothe.sloop.eval.coverage_gate import (
     _is_toolless_single_leaf,
+    _stagnated,
     _unconsumed_signals,
     audit_signals,
     build_evidence,
@@ -169,7 +170,7 @@ class TestZeroCostSkips:
         _add_leaf(goal)
         ctx = _ctx_with_ce(ce, goal.id, task_complexity="minimal")
         with patch(_DECIDER, AsyncMock()) as model:
-            assert await decide_coverage_eval(ctx, goal, "do the work", None, "env") is False
+            assert await decide_coverage_eval(ctx, goal, "do the work", None) is False
         model.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -180,7 +181,7 @@ class TestZeroCostSkips:
         goal.steps.nodes["S1"].execution.tool_call_count = 0
         ctx = _ctx_with_ce(ce, goal.id)
         with patch(_DECIDER, AsyncMock()) as model:
-            assert await decide_coverage_eval(ctx, goal, "do the work", None, "env") is False
+            assert await decide_coverage_eval(ctx, goal, "do the work", None) is False
         model.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -193,7 +194,7 @@ class TestZeroCostSkips:
         )
         ctx = _ctx_with_ce(ce, goal.id)
         with patch(_DECIDER, AsyncMock()) as model:
-            assert await decide_coverage_eval(ctx, goal, "do the work", None, "env") is False
+            assert await decide_coverage_eval(ctx, goal, "do the work", None) is False
         model.assert_not_awaited()
         refreshed = _goal_sync(ce, goal.id)
         assert refreshed.coverage_signals[-1].consumed_by == "root_eval"
@@ -211,7 +212,7 @@ class TestZeroCostSkips:
             _DECIDER,
             AsyncMock(return_value=EvalDecision(should_run_eval=False, reasoning="covered")),
         ) as model:
-            assert await decide_coverage_eval(ctx, goal, "do the work", None, "env") is False
+            assert await decide_coverage_eval(ctx, goal, "do the work", None) is False
         model.assert_awaited_once()
 
 
@@ -227,7 +228,7 @@ class TestDecisionChain:
         ctx = _ctx_with_ce(ce, goal.id)
         decision = EvalDecision(should_run_eval=True, reasoning="uncertain")
         with patch(_DECIDER, AsyncMock(return_value=decision)) as model:
-            assert await decide_coverage_eval(ctx, goal, "do the work", None, "env") is True
+            assert await decide_coverage_eval(ctx, goal, "do the work", None) is True
         kwargs = model.await_args.kwargs
         assert kwargs["evidence"]["action_count"] == 1
         assert kwargs["evidence"]["latest_signal_kind"] == "stalled"
@@ -244,7 +245,7 @@ class TestDecisionChain:
         ctx = _ctx_with_ce(ce, goal.id)
         decision = EvalDecision(should_run_eval=False, reasoning="noise")
         with patch(_DECIDER, AsyncMock(return_value=decision)):
-            assert await decide_coverage_eval(ctx, goal, "do the work", None, "env") is False
+            assert await decide_coverage_eval(ctx, goal, "do the work", None) is False
         refreshed = _goal_sync(ce, goal.id)
         assert all(s.consumed_by == "root_eval" for s in refreshed.coverage_signals)
 
@@ -260,7 +261,7 @@ class TestDecisionChain:
         ctx = _ctx_with_ce(ce, goal.id)
         decision = EvalDecision(should_run_eval=True, reasoning="gap")
         with patch(_DECIDER, AsyncMock(return_value=decision)):
-            assert await decide_coverage_eval(ctx, goal, "do the work", None, "env") is True
+            assert await decide_coverage_eval(ctx, goal, "do the work", None) is True
         refreshed = _goal_sync(ce, goal.id)
         assert _unconsumed_signals(refreshed)
 
@@ -275,12 +276,14 @@ class TestDecisionChain:
             status="completed",
             kind="eval",
             plan_iteration=1,
-            execution=StepExecution(outcome={"evidence_fingerprint": evidence_fingerprint("env")}),
+            execution=StepExecution(
+                outcome={"evidence_fingerprint": evidence_fingerprint(build_evidence(goal))}
+            ),
         )
         goal.steps.nodes[prior.id] = prior
         ctx = _ctx_with_ce(ce, goal.id)
         with patch(_DECIDER, AsyncMock()) as model:
-            assert await decide_coverage_eval(ctx, goal, "do the work", prior, "env") == "stagnated"
+            assert await decide_coverage_eval(ctx, goal, "do the work", prior) == "stagnated"
         model.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -294,14 +297,58 @@ class TestDecisionChain:
             status="completed",
             kind="eval",
             plan_iteration=1,
-            execution=StepExecution(outcome={"evidence_fingerprint": evidence_fingerprint("old")}),
+            execution=StepExecution(outcome={"evidence_fingerprint": "stale-fingerprint"}),
         )
         goal.steps.nodes[prior.id] = prior
         ctx = _ctx_with_ce(ce, goal.id)
         decision = EvalDecision(should_run_eval=False, reasoning="covered")
         with patch(_DECIDER, AsyncMock(return_value=decision)) as model:
-            assert await decide_coverage_eval(ctx, goal, "do the work", prior, "env") is False
+            assert await decide_coverage_eval(ctx, goal, "do the work", prior) is False
         model.assert_awaited_once()
+
+
+class TestStagnationFingerprint:
+    """The fingerprint recorded at Eval insertion must survive recomposition."""
+
+    @staticmethod
+    def _goal_with_leaf() -> Any:
+        ce = ContextEngine()
+        goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+        _add_leaf(goal)
+        return goal
+
+    @staticmethod
+    def _completed_eval(fingerprint: str) -> StepNode:
+        return StepNode(
+            id="E1",
+            description="Evaluate user-goal coverage",
+            status="completed",
+            kind="eval",
+            plan_iteration=1,
+            execution=StepExecution(outcome={"evidence_fingerprint": fingerprint}),
+        )
+
+    def test_recording_before_the_eval_node_exists_still_matches(self) -> None:
+        """Evidence recomposed around the completed Eval node equals the insert-time one."""
+        goal = self._goal_with_leaf()
+        recorded = evidence_fingerprint(build_evidence(goal))
+        prior = self._completed_eval(recorded)
+        goal.steps.nodes[prior.id] = prior
+        assert _stagnated(build_evidence(goal), prior) is True
+
+    def test_new_completed_leaf_breaks_stagnation(self) -> None:
+        """Real work landing after the audit must not read as unchanged evidence."""
+        goal = self._goal_with_leaf()
+        prior = self._completed_eval(evidence_fingerprint(build_evidence(goal)))
+        goal.steps.nodes[prior.id] = prior
+        goal.steps.nodes["S2"] = StepNode(
+            id="S2",
+            description="more work",
+            status="completed",
+            close_report=StepCloseReport(goal_portion_complete=True, early_exit=False),
+            execution=StepExecution(tool_call_count=2),
+        )
+        assert _stagnated(build_evidence(goal), prior) is False
 
 
 class TestRootEvalIntegration:
@@ -337,9 +384,9 @@ class TestRootEvalIntegration:
 
 
 class TestEvidenceWindow:
-    """IG-843: hard-trigger evidence windows to the latest Eval round.
+    """Hard-trigger evidence windows to the latest Eval round.
 
-    Loop 9ed4: a round-1 early exit accumulated forever, hard-forcing an
+    Regression: a round-1 early exit accumulated forever, hard-forcing an
     audit at every later boundary; the stagnation guard never fired.
     """
 
@@ -463,7 +510,7 @@ class TestEvidenceWindow:
 
         The first Eval audits the iteration-0 wave. Once that Eval spawns its
         own continuation steps, the old wave is stale: counting it forever was
-        loop 9ed4's original failure (the stagnation guard never fired).
+        the original failure (the stagnation guard never fired).
         """
         ce = ContextEngine()
         goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
@@ -552,7 +599,7 @@ class TestEvidenceWindow:
 
 
 class TestEvalInsertionConsumesSignals:
-    """IG-843: a triggering signal's job ends when it reaches the auditor."""
+    """A triggering signal's job ends when it reaches the auditor."""
 
     @pytest.mark.asyncio
     async def test_gap_signal_consumed_when_eval_inserted(self) -> None:
@@ -591,3 +638,64 @@ class TestEvalInsertionConsumesSignals:
         assert result["root_eval_route"] == "dispatch"
         refreshed = _goal_sync(ce, goal.id)
         assert refreshed.coverage_signals[-1].consumed_by is None
+
+
+@pytest.mark.asyncio
+async def test_stagnation_fires_after_a_real_eval_round() -> None:
+    """The next boundary recomposes evidence; an unchanged round is stagnant."""
+    ce = ContextEngine()
+    goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+    _add_leaf(goal)
+    ctx = _ctx_with_ce(ce, goal.id)
+
+    decision = EvalDecision(should_run_eval=True, reasoning="audit")
+    with patch(_DECIDER, AsyncMock(return_value=decision)):
+        result = await RootEvalNode()(ctx, {})
+    assert result["root_eval_route"] == "dispatch"
+
+    refreshed = _goal_sync(ce, goal.id)
+    eval_node = next(n for n in refreshed.steps.nodes.values() if n.kind == "eval")
+    assert eval_node.coverage_evidence_fingerprint
+
+    # The audit round completes without producing new work evidence.
+    eval_node.status = "completed"
+    eval_node.execution = StepExecution(
+        outcome={"evidence_fingerprint": eval_node.coverage_evidence_fingerprint}
+    )
+
+    with patch(_DECIDER, AsyncMock()) as model:
+        assert await decide_coverage_eval(ctx, refreshed, "do the work", eval_node) == "stagnated"
+    model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_new_work_evidence_is_not_stagnant() -> None:
+    """A completed round with new work evidence still reaches the decision chain."""
+    ce = ContextEngine()
+    goal = _goal_sync(ce, GoalNode(description="do the work", status="active"))
+    _add_leaf(goal)
+    ctx = _ctx_with_ce(ce, goal.id)
+
+    decision = EvalDecision(should_run_eval=True, reasoning="audit")
+    with patch(_DECIDER, AsyncMock(return_value=decision)):
+        await RootEvalNode()(ctx, {})
+
+    refreshed = _goal_sync(ce, goal.id)
+    eval_node = next(n for n in refreshed.steps.nodes.values() if n.kind == "eval")
+    eval_node.status = "completed"
+    eval_node.execution = StepExecution(
+        outcome={"evidence_fingerprint": eval_node.coverage_evidence_fingerprint}
+    )
+    # New work landed after the audited round.
+    refreshed.steps.nodes["S2"] = StepNode(
+        id="S2",
+        description="more work",
+        status="completed",
+        close_report=StepCloseReport(goal_portion_complete=True, early_exit=False),
+        execution=StepExecution(tool_call_count=1),
+    )
+
+    follow_up = EvalDecision(should_run_eval=False, reasoning="covered")
+    with patch(_DECIDER, AsyncMock(return_value=follow_up)) as model:
+        assert await decide_coverage_eval(ctx, refreshed, "do the work", eval_node) is False
+    model.assert_awaited_once()

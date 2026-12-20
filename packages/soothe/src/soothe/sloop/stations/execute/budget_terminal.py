@@ -27,6 +27,7 @@ async def emit_goal_failed_terminal(
     reason: str,
     detail: str,
     next_action: str,
+    count_consecutive_failure: bool = False,
 ) -> None:
     """Run the shared budget-terminal failure sequence and emit completion.
 
@@ -35,6 +36,8 @@ async def emit_goal_failed_terminal(
         reason: Ledger-pair reason (`max_iterations` / `rate_limited`).
         detail: Human-readable detail for the goal-interrupted ledger pair.
         next_action: Narration line carried on the replan result.
+        count_consecutive_failure: Bump the durable consecutive-failure metric
+            (iteration exhaustion); rate-limit terminals keep their own counter.
     """
     from soothe.sloop.engine.completion.goal_interrupt_record import (
         append_goal_interrupted_ledger_pair,
@@ -52,6 +55,8 @@ async def emit_goal_failed_terminal(
         goal_record.completed_at = datetime.now(UTC)
     checkpoint.status = STATUS_IDLE
     checkpoint.thread_health_metrics.last_goal_status = STATUS_FAILED
+    if count_consecutive_failure:
+        checkpoint.thread_health_metrics.consecutive_goal_failures += 1
     await state_manager.save(checkpoint)
 
     result: PlanResult = state.previous_plan or PlanResult(

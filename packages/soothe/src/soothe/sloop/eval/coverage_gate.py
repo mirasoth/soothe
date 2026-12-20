@@ -9,6 +9,7 @@ detection so triggering evidence always reaches the auditor.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -129,8 +130,8 @@ def build_evidence(goal: Any, task_complexity: str | None = None) -> dict[str, A
     `early_exit_count` / `deferred_item_count` count only the close reports
     of the current Eval round, traced through `parent_step_id` lineage rather
     than a numeric `plan_iteration` window. Cumulative counts never decayed, so
-    loop 9ed4's round-1 early exit hard-forced an audit at every later boundary
-    and the stagnation guard never fired. New early exits still hard-trigger;
+    one early exit hard-forced an audit at every later boundary and the
+    stagnation guard never fired. New early exits still hard-trigger;
     older evidence stays in the envelope for the decision chain to read.
     """
     action_nodes = [n for n in goal.steps.nodes.values() if n.kind == "action"]
@@ -200,20 +201,45 @@ def _clean_evidence(goal: Any, evidence: dict[str, Any]) -> bool:
     )
 
 
-def evidence_fingerprint(envelope: str) -> str:
-    """Stable fingerprint of a coverage Eval envelope."""
-    return hashlib.sha256(envelope.encode("utf-8")).hexdigest()
+_FINGERPRINT_FIELDS: tuple[str, ...] = (
+    "task_complexity",
+    "action_count",
+    "used_decompose",
+    "completed_leaf_count",
+    "close_report_count",
+    "goal_portion_complete_all",
+    "early_exit_count",
+    "unassessed_close_report_count",
+    "deferred_item_count",
+    "recommendation_count",
+    "tool_call_count_total",
+    "expected_output_specified_count",
+)
+"""Work-evidence fields the stagnation guard compares.
+
+Signal fields are excluded: audit-forcing signals short-circuit earlier, and
+consumption between boundaries would make an unchanged round look different.
+"""
 
 
-def _stagnated(envelope: str, latest: Any) -> bool:
+def evidence_fingerprint(evidence: dict[str, Any]) -> str:
+    """Stable fingerprint of the work evidence an audit round would see."""
+    projection = {field: evidence.get(field) for field in _FINGERPRINT_FIELDS}
+    return hashlib.sha256(json.dumps(projection, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _stagnated(evidence: dict[str, Any], latest: Any) -> bool:
     """True when a re-audit would see exactly the evidence the last Eval saw."""
     recorded = latest.execution.outcome if latest.execution is not None else None
     if not isinstance(recorded, dict):
         return False
-    return recorded.get("evidence_fingerprint") == evidence_fingerprint(envelope)
+    recorded_fingerprint = recorded.get("evidence_fingerprint")
+    if not isinstance(recorded_fingerprint, str):
+        return False
+    return recorded_fingerprint == evidence_fingerprint(evidence)
 
 
-def _task_complexity(ctx: LoopRuntimeContext) -> str | None:
+def task_complexity(ctx: LoopRuntimeContext) -> str | None:
     routing = getattr(ctx.loop_state, "routing_classification", None)
     value = getattr(routing, "task_complexity", None)
     return str(getattr(value, "value", value)) if value is not None else None
@@ -224,7 +250,6 @@ async def decide_coverage_eval(
     goal: Any,
     user_goal: str,
     latest: Any,
-    envelope: str,
     human_directive_ids: list[str] | None = None,
 ) -> bool | str:
     """Decide whether ROOT_EVAL should insert a coverage Eval.
@@ -239,7 +264,6 @@ async def decide_coverage_eval(
         goal: CE goal whose `steps` StepDAG is coverage-ready.
         user_goal: Original user goal text.
         latest: Latest Eval StepNode, or None when no Eval has run.
-        envelope: The Eval envelope that would be inserted next.
         human_directive_ids: IDs of human directives in the envelope whose
             acknowledgement a complete verdict still owes.
 
@@ -249,7 +273,7 @@ async def decide_coverage_eval(
     """
     from soothe.sloop.eval.eval_decision import decide_eval_required
 
-    complexity = _task_complexity(ctx)
+    complexity = task_complexity(ctx)
     evidence = build_evidence(goal, complexity)
     # The bundle carries the scan results (no rescan between the checks —
     # nothing mutates the goal until signals are consumed at the end).
@@ -291,7 +315,7 @@ async def decide_coverage_eval(
         return True
 
     if latest is not None and latest.status == "completed":
-        if _stagnated(envelope, latest) and not human_directive_ids:
+        if _stagnated(evidence, latest) and not human_directive_ids:
             return "stagnated"
         # A completed Eval without a binding verdict is itself evidence that
         # coverage is unresolved; the decision chain still owns the choice.
@@ -324,4 +348,5 @@ __all__ = [
     "decide_coverage_eval",
     "evidence_fingerprint",
     "signal_lines",
+    "task_complexity",
 ]

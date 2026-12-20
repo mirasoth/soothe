@@ -680,14 +680,14 @@ class LoopCardManager:
 
         A clarification-resume turn answers a pending question for the SAME
         goal — it must not open a ghost boundary whose goal text is the
-        user's answer. Instead the parked ``awaiting_clarification`` marker
+        user's answer. Instead the parked `awaiting_clarification` marker
         is rewritten: original goal text kept, the resumed turn's completion
         folded onto it, durations and tokens summed, and the two card
         segments merged (one boundary per real goal).
 
         Returns True when the parked boundary was closed, False when the
         loop is not parked (no trailing boundary, or one that is not
-        ``awaiting_clarification``) — the caller falls back to the append
+        `awaiting_clarification`) — the caller falls back to the append
         path (orphan answers are converted to continuation goals upstream
         and never reach this call).
         """
@@ -711,7 +711,8 @@ class LoopCardManager:
             goal_id=str(last_data.get("goal_id") or "") or (goal_id or ""),
             goal_text=str(last_data.get("goal_text") or "").strip(),
             status=status,
-            goal_completion_text=goal_completion,
+            goal_completion_text=goal_completion
+            or str(last_data.get("goal_completion_text") or ""),
             started_at=str(last_data.get("started_at") or "").strip(),
             completed_at=completed_at or datetime.now(UTC).isoformat(),
             duration_ms=int(last_data.get("duration_ms") or 0) + duration_ms,

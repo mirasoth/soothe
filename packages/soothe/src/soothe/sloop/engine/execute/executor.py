@@ -404,8 +404,8 @@ def _capture_interrupts(
     step halts and resumes via `Command(resume=...)` when its entry reaches
     the head. Exception: an execute-origin ask whose questions were already
     answered in this goal run is not re-asked — the prior answer is returned
-    as an auto-resume payload (loop 9ed4: the operator answered the same
-    cleanse question twice with opposite choices).
+    as an auto-resume payload, so the operator is never asked the same
+    question twice.
 
     Returns `(captured, already_answered_resume)`.
     """
@@ -617,8 +617,8 @@ class Executor:
         """This step's own unanswered entry is queued in the inbox.
 
         Strictly per-step: only an entry owned by this step counts — a
-        sibling's ticket at the shared head never does (loop 7e4b: sibling
-        tickets parked completed steps as zombies). This is the
+        sibling's ticket at the shared head never does, otherwise sibling
+        tickets park completed steps as zombies. This is the
         defense-in-depth behind the station's `blocked_step_ids` filter: a
         re-dispatched step whose own ticket is still queued parks on it
         instead of completing/failing.
@@ -1516,7 +1516,8 @@ class Executor:
                         if isinstance(chunk, tuple) and len(chunk) == _TUPLE_LEN:
                             _namespace, mode, data = chunk
                             if mode == "updates":
-                                # Legacy path: ignore updates if a backend still emits them.
+                                # `updates` frames carry no per-step payload
+                                # this stream consumes; drop them.
                                 continue
                         yield chunk
                 except asyncio.CancelledError:
@@ -4139,10 +4140,10 @@ class Executor:
             # verdict (prose leakage) forces a re-audit round at ROOT_EVAL.
             if step.kind == "eval" and step_verdicts:
                 primary_outcome["coverage_verdict"] = step_verdicts[-1]
-            if step.kind == "eval":
-                from soothe.sloop.eval.coverage_gate import evidence_fingerprint
-
-                primary_outcome["evidence_fingerprint"] = evidence_fingerprint(envelope)
+            if step.kind == "eval" and step.coverage_evidence_fingerprint:
+                # Boundary evidence the Eval round audited, stamped by ROOT_EVAL
+                # so the next boundary can detect stagnation.
+                primary_outcome["evidence_fingerprint"] = step.coverage_evidence_fingerprint
 
             # Consecutive-empty-completion watchdog: track steps that "complete"
             # with zero tools and minimal output. After N consecutive empties,

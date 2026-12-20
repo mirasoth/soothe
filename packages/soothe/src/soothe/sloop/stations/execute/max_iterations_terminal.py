@@ -23,4 +23,5 @@ async def emit_max_iterations_terminal(ctx: LoopRuntimeContext) -> None:
         reason="max_iterations",
         detail=f"iteration limit {state.max_iterations} reached",
         next_action="I've hit the iteration limit; I'll pause here.",
+        count_consecutive_failure=True,
     )

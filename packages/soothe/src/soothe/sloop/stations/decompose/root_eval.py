@@ -7,6 +7,7 @@ from typing import Any
 
 from soothe.sloop.clarification.directive_history import (
     answer_directive_id,
+    backfill_directive_ids,
     human_directive_ids,
     is_human_directive_answer,
     is_real_answer,
@@ -166,10 +167,10 @@ async def _try_failed_step_retry(
 def dispatch_wave_budget(ctx: LoopRuntimeContext) -> tuple[bool, int, int]:
     """Whether DISPATCH has hit its ``max_waves`` cap for the current goal.
 
-    Single source of the wave-budget check — ``DispatchNode.process`` calls
+    Single source of the wave-budget check — `DispatchNode.process` calls
     this too, so ROOT_EVAL's break-the-spin guard can never drift from the
     cap DISPATCH itself enforces (the spin burns the whole LangGraph
-    recursion budget on one goal when ``max_waves`` is reached while the
+    recursion budget on one goal when `max_waves` is reached while the
     action tree still has ready non-eval steps).
 
     Returns ``(exhausted, wave, max_waves)``.
@@ -220,8 +221,8 @@ def _human_directive_ids(history: Any) -> list[str]:
     """Stored identifiers of human-answered clarification Q&A pairs.
 
     Ids are assigned at write time and stored on the entry, so a trimmed or
-    rewritten history never renumbers them (loop 9ed4 saw `H1` flip meaning
-    mid-goal). ROOT_EVAL uses these to check that a `complete=true` verdict
+    rewritten history never renumbers them and an id cannot flip meaning
+    mid-goal. ROOT_EVAL uses these to check that a `complete=true` verdict
     explicitly accounted for every operator directive.
     """
     return human_directive_ids(history)
@@ -251,8 +252,7 @@ def _format_prior_clarifications(history: Any) -> str:
             q = _question_text(questions[i]) if i < len(questions) else "(no question)"
             a = str(answers[i]) if i < len(answers) else "(no answer)"
             # Single source for "not a real answer": retry/bypass provenance
-            # or any sentinel spelling (the old local `_RETRY_SENTINEL`
-            # short-form check let the long veritas sentinel through).
+            # or any sentinel spelling.
             if not is_real_answer(str(source), a):
                 continue
             conf_str = f" (conf={confidence:.2f})" if confidence is not None else ""
@@ -288,8 +288,8 @@ def _eval_lineage_lines(node: Any, nodes: list[Any]) -> str:
 
     The previous Eval rounds' verdicts and the steps they spawned are the
     lineage the next audit must see: without them a reworded recommendation
-    from an old close report re-entered as new work (loop 9ed4 ran the same
-    scope three times under three titles).
+    from an old close report re-enters as new work and the same scope runs
+    again under a new title.
     """
     if node.kind != "eval":
         return ""
@@ -630,6 +630,8 @@ class RootEvalNode(LoopNode):
                 history = state.get("clarification_history")
                 if history is None:
                     history = getattr(ctx.loop_state, "clarification_history", None)
+                if isinstance(history, list):
+                    history = backfill_directive_ids(history)
                 human_directive_ids = _human_directive_ids(history)
                 latest = goal.steps.latest_eval()
                 if latest is not None:
@@ -663,7 +665,6 @@ class RootEvalNode(LoopNode):
                     goal=goal,
                     user_goal=user_goal,
                     latest=latest,
-                    envelope=envelope,
                     human_directive_ids=human_directive_ids,
                 )
                 if evaluation is False:
@@ -678,7 +679,10 @@ class RootEvalNode(LoopNode):
                 # boundary (loop 9ed4's signals stayed unconsumed forever).
                 from soothe.sloop.eval.coverage_gate import (
                     audit_signals,
+                    build_evidence,
                     consume_signals,
+                    evidence_fingerprint,
+                    task_complexity,
                 )
 
                 consume_signals(goal, "eval", audit_signals(goal))
@@ -709,6 +713,9 @@ class RootEvalNode(LoopNode):
                     parent_step_id=root.id if root is not None else None,
                     plan_iteration=eval_round + 1,
                     kind="eval",
+                    coverage_evidence_fingerprint=evidence_fingerprint(
+                        build_evidence(goal, task_complexity(ctx))
+                    ),
                 )
                 await _maybe_await(ctx.ce.add_step(ctx.ce_goal_id, eval_node))
                 logger.info("[root_eval] inserted Eval step %s", eval_node.id)

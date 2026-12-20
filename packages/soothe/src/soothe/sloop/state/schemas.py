@@ -143,6 +143,10 @@ class StepAction(BaseModel):
         default=None,
         description="Per-step complexity (simple/complex); None falls back to goal-level intent.",
     )
+    coverage_evidence_fingerprint: str | None = Field(
+        default=None,
+        description="Fingerprint of the boundary evidence an eval step audits.",
+    )
 
     @model_validator(mode="after")
     def _validate_ask_user(self) -> StepAction:
@@ -351,9 +355,9 @@ def mint_follow_on(
 ) -> FollowOn:
     """Mint a user-confirmed (or auto) exec follow-on handoff.
 
-    Single owner of the minting ritual — the ``fol_<hex>`` id format the
-    daemon stamps as ``_follow_on_id`` for consume-once idempotency, the
-    ``exec`` kind, and the mode/confirmation defaults. Previously spelled
+    Single owner of the minting ritual — the `fol_<hex>` id format the
+    daemon stamps as `_follow_on_id` for consume-once idempotency, the
+    `exec` kind, and the mode/confirmation defaults. Previously spelled
     field-by-field at three producer sites; a drifting id format would break
     the daemon's idempotency stamping.
     """

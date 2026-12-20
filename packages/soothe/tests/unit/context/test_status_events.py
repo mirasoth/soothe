@@ -128,6 +128,40 @@ class TestInstantPersistence:
         ce._persistence.save_dag.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_failed_convergence_stays_dirty(self) -> None:
+        """A failed convergence write must not clear the dirty flag."""
+        ce = _ce()
+        goal = await ce.create_goal("Still dirty goal")
+        ce._persistence.save_dag = AsyncMock(side_effect=RuntimeError("write failed"))
+        await ce.add_step(goal.id, StepNode(id="s1", description="Step 1"))
+        assert ce._save_dirty is True
+
+        # Backend still down at the convergence boundary.
+        assert await ce.save_if_dirty() is False
+        assert ce._save_dirty is True
+
+        ce._persistence.save_dag = AsyncMock()
+        assert await ce.save_if_dirty() is True
+        assert ce._save_dirty is False
+
+    @pytest.mark.asyncio
+    async def test_add_steps_persists_once_per_batch(self) -> None:
+        ce = _ce()
+        goal = await ce.create_goal("Batch goal")
+        ce._persistence.save_dag = AsyncMock()
+
+        await ce.add_steps(
+            goal.id,
+            [
+                StepNode(id="s1", description="Step 1"),
+                StepNode(id="s2", description="Step 2"),
+                StepNode(id="s3", description="Step 3"),
+            ],
+        )
+
+        assert ce._persistence.save_dag.await_count == 1
+
+    @pytest.mark.asyncio
     async def test_save_if_dirty_noop_when_clean(self) -> None:
         ce = _ce()
         await ce.create_goal("Clean goal")

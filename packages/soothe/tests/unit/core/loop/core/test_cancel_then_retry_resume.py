@@ -163,6 +163,7 @@ async def test_iteration_gate_terminals_non_resumed_goal_at_boundary() -> None:
 
     assert result == "max_iterations"
     ctx.emit.assert_awaited()
+    assert ctx.checkpoint.thread_health_metrics.consecutive_goal_failures == 1
 
 
 # ---------------------------------------------------------------------------

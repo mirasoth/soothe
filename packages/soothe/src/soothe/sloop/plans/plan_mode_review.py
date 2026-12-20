@@ -51,7 +51,7 @@ _PLAN_MODE_REVIEW_QUESTIONS: tuple[dict, ...] = (
 # (``plan_mode_addendum.xml``) instructs the agent to emit as its final
 # message. When present in the step's last AI message, the plan body can
 # be extracted directly — no LLM synthesis call needed. Single source:
-# ``plans.artifact.PLAN_TITLE_RE`` (imported above).
+# `plans.artifact.PLAN_TITLE_RE` (imported above).
 
 
 def _build_loop_state_view(ctx: LoopRuntimeContext) -> LoopStateView:
@@ -495,7 +495,7 @@ async def _handle_review_resume(
         return None
     out = handle_plan_mode_review_answer(ctx, state)
     # Refine with comments: re-synthesize the plan with the user's
-    # feedback before re-emitting the review. ``handle_plan_mode_review_answer``
+    # feedback before re-emitting the review. `handle_plan_mode_review_answer`
     # is sync (it stored the comments on scratch + flagged the return);
     # the async synthesis happens here.
     if out.get("plan_refinement_requested"):
@@ -510,12 +510,22 @@ async def _handle_review_resume(
         refined = await _refine_plan(ctx)
         if refined:
             # Overwrite the draft + artifact; the pending payload built by
-            # ``handle_plan_mode_review_answer`` still references the *old*
+            # `handle_plan_mode_review_answer` still references the *old*
             # draft, so rebuild it from the revised plan.
             path = save_plan_draft(ctx, refined)
-            if path:
-                _record_plan_completion_ledger(ctx, refined)
-                out = build_plan_mode_review_pending(ctx)
+            if not path:
+                logger.warning(
+                    "[PlanModeReview] Refined plan could not be written to the artifact; "
+                    "re-emitting prior draft"
+                )
+                ctx.scratch.plan_review_comments = None
+                await ctx.emit(
+                    "plan_refinement_failed",
+                    {"reason": "artifact_write_failed"},
+                )
+                return out
+            _record_plan_completion_ledger(ctx, refined)
+            out = build_plan_mode_review_pending(ctx)
             ctx.scratch.plan_review_comments = None
             await ctx.emit(
                 "plan_refinement_completed",
