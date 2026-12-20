@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -43,8 +45,11 @@ class PostgresCronJobStore:
     def __init__(self, dsn: str) -> None:
         self._dsn = dsn
         self._pool: Any | None = None
+        self._closed = False
         self._init_lock = asyncio.Lock()
         self._writer_lock = asyncio.Lock()
+        self._ops = asyncio.Condition()
+        self._active_ops = 0
         logger.info("PostgresCronJobStore initialized: dsn_db=metadata")
 
     async def _ensure_pool(self) -> Any:
@@ -53,8 +58,25 @@ class PostgresCronJobStore:
         async with self._init_lock:
             if self._pool is not None:
                 return self._pool
+            if self._closed:
+                raise RuntimeError("PostgresCronJobStore is closed")
             await asyncio.to_thread(self._open_pool_sync)
             return self._pool
+
+    @asynccontextmanager
+    async def _operation(self) -> AsyncIterator[Any]:
+        """Gate one store operation: `close()` waits for it and refuses new ones."""
+        async with self._ops:
+            if self._closed:
+                raise RuntimeError("PostgresCronJobStore is closed")
+            self._active_ops += 1
+        try:
+            yield await self._ensure_pool()
+        finally:
+            async with self._ops:
+                self._active_ops -= 1
+                if self._active_ops == 0:
+                    self._ops.notify_all()
 
     def _open_pool_sync(self) -> None:
         from psycopg.rows import dict_row
@@ -85,8 +107,7 @@ class PostgresCronJobStore:
         self._pool = pool
 
     async def create(self, job: CronJob) -> CronJob:
-        async with self._writer_lock:
-            pool = await self._ensure_pool()
+        async with self._writer_lock, self._operation() as pool:
             now = datetime.now(tz=UTC)
             job.created_at = now
             job.updated_at = now
@@ -126,8 +147,8 @@ class PostgresCronJobStore:
             conn.commit()
 
     async def get(self, job_id: str) -> CronJob | None:
-        pool = await self._ensure_pool()
-        row = await asyncio.to_thread(self._get_sync, pool, job_id)
+        async with self._operation() as pool:
+            row = await asyncio.to_thread(self._get_sync, pool, job_id)
         return self._row_to_job(row) if row else None
 
     def _get_sync(self, pool: Any, job_id: str) -> dict[str, Any] | None:
@@ -141,9 +162,9 @@ class PostgresCronJobStore:
         user_id: str,
         status: JobStatus | str | None = None,
     ) -> list[CronJob]:
-        pool = await self._ensure_pool()
         status_val = status.value if isinstance(status, JobStatus) else status
-        rows = await asyncio.to_thread(self._list_by_user_sync, pool, user_id, status_val)
+        async with self._operation() as pool:
+            rows = await asyncio.to_thread(self._list_by_user_sync, pool, user_id, status_val)
         return [self._row_to_job(row) for row in rows]
 
     def _list_by_user_sync(
@@ -164,8 +185,8 @@ class PostgresCronJobStore:
                 return list(cur.fetchall())
 
     async def list_pending(self) -> list[CronJob]:
-        pool = await self._ensure_pool()
-        rows = await asyncio.to_thread(self._list_pending_sync, pool)
+        async with self._operation() as pool:
+            rows = await asyncio.to_thread(self._list_pending_sync, pool)
         return [self._row_to_job(row) for row in rows]
 
     def _list_pending_sync(self, pool: Any) -> list[dict[str, Any]]:
@@ -178,8 +199,8 @@ class PostgresCronJobStore:
 
     async def list_running(self) -> list[CronJob]:
         """List all jobs currently marked running."""
-        pool = await self._ensure_pool()
-        rows = await asyncio.to_thread(self._list_running_sync, pool)
+        async with self._operation() as pool:
+            rows = await asyncio.to_thread(self._list_running_sync, pool)
         return [self._row_to_job(row) for row in rows]
 
     def _list_running_sync(self, pool: Any) -> list[dict[str, Any]]:
@@ -192,8 +213,8 @@ class PostgresCronJobStore:
 
     async def list_cancelling(self) -> list[CronJob]:
         """List all jobs currently marked cancelling."""
-        pool = await self._ensure_pool()
-        rows = await asyncio.to_thread(self._list_cancelling_sync, pool)
+        async with self._operation() as pool:
+            rows = await asyncio.to_thread(self._list_cancelling_sync, pool)
         return [self._row_to_job(row) for row in rows]
 
     def _list_cancelling_sync(self, pool: Any) -> list[dict[str, Any]]:
@@ -206,8 +227,7 @@ class PostgresCronJobStore:
 
     async def set_last_loop_id(self, job_id: str, loop_id: str) -> bool:
         """Record the loop created by the most recent dispatch of `job_id`."""
-        async with self._writer_lock:
-            pool = await self._ensure_pool()
+        async with self._writer_lock, self._operation() as pool:
             now = datetime.now(tz=UTC).isoformat()
             return await asyncio.to_thread(self._set_last_loop_id_sync, pool, job_id, loop_id, now)
 
@@ -224,8 +244,8 @@ class PostgresCronJobStore:
 
     async def get_meta(self, key: str) -> str | None:
         """Return the stored value for a service metadata key, or None."""
-        pool = await self._ensure_pool()
-        return await asyncio.to_thread(self._get_meta_sync, pool, key)
+        async with self._operation() as pool:
+            return await asyncio.to_thread(self._get_meta_sync, pool, key)
 
     def _get_meta_sync(self, pool: Any, key: str) -> str | None:
         with pool.connection() as conn:
@@ -236,8 +256,7 @@ class PostgresCronJobStore:
 
     async def set_meta(self, key: str, value: str) -> None:
         """Upsert a service metadata key (e.g. the schedule timezone snapshot)."""
-        async with self._writer_lock:
-            pool = await self._ensure_pool()
+        async with self._writer_lock, self._operation() as pool:
             await asyncio.to_thread(self._set_meta_sync, pool, key, value)
 
     def _set_meta_sync(self, pool: Any, key: str, value: str) -> None:
@@ -263,14 +282,14 @@ class PostgresCronJobStore:
         from soothe_daemon.cron.models import cron_descriptions_equivalent
 
         kind_val = schedule_kind.value if isinstance(schedule_kind, ScheduleKind) else schedule_kind
-        pool = await self._ensure_pool()
-        rows = await asyncio.to_thread(
-            self._find_active_by_schedule_sync,
-            pool,
-            user_id,
-            kind_val,
-            schedule_value,
-        )
+        async with self._operation() as pool:
+            rows = await asyncio.to_thread(
+                self._find_active_by_schedule_sync,
+                pool,
+                user_id,
+                kind_val,
+                schedule_value,
+            )
         for row in rows:
             job = self._row_to_job(row)
             if cron_descriptions_equivalent(job.description, description):
@@ -305,8 +324,7 @@ class PostgresCronJobStore:
         status: JobStatus | str,
         last_run: datetime | None = None,
     ) -> bool:
-        async with self._writer_lock:
-            pool = await self._ensure_pool()
+        async with self._writer_lock, self._operation() as pool:
             now = datetime.now(tz=UTC).isoformat()
             status_val = status.value if isinstance(status, JobStatus) else status
             last_run_val = last_run.isoformat() if last_run else None
@@ -355,8 +373,7 @@ class PostgresCronJobStore:
         next_run: datetime,
         run_count: int,
     ) -> bool:
-        async with self._writer_lock:
-            pool = await self._ensure_pool()
+        async with self._writer_lock, self._operation() as pool:
             now = datetime.now(tz=UTC).isoformat()
             result = await asyncio.to_thread(
                 self._update_next_run_sync,
@@ -394,8 +411,8 @@ class PostgresCronJobStore:
 
     async def get_due_jobs(self, now: datetime | None = None) -> list[CronJob]:
         now = now or datetime.now(tz=UTC)
-        pool = await self._ensure_pool()
-        rows = await asyncio.to_thread(self._get_due_jobs_sync, pool, now.isoformat())
+        async with self._operation() as pool:
+            rows = await asyncio.to_thread(self._get_due_jobs_sync, pool, now.isoformat())
         return [self._row_to_job(row) for row in rows]
 
     def _get_due_jobs_sync(self, pool: Any, now_iso: str) -> list[dict[str, Any]]:
@@ -412,8 +429,7 @@ class PostgresCronJobStore:
                 return list(cur.fetchall())
 
     async def delete(self, job_id: str) -> bool:
-        async with self._writer_lock:
-            pool = await self._ensure_pool()
+        async with self._writer_lock, self._operation() as pool:
             result = await asyncio.to_thread(self._delete_sync, pool, job_id)
             if result:
                 logger.info("Deleted cron job: id=%s", job_id)
@@ -428,8 +444,8 @@ class PostgresCronJobStore:
             return deleted
 
     async def count_by_user(self, user_id: str) -> int:
-        pool = await self._ensure_pool()
-        return await asyncio.to_thread(self._count_by_user_sync, pool, user_id)
+        async with self._operation() as pool:
+            return await asyncio.to_thread(self._count_by_user_sync, pool, user_id)
 
     def _count_by_user_sync(self, pool: Any, user_id: str) -> int:
         with pool.connection() as conn:
@@ -457,10 +473,15 @@ class PostgresCronJobStore:
         )
 
     async def close(self) -> None:
-        # Writes hold `_writer_lock` across `_ensure_pool` and the SQL, so
-        # closing under the same lock waits for in-flight writes to finish.
+        """Close the pool once every in-flight read and write has finished.
+
+        Operations started after this point raise instead of reopening a pool
+        nobody will close again.
+        """
         async with self._writer_lock:
-            async with self._init_lock:
+            async with self._ops:
+                self._closed = True
+                await self._ops.wait_for(lambda: self._active_ops == 0)
                 pool = self._pool
                 self._pool = None
             if pool is not None:

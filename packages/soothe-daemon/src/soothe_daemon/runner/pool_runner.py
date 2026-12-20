@@ -1857,6 +1857,21 @@ class ProcessPool:
             return True  # Gone means cancelled
         return worker.status == WorkerStatus.IDLE or not worker.process.is_alive()
 
+    def _deliver_shutdown_terminal(self, response_queue: asyncio.Queue) -> None:
+        """Queue a synthetic `ready` + `cancelled` pair for one pending request.
+
+        The bridges stop routing during shutdown, so a consumer blocked on
+        `response_queue.get()` needs its terminal frames injected here.
+        """
+        for frame in (("ready", None), ("cancelled", None)):
+            if response_queue.full():
+                dropped_type, _ = response_queue.get_nowait()
+                logger.warning(
+                    "ProcessPool: dropped %s frame to deliver shutdown terminal",
+                    dropped_type,
+                )
+            response_queue.put_nowait(frame)
+
     async def shutdown(self) -> None:
         """Graceful shutdown: signal workers, wait, then force-kill."""
         self._running = False
@@ -1879,6 +1894,23 @@ class ProcessPool:
                 pass
             self._health_task = None
 
+        # Signal cooperative cancel and hand every in-flight consumer its
+        # terminal before the bridges stop routing; otherwise a pending
+        # `submit()` waits on a queue nothing will ever fill again.
+        for worker in self._workers.values():
+            if worker.is_alive() and worker.current_request_id is not None:
+                if not worker.cancel_event.is_set():
+                    worker.cancel_event.set()
+                    logger.info(
+                        "ProcessPool: cooperative cancel on shutdown for worker %s "
+                        "(loop_id=%s, request_id=%s)",
+                        worker.worker_id,
+                        worker.current_loop_id,
+                        worker.current_request_id,
+                    )
+        for response_queue in list(self._pending_responses.values()):
+            self._deliver_shutdown_terminal(response_queue)
+
         for task in list(self._bridge_tasks.values()):
             task.cancel()
         for task in list(self._bridge_tasks.values()):
@@ -1900,20 +1932,6 @@ class ProcessPool:
         logger.info("ProcessPool: shutting down %d workers", len(self._workers))
 
         loop = asyncio.get_event_loop()
-
-        # Signal cooperative cancel on any worker mid-request so the in-flight
-        # stream unwinds as a cancelled terminal instead of a stream error.
-        for worker in self._workers.values():
-            if worker.is_alive() and worker.current_request_id is not None:
-                if not worker.cancel_event.is_set():
-                    worker.cancel_event.set()
-                    logger.info(
-                        "ProcessPool: cooperative cancel on shutdown for worker %s "
-                        "(loop_id=%s, request_id=%s)",
-                        worker.worker_id,
-                        worker.current_loop_id,
-                        worker.current_request_id,
-                    )
 
         # Send shutdown sentinel to all workers
         for worker in self._workers.values():

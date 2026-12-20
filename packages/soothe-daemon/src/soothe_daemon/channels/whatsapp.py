@@ -237,9 +237,13 @@ class WhatsAppChannel(Channel):
             except asyncio.CancelledError:
                 break
             except Exception as e:
+                logger.warning("[WhatsApp] Bridge connection error: %s", e)
+            finally:
+                # A clean bridge close raises nothing, so clear the connection
+                # state here; `send()` must not reach a closed socket during
+                # the reconnect wait.
                 self._connected = False
                 self._ws = None
-                logger.warning("[WhatsApp] Bridge connection error: %s", e)
 
             if self._running:
                 logger.info("[WhatsApp] Reconnecting in 5 seconds...")

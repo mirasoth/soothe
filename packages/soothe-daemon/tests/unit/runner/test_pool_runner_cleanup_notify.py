@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -78,3 +79,27 @@ async def test_shutdown_sets_cancel_event_for_busy_worker() -> None:
     await pool.shutdown()
 
     worker.cancel_event.set.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_delivers_cancelled_terminal_to_pending_consumer() -> None:
+    """A consumer blocked on its response queue unblocks when shutdown runs."""
+    worker = _worker(alive=False)
+    worker.cancel_event = MagicMock()
+    worker.cancel_event.is_set.return_value = False
+    worker.process.is_alive.side_effect = [True, False, False, False]
+    pool = _make_pool(worker)
+    response_queue: asyncio.Queue = asyncio.Queue()
+    pool._pending_responses = {"req-123": response_queue}
+    pool._running = True
+    pool._notify_worker_slot_available = AsyncMock()
+    pool._dispatch_stats_task = None
+    pool._health_task = None
+    pool._bridge_tasks = {}
+    pool._abandon_drain_tasks = set()
+    pool._worker_available = None
+
+    await pool.shutdown()
+
+    assert response_queue.get_nowait() == ("ready", None)
+    assert response_queue.get_nowait() == ("cancelled", None)

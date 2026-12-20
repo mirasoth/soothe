@@ -76,8 +76,11 @@ class _FakeConnect:
 @pytest.mark.asyncio
 async def test_normal_bridge_close_waits_before_reconnect() -> None:
     channel = _channel()
+    observed: dict[str, object] = {}
 
     async def _stop_on_sleep(_seconds: float) -> None:
+        observed["connected"] = channel._connected
+        observed["ws"] = channel._ws
         channel._running = False
 
     fake_websockets = SimpleNamespace(connect=lambda _url: _FakeConnect())
@@ -91,3 +94,4 @@ async def test_normal_bridge_close_waits_before_reconnect() -> None:
         await channel.start()
 
     sleep.assert_awaited_once_with(5)
+    assert observed == {"connected": False, "ws": None}
