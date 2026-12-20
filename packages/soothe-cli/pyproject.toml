@@ -22,7 +22,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    "soothe-client-python>=1.2.6,<2.0.0",  # WebSocket transport + wire/display/ux contracts (absorbed from soothe-sdk in v1.1.0; 1.2.6 adds TOOL_BUDGET_EXHAUSTED consumed by the TUI budget badge)
+    "soothe-client-python>=1.2.8,<2.0.0",  # WebSocket transport + wire/display/ux contracts (absorbed from soothe-sdk in v1.1.0; 1.2.6 adds TOOL_BUDGET_EXHAUSTED consumed by the TUI budget badge; 1.2.8 keeps non_standard tool blocks in the stream filter)
     "langchain-core>=1.6.0,<2.0.0",  # card_binder message types (CLI-owned transcript binder)
     "typer>=0.9.0,<2.0.0",          # CLI framework
     "textual>=8.0.0,<10.0.0",       # TUI framework

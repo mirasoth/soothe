@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stop process-pool submissions from hanging after a worker is killed, and report cooperative cancellation for in-flight runs during shutdown.
 - Keep cron writes from being lost on shutdown, and make stale-loop reconciliation and stall detection agree on one timestamp parser.
 - Deduplicate WhatsApp bridge messages that arrive without an id, and pause before reconnecting after a normal bridge close.
-- Keep tool calls wrapped in `non_standard` blocks from being dropped by the client stream filter (requires a client built from source; the released `soothe-client-python` does not carry it yet).
+- Keep tool calls wrapped in `non_standard` blocks from being dropped by the client stream filter.
 - Pass the auto-confirm proposal (answer, confidence, timeout) through to the clarification card so clients can start their confirm window.
 - Dedup eval continuation proposals against existing action steps and window hard-trigger audit evidence to the latest round, so a stale signal cannot force an audit at every boundary.
 - Unregister query tasks aborted by a pre-start cancel, so the daemon no longer reports a finished turn as active or counts it against the concurrency limit.
