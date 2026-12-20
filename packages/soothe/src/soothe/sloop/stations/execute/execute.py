@@ -17,6 +17,7 @@ from soothe.sloop.clarification.approval_options import (
 from soothe.sloop.clarification.detector import ClarificationDetector
 from soothe.sloop.clarification.directive_history import (
     append_history_entry,
+    backfill_directive_ids,
     cap_history,
     is_real_answer,
     prior_answers_for_questions,
@@ -177,6 +178,7 @@ def _maybe_record_gate_answer(
         if channel_history is not None
         else list(getattr(state, "clarification_history", []) or [])
     )
+    history = backfill_directive_ids(history)
     append_history_entry(
         history,
         questions=list(questions),
@@ -240,7 +242,7 @@ def _coverage_gate_already_answered(
     sentinel), the gate is skipped instead of re-queued to the relay. The
     eval envelope (``_eval_envelope``) includes the prior Q&A so the LLM
     can proceed to a coverage verdict or actionable subtasks instead of
-    re-asking. The matching lives in ``clarification.directive_history`` and
+    re-asking. The matching lives in `clarification.directive_history` and
     also backs the execute-origin re-ask guard.
 
     Returns ``True`` when ALL gate questions have a matching prior answer.
@@ -527,28 +529,28 @@ async def _persist_wave_outcomes_on_park(
 ) -> None:
     """Persist non-paused step outcomes to the plan DAG and CE when a wave parks.
 
-    When EXECUTE captures a clarification mid-wave, ``route_after_execute``
-    routes to ``await_clarification`` — skipping ``record_iteration``, the
+    When EXECUTE captures a clarification mid-wave, `route_after_execute`
+    routes to `await_clarification` — skipping `record_iteration`, the
     station that normally writes step outcomes to CE. Without this hook the
-    finished siblings stay ``active`` in CE, so the resumed wave re-dispatches
+    finished siblings stay `active` in CE, so the resumed wave re-dispatches
     them from scratch (fresh LLM streams, refilled tool budgets) because
-    ``get_ready_steps`` cannot see their outcomes.
+    `get_ready_steps` cannot see their outcomes.
 
-    Mirrors ``node_record_iteration``'s CE feedback (complete_step / fail_step
+    Mirrors `node_record_iteration`'s CE feedback (complete_step / fail_step
     + close_report + PCE events + explicit save) minus the iteration bookkeeping
-    that belongs to a finished wave. The explicit ``save()`` matters because
-    ``await_user`` skips its own save on resume turns.
+    that belongs to a finished wave. The explicit `save()` matters because
+    `await_user` skips its own save on resume turns.
 
     Skipped ids:
-        * ``paused_step_ids`` — the interrupted step must stay ``active`` so
+        * `paused_step_ids` — the interrupted step must stay `active` so
           the resume path re-enters its ticket thread.
-        * ``decompose_parent_ids`` — RECONCILE owns their ``decomposed``
+        * `decompose_parent_ids` — RECONCILE owns their `decomposed`
           transition; completing them here would corrupt the handoff.
 
     Args:
         ctx: Loop runtime context (CE + goal id read from it).
         step_results: Records from the parked wave (paused steps are absent —
-            the executor yields ``StepClarificationPause`` for those).
+            the executor yields `StepClarificationPause` for those).
         paused_step_ids: Step ids parked behind a clarification ticket.
         decompose_parent_ids: Step ids that queued decomposition proposals.
 

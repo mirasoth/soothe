@@ -231,7 +231,7 @@ def _goal_filtered_raw_entries(
 ) -> list[Mapping[str, Any]] | None:
     """Raw inbox entries the goal filter keeps, or `None` when malformed.
 
-    Single source for the goal filter. When ``current_goal_id`` is set,
+    Single source for the goal filter. When `current_goal_id` is set,
     entries belonging to a *different* goal are dropped — stale
     clarification interrupts from a cancelled prior goal must not leak into
     the newly submitted goal — including untagged entries that cannot be
@@ -260,7 +260,7 @@ def _goal_filtered_raw_entries(
                 "entry_goal=%s current_goal=%s interrupt_id=%s",
                 str(entry_goal_id)[:16],
                 current_goal_id[:16],
-                str(getattr(raw.get("request"), "origin_interrupt_id", ""))[:16]
+                str((raw.get("request") or {}).get("origin_interrupt_id", ""))[:16]
                 if isinstance(raw.get("request"), Mapping)
                 else "",
             )

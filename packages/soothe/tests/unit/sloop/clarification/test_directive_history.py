@@ -1,6 +1,6 @@
-"""Stable human-directive ids over the clarification history (IG-843).
+"""Stable human-directive ids over the clarification history.
 
-Loop 9ed4 regression: directive ids were re-derived positionally at read time
+Regression: directive ids were re-derived positionally at read time
 and the resume-turn history write clobbered prior entries, so `H1` meant
 "Cleanse then commit" in early audit rounds and "No, just verify" in later
 rounds of the same goal — the final verdict acknowledged the wrong directive.
@@ -14,6 +14,7 @@ from soothe.sloop.clarification.directive_history import (
     VERITAS_RETRY_SENTINEL,
     answer_directive_id,
     append_history_entry,
+    backfill_directive_ids,
     cap_history,
     human_directive_ids,
     is_human_directive_answer,
@@ -177,3 +178,93 @@ def test_marker_entry_is_inert_to_qa_readers() -> None:
         history, questions=["Q"], answers=["answer"], source="human", confidence=None
     )
     assert human_directive_ids(history) == ["H6"]
+
+
+def test_cap_history_keeps_the_newest_entry() -> None:
+    """Trimming never drops the answer that was just appended."""
+    history: list[dict] = []
+    append_history_entry(
+        history, questions=["Q1"], answers=["first directive"], source="human", confidence=None
+    )
+    for i in range(2, 6):
+        append_history_entry(
+            history, questions=[f"Q{i}"], answers=[f"a{i}"], source="veritas", confidence=0.5
+        )
+    newest = append_history_entry(
+        history, questions=["Q-last"], answers=["latest"], source="veritas", confidence=0.5
+    )
+
+    trimmed = cap_history(history, 3)
+
+    assert trimmed[-1] is newest
+
+
+def test_backfill_assigns_ids_to_legacy_entries() -> None:
+    """Entries written before the field existed get stable ids in history order."""
+    history = [
+        {
+            "questions": ["Q1"],
+            "answers": ["legacy directive"],
+            "source": "human",
+            "confidence": None,
+        },
+        {
+            "questions": ["Q2"],
+            "answers": ["veritas answer"],
+            "source": "veritas",
+            "confidence": 0.4,
+        },
+        {
+            "questions": ["Q3"],
+            "answers": ["second directive"],
+            "source": "human",
+            "confidence": None,
+        },
+    ]
+
+    backfilled = backfill_directive_ids(history)
+
+    assert backfilled is history
+    assert human_directive_ids(backfilled) == ["H1", "H2"]
+    assert answer_directive_id(backfilled[1], 0) is None
+
+
+def test_backfill_never_renumbers_stored_ids() -> None:
+    """Stored ids win; only missing slots are minted after the high-water mark."""
+    history = [
+        {
+            "questions": ["Q1"],
+            "answers": ["stored directive"],
+            "source": "human",
+            "confidence": None,
+            "directive_ids": ["H7"],
+        },
+        {
+            "questions": ["Q2"],
+            "answers": ["legacy directive"],
+            "source": "human",
+            "confidence": None,
+        },
+    ]
+
+    backfill_directive_ids(history)
+
+    assert human_directive_ids(history) == ["H7", "H8"]
+
+
+def test_backfill_then_append_continues_the_sequence() -> None:
+    history = [
+        {
+            "questions": ["Q1"],
+            "answers": ["legacy directive"],
+            "source": "human",
+            "confidence": None,
+        }
+    ]
+    backfill_directive_ids(history)
+
+    append_history_entry(
+        history, questions=["Q2"], answers=["new directive"], source="human", confidence=None
+    )
+
+    assert human_directive_ids(history) == ["H1", "H2"]

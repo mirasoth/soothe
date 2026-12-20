@@ -15,6 +15,7 @@ from soothe.events.catalog import (
 )
 from soothe.sloop.clarification.directive_history import (
     append_history_entry,
+    backfill_directive_ids,
     cap_history,
     question_text,
 )
@@ -52,10 +53,6 @@ async def _snapshot_goal_step_ids(ctx: LoopRuntimeContext) -> frozenset[str]:
     return frozenset(goal.steps.nodes)
 
 
-_EVT_CLARIFICATION_REQUESTED = CLARIFICATION_REQUESTED
-_EVT_CLARIFICATION_ANSWERED = CLARIFICATION_ANSWERED
-_EVT_CLARIFICATION_DEFERRED = CLARIFICATION_DEFERRED
-_EVT_GOAL_UNBLOCKED = GOAL_UNBLOCKED
 _QUESTION_SUMMARY_CHARS = 240
 
 
@@ -140,7 +137,7 @@ async def node_await_clarification(
         # the relay head instead of re-evaluating (and re-announcing) it.
         request = replace(request, resume_turn=True)
     if not resume_turn:
-        await ctx.emit(_EVT_CLARIFICATION_REQUESTED, requested_payload)
+        await ctx.emit(CLARIFICATION_REQUESTED, requested_payload)
         # The interactive policy pauses on a LangGraph ``interrupt`` below —
         # the graph channels survive via the checkpointer, but dispatch's CE
         # step DAG is in-memory only. Save now or the resume loads an empty
@@ -205,7 +202,7 @@ async def node_await_clarification(
 
     gate = classify_gate(request.origin_node, human_attached=human_attached_to(policy))
     await ctx.emit(
-        _EVT_CLARIFICATION_ANSWERED,
+        CLARIFICATION_ANSWERED,
         {
             "source": answer.source,
             "confidence": answer.confidence,
@@ -233,7 +230,7 @@ async def node_await_clarification(
         loop_id = getattr(ctx.state_manager, "loop_id", None)
         if goal_id:
             await ctx.emit(
-                _EVT_GOAL_UNBLOCKED,
+                GOAL_UNBLOCKED,
                 {
                     "goal_id": goal_id,
                     "old_status": "awaiting_clarification",
@@ -290,6 +287,7 @@ async def node_await_clarification(
         history = list(channel_history)
     else:
         history = list(getattr(loop_state, "clarification_history", []) or [])
+    history = backfill_directive_ids(history)
     append_history_entry(
         history,
         questions=list(request.questions),
@@ -335,7 +333,7 @@ async def _hard_defer(
 ) -> dict[str, Any]:
     relay = getattr(ctx, "relay", None)
     await ctx.emit(
-        _EVT_CLARIFICATION_DEFERRED,
+        CLARIFICATION_DEFERRED,
         {
             "reason": reason,
             "defer_kind": defer_kind,

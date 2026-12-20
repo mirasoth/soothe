@@ -3,12 +3,12 @@
 The clarification history is the graph channel written by AWAIT_USER and the
 inline-gate recorder; a human answer becomes an authoritative goal extension.
 Directive ids used to be re-derived positionally at read time, so any history
-rewrite renumbered them — loop 9ed4 saw `H1` mean "Cleanse then commit" in
-early audit rounds and "No, just verify" in later rounds of the same goal,
-and the final verdict acknowledged the wrong directive. Ids are now assigned
-at write time, stored on the entry, and backfilled in place for entries
-written before the field existed. Trimming keeps a marker entry that carries
-the highest assigned number so a retired id is never reused.
+rewrite renumbered them — one id could mean "Cleanse then commit" in early
+audit rounds and "No, just verify" in later rounds of the same goal, and the
+final verdict acknowledged the wrong directive. Ids are now assigned at write
+time, stored on the entry, and backfilled in place for entries written before
+the field existed. Trimming keeps a marker entry that carries the highest
+assigned number so a retired id is never reused.
 """
 
 from __future__ import annotations
@@ -118,19 +118,49 @@ def append_history_entry(
     return entry
 
 
+def backfill_directive_ids(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Assign stored ids to entries written before the `directive_ids` field.
+
+    Ids are minted in history order starting after the current high-water
+    mark, so ids already stored are never renumbered and a later directive
+    cannot reuse a retired id. Entries are normalized in place.
+
+    Args:
+        history: Clarification history entries.
+
+    Returns:
+        The same list, with `directive_ids` aligned to `answers`.
+    """
+    next_no = _next_directive_no(history)
+    for item in history:
+        if not isinstance(item, dict):
+            continue
+        answers = [str(a) for a in (item.get("answers") or [])]
+        ids = item.get("directive_ids")
+        if not isinstance(ids, list) or len(ids) != len(answers):
+            ids = [None] * len(answers)
+        source = str(item.get("source", "unknown"))
+        for index, answer in enumerate(answers):
+            if ids[index] is None and is_human_directive_answer(source, answer):
+                ids[index] = f"H{next_no}"
+                next_no += 1
+        item["directive_ids"] = ids
+    return history
+
+
 def cap_history(history: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
     """Trim `history` to `cap` entries without losing the directive high-water mark.
 
     Directive ids are derived from the highest number seen in history. Dropping
     the entry that holds it would let a later directive reuse a retired id, so
-    a marker carrying that number is kept in the surviving window.
+    a marker carrying that number replaces the oldest surviving entry.
     """
     if len(history) <= cap:
         return history
     high_water = _high_water_no(history)
     trimmed = history[-cap:]
     if high_water > _high_water_no(trimmed):
-        trimmed = [{DIRECTIVE_HIGH_WATER_KEY: high_water}, *trimmed[:-1]]
+        trimmed = [{DIRECTIVE_HIGH_WATER_KEY: high_water}, *trimmed[1:]]
     return trimmed
 
 
@@ -195,8 +225,8 @@ def prior_answers_for_questions(questions: Any, history: Any) -> list[str] | Non
 
     Structured exact-question matching (normalized text, no content
     heuristics): an already-answered question is not re-asked — the prior
-    answer is replayed instead (loop 9ed4: the operator answered the same
-    cleanse question twice with opposite choices).
+    answer is replayed instead, so the operator is never asked the same
+    question twice with opposite choices.
     """
     if not questions or not history:
         return None
@@ -219,6 +249,7 @@ __all__ = [
     "answer_directive_id",
     "answered_question_map",
     "append_history_entry",
+    "backfill_directive_ids",
     "cap_history",
     "human_directive_ids",
     "is_human_directive_answer",
