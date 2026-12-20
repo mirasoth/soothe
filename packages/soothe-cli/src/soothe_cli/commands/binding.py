@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from soothe_client.display.transcript_types import MessageData, MessageType
 
+from soothe_cli.display.step_phases import PAUSED_STEP_PHASE
 from soothe_cli.tui.hitl_vocabulary import (
     APPROVE_LABEL,
     APPROVE_REMEMBER_LABEL,
@@ -106,7 +107,9 @@ def message_to_widget(data: MessageData) -> Widget:
                         data.id,
                     )
             phase = data.step_progress_phase or "pending"
-            if phase == "running":
+            if phase == PAUSED_STEP_PHASE:
+                w._deferred_awaiting_clarification = True
+            elif phase == "running":
                 w._deferred_running = True
             elif phase == "interrupted":
                 w._deferred_interrupted = data.step_summary or "Interrupted"
@@ -378,6 +381,8 @@ def message_from_widget(widget: Widget) -> MessageData:
         phase = widget._status
         if widget._interrupt_message:
             phase = "interrupted"
+        elif widget._awaiting_clarification:
+            phase = PAUSED_STEP_PHASE
         return MessageData(
             type=MessageType.STEP_PROGRESS,
             content="",

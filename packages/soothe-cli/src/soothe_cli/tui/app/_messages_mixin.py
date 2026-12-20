@@ -17,6 +17,7 @@ from textual.app import App
 from textual.containers import Container, VerticalScroll
 from textual.css.query import NoMatches
 
+from soothe_cli.display.step_phases import PAUSED_STEP_PHASE
 from soothe_cli.tui.app._types import (
     DeferredAction,
     _LoopHistoryPayload,
@@ -341,7 +342,9 @@ class _MessagesMixin:
                 if isinstance(context_pct, (int, float)) and context_pct > 0:
                     widget.set_context_pct(float(context_pct))
                 phase = patch.get("step_progress_phase")
-                if phase == "running":
+                if phase == PAUSED_STEP_PHASE:
+                    widget.set_awaiting_clarification()
+                elif phase == "running":
                     widget.set_running()
                     if patch.get("step_retry_attempt") is not None:
                         # In-execution retry patch: the card stays running and

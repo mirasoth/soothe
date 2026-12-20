@@ -158,6 +158,8 @@ class CognitionStepMessage(Vertical):
         self._activity_widget: Static | None = None
         self._deferred_complete: _DeferredStepComplete | None = None
         self._deferred_running: bool = False
+        self._deferred_awaiting_clarification: bool = False
+        self._awaiting_clarification: bool = False
         self._deferred_surface_sync: bool = False
         self._last_success: bool | None = None
         self._last_duration_ms: int = 0
@@ -512,6 +514,10 @@ class CognitionStepMessage(Vertical):
 
     def _flush_deferred_state_on_mount(self) -> None:
         """Apply deferred lifecycle state in a stable order after mount."""
+        if self._deferred_awaiting_clarification:
+            self._deferred_awaiting_clarification = False
+            self.set_awaiting_clarification()
+            return
         if self._deferred_interrupted is not None:
             msg = self._deferred_interrupted
             self._deferred_interrupted = None
@@ -1534,6 +1540,7 @@ class CognitionStepMessage(Vertical):
             self._ensure_running_ui()
             return
         self._status = "running"
+        self._awaiting_clarification = False
         self._has_clarification_details = False
         self._start_time = time()
         self._refresh_header_title()
@@ -1603,6 +1610,7 @@ class CognitionStepMessage(Vertical):
         summary = condense_error_text(summary)
         self._stop_animation()
         self._status = "success" if success else "error"
+        self._awaiting_clarification = False
         if retry_attempt is not None and int(retry_attempt) > 0:
             self._retry_attempt = int(retry_attempt)
         if recovered is not None:
@@ -1756,6 +1764,7 @@ class CognitionStepMessage(Vertical):
         """
         self._stop_animation()
         self._status = "pending"
+        self._awaiting_clarification = True
         self._refresh_header_title()
         try:
             colors = theme.get_theme_colors(self)
@@ -1776,6 +1785,7 @@ class CognitionStepMessage(Vertical):
         """
         self._stop_animation()
         self._status = "pending"
+        self._awaiting_clarification = False
         self._refresh_header_title()
         try:
             colors = theme.get_theme_colors(self)
@@ -1797,6 +1807,7 @@ class CognitionStepMessage(Vertical):
         """
         self._stop_animation()
         self._status = "error"
+        self._awaiting_clarification = False
         self._refresh_header_title()
         self._execute_assistant_buffer = ""
         self._last_completed_execute_prose = ""

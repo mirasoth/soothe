@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from soothe_cli.display.error_text import condense_error_text
+from soothe_cli.display.step_phases import PAUSED_STEP_PHASE
 from soothe_cli.display.text_preview import preview_line
 from soothe_cli.runtime.state.session_stats import format_token_count
 from soothe_cli.runtime.token_usage import fetch_conversation_token_count
@@ -191,6 +192,7 @@ async def load_ce_goals(
 
 _LIVE_STEP_PHASE_TO_STATUS: dict[str, str] = {
     "pending": "pending",
+    PAUSED_STEP_PHASE: "pending",
     "queued": "pending",
     "running": "active",
     "done": "completed",
