@@ -176,7 +176,13 @@ class SootheConfig(BaseSettings):
     Can be driven by environment variables (prefix `SOOTHE_`) or passed directly.
     """
 
-    model_config = {"env_prefix": "SOOTHE_", "extra": "ignore"}
+    model_config = {
+        "env_prefix": "SOOTHE_",
+        "extra": "ignore",
+        # Env-contract providers carry API keys into the payload; never echo
+        # them through a validation error's input value.
+        "hide_input_in_errors": True,
+    }
 
     _llm_factory: Any = None  # LLMFactory instance (lazy-initialized)
 

@@ -108,7 +108,7 @@ Add only what you actually use:
 | Classifier backend | `SOOTHE_CLASSIFIER__ENABLED=true` + `TYPESAFE_API_KEY` (optional `TYPESAFE_BASE_URL`, `TYPESAFE_MODEL`) |
 | Anthropic | `ANTHROPIC_API_KEY` |
 
-YAML wins: when `~/.soothe/config/nano.yml` or `soothe.yml` defines a block, the matching env key is ignored and logged. A role spec that names an unconfigured provider fails at startup; `SOOTHE_ALLOW_IMPLICIT_PROVIDER=1` restores the implicit fallback.
+YAML wins: when `~/.soothe/config/nano.yml` or `soothe.yml` defines a block, the matching env key is ignored and logged. When providers are configured explicitly, a role spec that names an unconfigured provider fails at startup; `SOOTHE_ALLOW_IMPLICIT_PROVIDER=1` restores the implicit fallback.
 
 📖 **[Environment variables](docs/wiki/configuration-guide/environment-variables.md)** — full contract, JSON blobs, daemon vars.
 

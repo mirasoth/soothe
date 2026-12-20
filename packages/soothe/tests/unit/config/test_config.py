@@ -1525,3 +1525,19 @@ class TestEnvProviderBootstrap:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant")
         cfg = SootheConfig()
         assert cfg.providers[0].name == "openai"
+
+    def test_validation_error_never_echoes_provider_api_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Env-contract secrets stay out of validation error text."""
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("SOOTHE_ALLOW_IMPLICIT_PROVIDER", raising=False)
+        monkeypatch.setenv("SOOTHE_PROVIDER_FOO__TYPE", "openai")
+        monkeypatch.setenv("SOOTHE_PROVIDER_FOO__API_KEY", "sk-super-secret-value")
+        monkeypatch.setenv("SOOTHE_MODEL", "ghost:model")
+
+        with pytest.raises(ValidationError) as excinfo:
+            SootheConfig()
+
+        assert "sk-super-secret-value" not in str(excinfo.value)

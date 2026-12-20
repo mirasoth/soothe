@@ -1,7 +1,7 @@
 # IG-844: Env-First Zero-Config — Soothe Runs From Environment Alone
 
 **Created**: 2026-12-17
-**Status**: In Progress (Slice 1)
+**Status**: Implemented (Slice 1); Slices 2–3 partial
 **Scope**: `packages/soothe/src/soothe/config/`,
 `packages/soothe-daemon/src/soothe_daemon/health/checks/`
 **Origin**: Operator request after a live verification on 2026-12-17: with
@@ -103,7 +103,7 @@ layer.
 | Layering | **YAML first; env only gap-fills.** No env key overrides a value YAML defines. Two env tiers, both gap-fill only: **Tier A — explicit `SOOTHE_*`** (the new contract: roles, embedding, providers, classifier) and **Tier B — implicit vendor keys** (`OPENAI_*`, `ANTHROPIC_*`, `TYPESAFE_*`, today's bootstrap). Granularity is **per top-level block / leaf key**, not whole file. |
 | YAML | Never removed. Optional overlay; `--soothe-config` / `SOOTHE_DAEMON_SOOTHE_CONFIG_PATH` unchanged. |
 | Role models | `SOOTHE_MODEL` (default role), `SOOTHE_MODEL_FAST`, `SOOTHE_MODEL_THINK`, `SOOTHE_MODEL_IMAGE`, `SOOTHE_MODEL_OCR`. Value must be `provider:model`; `;`-separated multi-spec pools keep working via `parse_model_specs` (`settings.py:978-992`). |
-| Embedding | `SOOTHE_EMBEDDING_MODEL` (`provider:model`) + `SOOTHE_EMBEDDING_DIMS`. |
+| Embedding | `SOOTHE_EMBEDDING_MODEL` (`provider:model`) + `SOOTHE_EMBEDDING_DIMENSIONS` (see deviation 1 — `SOOTHE_EMBEDDING_DIMS` is rejected). |
 | Multi-provider | `SOOTHE_PROVIDER_<NAME>__{TYPE,API_KEY,BASE_URL,MODELS,STREAMING,MAX_TOKENS,STREAM_TIMEOUT}`, synthesized by scanning the env prefix; `<NAME>` normalized to the provider name used in specs. |
 | Classifier | `TYPESAFE_API_KEY` + optional `TYPESAFE_BASE_URL` / `TYPESAFE_MODEL` / `TYPESAFE_TIMEOUT_SECONDS` / `TYPESAFE_MAX_STATES` synthesize a `provider_type: typesafe` entry and bind `classifier.provider` to it. Enablement stays **explicit** (`SOOTHE_CLASSIFIER__ENABLED=true`) — a present key must not silently switch decision paths. |
 | Nested scalars | Enable `env_nested_delimiter="__"` on `SootheConfig` (probe-verified) so `SOOTHE_PERSISTENCE__DEFAULT_BACKEND`, `SOOTHE_OBSERVABILITY__LOG_FILE_LEVEL`, `SOOTHE_AGENT__LOOP__MAX_ITERATIONS`, `SOOTHE_CLASSIFIER__*` work like the daemon's `SOOTHE_DAEMON_*__*`. Gap-fill per leaf key; YAML keeps precedence. |
@@ -231,7 +231,8 @@ Consequences for the contract:
 
 ## Implementation (Slice 1) — 2026-12-17
 
-Shipped (uncommitted):
+Shipped in `5bc3f19d3` (`feat(config): synthesize providers and role models from env
+contract`), with follow-ups in `a8cb3a1b0`:
 
 - `packages/soothe/src/soothe/config/env_contract.py` (new) —
   `apply_env_contract` (gap-fill for providers / role models / embedding /
@@ -263,7 +264,8 @@ Deviations from the draft, with reasons:
 3. **The doctor checks live in the existing `configuration` category**, not a new
    `env_contract` category, to avoid touching the doctor runner registration.
 4. **Provenance is a startup log** (`Env contract synthesized: …` at INFO,
-   `Env contract key(s) ignored because YAML defines the block …` at WARNING)
+   `Env contract key(s) ignored because the config payload already defines the
+   block (YAML or a JSON SOOTHE_* blob takes precedence): …` at WARNING)
    plus the `env_contract_keys` doctor check; there is no per-key provenance
    object on the config instance.
 

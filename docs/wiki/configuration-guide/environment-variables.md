@@ -60,7 +60,9 @@ To change the default model without YAML, use the role variables below — `SOOT
 
 ### Env contract keys
 
-Gap-fill only — **YAML wins**: a key is ignored when the YAML config already defines the matching block, and the shadowed key is logged at startup.
+Gap-fill only — **the config payload wins**: a key is ignored when the matching block is already defined (YAML, or a JSON `SOOTHE_*` env blob), and the shadowed key is logged at startup. `SOOTHE_MODEL*` role variables outrank the vendor-key (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) default router.
+
+Provider names declared through `SOOTHE_PROVIDER_<NAME>__*` are lowercased, and the provider part of every `provider:model` spec is lowercased before matching — write router and embedding targets in lowercase.
 
 | Purpose | Variables | Notes |
 |---------|-----------|-------|
@@ -226,7 +228,7 @@ Resolution order, highest to lowest:
 
 1. **CLI args** (`--config`, `--debug`, daemon `--soothe-config`)
 2. **YAML file** (with `${VAR}` already interpolated)
-3. **Env contract + top-level / JSON `SOOTHE_*` env vars** — gap-fill only; a block the YAML defines wins
+3. **Env contract + top-level / JSON `SOOTHE_*` env vars** — gap-fill only; a block the payload already defines (YAML or a JSON `SOOTHE_*` blob) wins
 4. **Pydantic model defaults** (+ zero-config provider bootstrap)
 
 YAML beats env because the YAML payload is passed as init kwargs, which outrank Pydantic's env source (verified per leaf key, nested fields included). One deliberate exception: `SOOTHE_ACTIVE_ROUTER_PROFILE` is read directly in `_apply_active_router_profile` and overrides the YAML profile selection.

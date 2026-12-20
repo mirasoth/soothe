@@ -12,6 +12,7 @@ from soothe.config.env_contract import (
     PROVIDER_ENV_PREFIX,
     ROLE_ENV_KEYS,
     TYPESAFE_ENV_KEYS,
+    implicit_provider_fallback_allowed,
 )
 
 from soothe_daemon.health.formatters import aggregate_status
@@ -94,6 +95,19 @@ def _check_default_model(config: SootheConfig | None) -> CheckResult:
         # Verify provider exists
         provider_names = [p.name for p in config.providers]
         if provider_name not in provider_names:
+            if implicit_provider_fallback_allowed():
+                return CheckResult(
+                    name="default_model_configured",
+                    status=CheckStatus.WARNING,
+                    message=(
+                        f"Default model provider '{provider_name}' is not configured; "
+                        f"{IMPLICIT_PROVIDER_ENV} keeps the implicit litellm fallback"
+                    ),
+                    details={
+                        "default": default_model,
+                        "available_providers": provider_names,
+                    },
+                )
             return CheckResult(
                 name="default_model_configured",
                 status=CheckStatus.ERROR,
@@ -224,6 +238,23 @@ def _check_provider_references(config: SootheConfig | None) -> CheckResult:
     embedding_unresolved = _spec_provider(embedding_spec) not in provider_names
 
     if role_offenders:
+        if implicit_provider_fallback_allowed():
+            return CheckResult(
+                name="provider_references",
+                status=CheckStatus.WARNING,
+                message=(
+                    "Model spec(s) reference unconfigured providers "
+                    f"(implicit fallback kept by {IMPLICIT_PROVIDER_ENV}): "
+                    f"{', '.join(role_offenders)}"
+                ),
+                details={
+                    "specs": role_offenders,
+                    "available_providers": sorted(provider_names),
+                    "remediation": (
+                        "Add the provider or fix the spec to drop the implicit litellm fallback"
+                    ),
+                },
+            )
         return CheckResult(
             name="provider_references",
             status=CheckStatus.ERROR,
@@ -318,6 +349,10 @@ def _check_env_contract_keys(config: SootheConfig | None) -> CheckResult:
         EMBEDDING_DIMS_ENV,
         CLASSIFIER_ENABLED_ENV,
         IMPLICIT_PROVIDER_ENV,
+        "SOOTHE_ACTIVE_ROUTER_PROFILE",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "ANTHROPIC_API_KEY",
         *TYPESAFE_ENV_KEYS,
     }
     keys = sorted(key for key in os.environ if key in known or key.startswith(PROVIDER_ENV_PREFIX))
@@ -330,10 +365,13 @@ def _check_env_contract_keys(config: SootheConfig | None) -> CheckResult:
     return CheckResult(
         name="env_contract_keys",
         status=CheckStatus.OK,
-        message=f"{len(keys)} environment-contract key(s) set (YAML blocks take precedence)",
+        message=f"{len(keys)} environment-contract key(s) set (config payload takes precedence)",
         details={
             "keys": keys,
-            "note": "A key is ignored when the YAML config already defines the matching block",
+            "note": (
+                "A key is ignored when the config payload (YAML or a JSON SOOTHE_* blob) "
+                "already defines the matching block"
+            ),
         },
     )
 

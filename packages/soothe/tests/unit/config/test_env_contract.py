@@ -118,13 +118,13 @@ def test_provider_contract_synthesizes_entries(monkeypatch: pytest.MonkeyPatch) 
     cfg = SootheConfig()
 
     (provider,) = cfg.providers
-    assert provider.name == "FOO"
+    assert provider.name == "foo"
     assert provider.api_key == "foo-key"
     assert provider.api_base_url == "https://foo.invalid/v1"
     assert provider.models == ["a", "b"]
     assert provider.streaming is False
     assert provider.max_tokens == 4096
-    assert cfg.router.default == "FOO:a"
+    assert cfg.router.default == "foo:a"
 
 
 def test_env_provider_declarations_enable_explicit_reference_validation(
@@ -145,8 +145,8 @@ def test_apply_env_contract_honors_explicit_env_mapping() -> None:
         {}, env={"SOOTHE_PROVIDER_FOO__TYPE": "openai", "SOOTHE_MODEL": "FOO:model"}
     )
 
-    assert payload["providers"] == [{"name": "FOO", "provider_type": "openai"}]
-    assert payload["router_profiles"] == [{"name": "default", "router": {"default": "FOO:model"}}]
+    assert payload["providers"] == [{"name": "foo", "provider_type": "openai"}]
+    assert payload["router_profiles"] == [{"name": "default", "router": {"default": "foo:model"}}]
 
 
 def test_provider_contract_rejects_unknown_field(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,7 +180,7 @@ def test_yaml_router_profiles_shadow_role_env(
 
     assert cfg.router.default == "yamlprov:yaml-model"
     assert "SOOTHE_MODEL" in caplog.text
-    assert "YAML takes precedence" in caplog.text
+    assert "already defines the block" in caplog.text
 
 
 def test_yaml_providers_shadow_provider_contract(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -300,3 +300,70 @@ def test_anthropic_implicit_bootstrap_unchanged(monkeypatch: pytest.MonkeyPatch)
 
     assert [p.name for p in cfg.providers] == ["anthropic"]
     assert cfg.router.default == "anthropic:claude-sonnet-4-20250514"
+
+
+def test_role_env_outranks_vendor_key_default_router(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`SOOTHE_MODEL*` wins over the implicit vendor-key router."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant")
+    monkeypatch.setenv("SOOTHE_MODEL", "anthropic:claude-opus-4")
+
+    cfg = SootheConfig()
+
+    assert cfg.router.default == "anthropic:claude-opus-4"
+
+
+def test_classifier_env_never_extends_payload_providers(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A payload `providers` block is not extended by the classifier env keys."""
+    monkeypatch.setenv("SOOTHE_CLASSIFIER__ENABLED", "true")
+    monkeypatch.setenv("TYPESAFE_API_KEY", "ts-key")
+    caplog.set_level(logging.WARNING, logger="soothe.config.env_contract")
+
+    cfg = SootheConfig(providers=[{"name": "yamlprov", "provider_type": "openai", "api_key": "y"}])
+
+    assert [p.name for p in cfg.providers] == ["yamlprov"]
+    assert cfg.classifier.enabled is False
+    assert "SOOTHE_CLASSIFIER__ENABLED" in caplog.text
+
+
+def test_classifier_env_rejects_reserved_name_collision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A non-TypeSafe provider may not squat on the reserved classifier name."""
+    monkeypatch.setenv("SOOTHE_CLASSIFIER__ENABLED", "true")
+    monkeypatch.setenv("TYPESAFE_API_KEY", "ts-key")
+
+    with pytest.raises(ValidationError, match="reserved for the TypeSafe"):
+        SootheConfig(
+            providers=[
+                {
+                    "name": TYPESAFE_PROVIDER_NAME,
+                    "provider_type": "openai",
+                    "api_key": "y",
+                }
+            ]
+        )
+
+
+def test_classifier_env_reuses_existing_typesafe_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An already-configured TypeSafe entry is reused, not duplicated."""
+    monkeypatch.setenv("SOOTHE_CLASSIFIER__ENABLED", "true")
+    monkeypatch.setenv("TYPESAFE_API_KEY", "ts-key")
+
+    cfg = SootheConfig(
+        providers=[
+            {
+                "name": TYPESAFE_PROVIDER_NAME,
+                "provider_type": "typesafe",
+                "api_key": "yaml-key",
+            }
+        ]
+    )
+
+    assert [p.name for p in cfg.providers] == [TYPESAFE_PROVIDER_NAME]
+    assert cfg.providers[0].api_key == "yaml-key"
+    assert cfg.classifier.enabled is True
+    assert cfg.classifier.provider == TYPESAFE_PROVIDER_NAME

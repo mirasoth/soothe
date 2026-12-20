@@ -4,10 +4,12 @@ Soothe can run from environment variables alone: providers, role models,
 embeddings, and the classifier backend are synthesized here when no YAML
 config supplies them.
 
-Precedence is **YAML first** — every helper in this module is gap-fill only.
-A block the YAML payload already defines is never mutated, and contract keys
-that would have filled it are reported as shadowed so the winning source stays
-visible in the logs.
+Precedence is **payload first** — every helper in this module is gap-fill only.
+A block the config payload already defines (YAML init kwargs or a JSON
+`SOOTHE_*` env blob) is never mutated, and contract keys that would have
+filled it are reported as shadowed so the winning source stays visible in the
+logs. Provider names declared through `SOOTHE_PROVIDER_<NAME>__*` are
+normalized to lowercase so specs read the same way they are written.
 
 Secrets stay in the environment; nothing here writes files or touches the
 network.
@@ -134,6 +136,9 @@ _PROVIDER_FIELDS: dict[str, tuple[str, Any]] = {
 def provider_entries_from_env(env: Mapping[str, str]) -> list[dict[str, Any]]:
     """Build provider entries from `SOOTHE_PROVIDER_<NAME>__<FIELD>` variables.
 
+    Provider names are normalized to lowercase, so `SOOTHE_PROVIDER_OPENAI__TYPE`
+    declares the provider specs reference as `openai`.
+
     Args:
         env: Environment mapping to read.
 
@@ -158,6 +163,7 @@ def provider_entries_from_env(env: Mapping[str, str]) -> list[dict[str, Any]]:
                 f"{_PROVIDER_NAME_RE.pattern} (letters, digits, '_', '-')."
             )
             raise ValueError(msg)
+        name = raw_name.lower()
         field = raw_field.upper()
         if field not in _PROVIDER_FIELDS:
             allowed = ", ".join(sorted(_PROVIDER_FIELDS))
@@ -166,7 +172,7 @@ def provider_entries_from_env(env: Mapping[str, str]) -> list[dict[str, Any]]:
         target, parser = _PROVIDER_FIELDS[field]
         raw_value = env[key]
         value = parser(key, raw_value) if parser is not str else raw_value.strip()
-        entry = by_name.setdefault(raw_name, {"name": raw_name})
+        entry = by_name.setdefault(name, {"name": name})
         entry[target] = value
     return [by_name[name] for name in sorted(by_name)]
 
@@ -211,6 +217,31 @@ def _implicit_providers_from_env(
     return [], None, None
 
 
+def _normalize_spec(spec: str) -> str:
+    """Lowercase the provider part of each `provider:model` segment.
+
+    Provider names declared through `SOOTHE_PROVIDER_<NAME>__*` are normalized
+    to lowercase, so env-supplied specs must match that spelling.
+
+    Args:
+        spec: One or more `provider:model` segments joined by `;`.
+
+    Returns:
+        The spec with lowercased provider prefixes.
+    """
+    segments: list[str] = []
+    for segment in str(spec).split(";"):
+        stripped = segment.strip()
+        if not stripped or ":" not in stripped:
+            segments.append(segment)
+            continue
+        provider, _, model = stripped.partition(":")
+        lead = segment[: len(segment) - len(segment.lstrip())]
+        trail = segment[len(segment.rstrip()) :]
+        segments.append(f"{lead}{provider.lower()}:{model}{trail}")
+    return ";".join(segments)
+
+
 def _role_router_from_env(env: Mapping[str, str]) -> dict[str, str] | None:
     """Build a router mapping from `SOOTHE_MODEL*` role variables.
 
@@ -239,7 +270,7 @@ def _role_router_from_env(env: Mapping[str, str]) -> dict[str, str] | None:
             if single and ":" not in single:
                 msg = f"{ROLE_ENV_KEYS[role]} must use 'provider:model' form, got {spec!r}."
                 raise ValueError(msg)
-    return set_roles
+    return {role: _normalize_spec(spec) for role, spec in set_roles.items()}
 
 
 def _embedding_profile_from_env(env: Mapping[str, str]) -> dict[str, Any] | None:
@@ -268,7 +299,10 @@ def _embedding_profile_from_env(env: Mapping[str, str]) -> dict[str, Any] | None
             "the vector width must match the model and is never guessed."
         )
         raise ValueError(msg)
-    return {"model_role": model, "embedding_dims": _parse_int(EMBEDDING_DIMS_ENV, dims)}
+    return {
+        "model_role": _normalize_spec(model),
+        "embedding_dims": _parse_int(EMBEDDING_DIMS_ENV, dims),
+    }
 
 
 def _typesafe_provider_from_env(env: Mapping[str, str]) -> dict[str, Any] | None:
@@ -302,8 +336,9 @@ def apply_env_contract(
 ) -> Any:
     """Gap-fill a config payload from the environment contract.
 
-    Never mutates a block the payload already defines. Contract keys that
-    would have filled a YAML-defined block are logged as shadowed.
+    Never mutates a block the payload already defines (YAML init kwargs or a
+    JSON `SOOTHE_*` env blob). Contract keys that would have filled such a
+    block are logged as shadowed.
 
     Args:
         data: Raw config payload (init kwargs / YAML dict).
@@ -316,7 +351,8 @@ def apply_env_contract(
 
     Raises:
         ValueError: If a contract variable is malformed, incomplete, or
-            inconsistent.
+            inconsistent, or a reserved provider name is already taken by an
+            incompatible entry.
     """
     if not isinstance(data, dict):
         return data
@@ -324,40 +360,44 @@ def apply_env_contract(
 
     synthesized: list[str] = []
     shadowed: list[str] = []
+    # Blocks the payload defines win; everything else is gap-fill territory.
+    payload_blocks = {
+        key
+        for key in ("providers", "router_profiles", "embedding_profile", "classifier")
+        if data.get(key)
+    }
 
-    # --- providers -----------------------------------------------------
+    role_router = _role_router_from_env(environ)
+
     if contract_providers is None:
         contract_providers = provider_entries_from_env(environ)
-    if data.get("providers"):
+    if "providers" in payload_blocks:
         if contract_providers:
             shadowed.append(f"{PROVIDER_ENV_PREFIX}* ({len(contract_providers)} provider(s))")
+    elif contract_providers:
+        data["providers"] = contract_providers
+        synthesized.append("providers=" + ",".join(p["name"] for p in contract_providers))
     else:
-        if contract_providers:
-            data["providers"] = contract_providers
-            synthesized.append("providers=" + ",".join(p["name"] for p in contract_providers))
-        else:
-            implicit, implicit_router, message = _implicit_providers_from_env(environ)
-            if implicit:
-                data["providers"] = implicit
-                if message:
-                    _logger.info(message)
-                synthesized.append("providers=" + ",".join(p["name"] for p in implicit))
-                if implicit_router and not data.get("router_profiles"):
-                    data["router_profiles"] = [{"name": "default", "router": implicit_router}]
+        implicit, implicit_router, message = _implicit_providers_from_env(environ)
+        if implicit:
+            data["providers"] = implicit
+            if message:
+                _logger.info(message)
+            synthesized.append("providers=" + ",".join(p["name"] for p in implicit))
+            # Role variables outrank the vendor-key default router.
+            if implicit_router and role_router is None and "router_profiles" not in payload_blocks:
+                data["router_profiles"] = [{"name": "default", "router": implicit_router}]
 
-    # --- router roles --------------------------------------------------
-    role_router = _role_router_from_env(environ)
     if role_router:
-        if data.get("router_profiles"):
+        if "router_profiles" in payload_blocks:
             shadowed.extend(ROLE_ENV_KEYS[role] for role in sorted(role_router))
         else:
             data["router_profiles"] = [{"name": "default", "router": role_router}]
             synthesized.append("router_profiles=default(" + ",".join(sorted(role_router)) + ")")
 
-    # --- embedding -----------------------------------------------------
     embedding_profile = _embedding_profile_from_env(environ)
     if embedding_profile:
-        if data.get("embedding_profile"):
+        if "embedding_profile" in payload_blocks:
             shadowed.append(EMBEDDING_MODEL_ENV)
         else:
             data["embedding_profile"] = embedding_profile
@@ -366,13 +406,12 @@ def apply_env_contract(
                 f"/{embedding_profile['embedding_dims']}"
             )
 
-    # --- classifier ----------------------------------------------------
     classifier_enabled_raw = environ.get(CLASSIFIER_ENABLED_ENV)
     typesafe_entry = _typesafe_provider_from_env(environ)
     if classifier_enabled_raw is not None and _parse_bool(
         CLASSIFIER_ENABLED_ENV, classifier_enabled_raw
     ):
-        if data.get("classifier"):
+        if "classifier" in payload_blocks:
             shadowed.append(CLASSIFIER_ENABLED_ENV)
         elif typesafe_entry is None:
             msg = (
@@ -382,12 +421,25 @@ def apply_env_contract(
             raise ValueError(msg)
         else:
             providers = list(data.get("providers") or [])
-            existing = {_get(p, "name") for p in providers}
-            if TYPESAFE_PROVIDER_NAME not in existing:
-                providers.append(typesafe_entry)
-            data["providers"] = providers
-            data["classifier"] = {"enabled": True, "provider": TYPESAFE_PROVIDER_NAME}
-            synthesized.append(f"classifier={TYPESAFE_PROVIDER_NAME}")
+            existing = next(
+                (p for p in providers if _get(p, "name") == TYPESAFE_PROVIDER_NAME), None
+            )
+            if existing is not None and _get(existing, "provider_type") != "typesafe":
+                msg = (
+                    f"Provider name {TYPESAFE_PROVIDER_NAME!r} is reserved for the TypeSafe "
+                    "classifier backend; rename the configured provider or remove "
+                    f"{CLASSIFIER_ENABLED_ENV}."
+                )
+                raise ValueError(msg)
+            if existing is None and "providers" in payload_blocks:
+                # The payload owns `providers`; never extend it from env.
+                shadowed.extend([CLASSIFIER_ENABLED_ENV, *sorted(TYPESAFE_ENV_KEYS)])
+            else:
+                if existing is None:
+                    providers.append(typesafe_entry)
+                    data["providers"] = providers
+                data["classifier"] = {"enabled": True, "provider": TYPESAFE_PROVIDER_NAME}
+                synthesized.append(f"classifier={TYPESAFE_PROVIDER_NAME}")
     elif typesafe_entry is not None:
         _logger.info(
             "TYPESAFE_API_KEY is set but %s is not enabled; the classifier backend stays off.",
@@ -398,7 +450,8 @@ def apply_env_contract(
         _logger.info("Env contract synthesized: %s", "; ".join(synthesized))
     if shadowed:
         _logger.warning(
-            "Env contract key(s) ignored because YAML defines the block (YAML takes precedence): %s",
+            "Env contract key(s) ignored because the config payload already defines the block "
+            "(YAML or a JSON SOOTHE_* blob takes precedence): %s",
             ", ".join(shadowed),
         )
     return data
@@ -417,6 +470,22 @@ def _spec_offenders(label: str, value: str, provider_names: set[str]) -> list[st
         if provider not in provider_names:
             offenders.append(f"{label}={single!r} references undefined provider {provider!r}")
     return offenders
+
+
+def implicit_provider_fallback_allowed(env: Mapping[str, str] | None = None) -> bool:
+    """Whether `SOOTHE_ALLOW_IMPLICIT_PROVIDER` opts out of provider-ref checks.
+
+    Args:
+        env: Environment mapping; defaults to `os.environ`.
+
+    Returns:
+        True when the operator keeps the implicit litellm fallback.
+    """
+    environ: Mapping[str, str] = os.environ if env is None else env
+    raw = environ.get(IMPLICIT_PROVIDER_ENV)
+    if raw is None:
+        return False
+    return _parse_bool(IMPLICIT_PROVIDER_ENV, raw)
 
 
 def validate_explicit_provider_refs(
@@ -451,9 +520,7 @@ def validate_explicit_provider_refs(
     if not isinstance(data, dict) or not explicit_providers:
         return data
     environ: Mapping[str, str] = os.environ if env is None else env
-    if environ.get(IMPLICIT_PROVIDER_ENV) is not None and _parse_bool(
-        IMPLICIT_PROVIDER_ENV, environ[IMPLICIT_PROVIDER_ENV]
-    ):
+    if implicit_provider_fallback_allowed(environ):
         return data
 
     provider_names = {
