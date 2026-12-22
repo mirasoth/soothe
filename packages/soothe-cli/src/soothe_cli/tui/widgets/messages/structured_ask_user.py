@@ -387,7 +387,7 @@ class StructuredAskUserWidget(Vertical):
         display: none;
         height: auto;
         padding: 0;
-        margin: 0 0 1 0;
+        margin: 0;
     }
 
     StructuredAskUserWidget.is-submitted .saq-tab-bar,
@@ -395,7 +395,8 @@ class StructuredAskUserWidget(Vertical):
     StructuredAskUserWidget.is-submitted .saq-footer,
     StructuredAskUserWidget.is-submitted .saq-hint,
     StructuredAskUserWidget.is-submitted .saq-recap,
-    StructuredAskUserWidget.is-submitted .saq-separator {
+    StructuredAskUserWidget.is-submitted .saq-separator,
+    StructuredAskUserWidget.is-submitted #saq-confirm-line {
         display: none;
     }
 

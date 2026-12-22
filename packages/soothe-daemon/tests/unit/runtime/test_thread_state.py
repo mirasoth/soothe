@@ -320,7 +320,7 @@ async def test_thread_filter_by_status(mock_durability, mock_config):
     manager = ThreadContextManager(mock_durability, mock_config)
 
     # Note: ThreadInfo has "active" status, but EnhancedThreadInfo maps it to "idle"
-    thread_filter = ThreadFilter(status="idle")
+    thread_filter = ThreadFilter(status="active")
     threads = await manager.list_threads(thread_filter=thread_filter)
 
     assert len(threads) == 2

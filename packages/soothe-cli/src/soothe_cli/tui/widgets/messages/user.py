@@ -83,7 +83,7 @@ class UserMessage(Static):
     UserMessage {
         height: auto;
         padding: 0 1;
-        margin: 1 0;
+        margin: 0 0 1 0;
         background: $surface;
         border-left: thick $primary;
     }

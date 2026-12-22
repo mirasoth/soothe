@@ -276,3 +276,21 @@ async def test_tool_approval_unmapped_proposal_becomes_a_human_gate() -> None:
         await pilot.pause()
         assert app.submitted == []  # never submits a partial approval
         assert widget._confirm_taken_over is True
+
+
+@pytest.mark.asyncio
+async def test_submitted_approval_card_has_no_extra_blank_lines() -> None:
+    """Submitted cards match the RFC-501 one-blank-line inter-card rhythm."""
+    widget = _approval_widget("Approve")
+    app = _Harness(widget)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert widget.query_one("#saq-confirm-line").display is True
+        assert widget.query_one(".saq-answered-box").display is False
+        widget.action_confirm()
+        await pilot.pause()
+        assert widget._submitted is True
+        assert widget.query_one("#saq-confirm-line").display is False
+        assert widget.query_one(".saq-answered-box").display is True
+        assert widget.styles.margin.bottom == 1
+        assert widget.query_one(".saq-answered-box").styles.margin.bottom == 0

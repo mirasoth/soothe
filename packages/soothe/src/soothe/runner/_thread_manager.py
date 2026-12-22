@@ -334,7 +334,7 @@ class ThreadContextManager:
             # EnhancedThreadInfo: idle, running, suspended, archived, error
             # ThreadInfo: active, suspended, archived
             filter_status = (
-                _ENHANCED_STATUS_TO_THREAD.get(thread_filter.status)
+                _ENHANCED_STATUS_TO_THREAD.get(thread_filter.status, thread_filter.status)
                 if thread_filter.status
                 else None
             )
