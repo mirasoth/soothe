@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.5.2] - 2026-12-23
+
+### Changed
+
+- Require `soothe-nano>=2.2.2` so filesystem delete calls keep the backup kwarg contract.
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.5.1...v1.5.2
+
 ## [v1.5.1] - 2026-12-22
 
 ### Added
