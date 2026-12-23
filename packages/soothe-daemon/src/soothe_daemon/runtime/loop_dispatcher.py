@@ -121,10 +121,13 @@ async def bind_execution_thread_for_loop(daemon: Any, loop_id: str) -> str:
     thread_id = loop_id
     if str(metadata.get("current_thread_id") or "").strip() != thread_id:
         try:
+            # No `status` here: StrangeLoop's `begin_goal` is the authoritative
+            # running-writer. A pre-query running mark on a goal-less loop row
+            # reads as a running checkpoint with no history on the next load
+            # and forces a full checkpoint re-initialization.
             await daemon._persistence_manager.update_loop_metadata(
                 loop_id,
                 current_thread_id=thread_id,
-                status="running",
             )
         except Exception as e:
             logger.warning("Failed to update loop metadata for %s: %s", loop_id, e)

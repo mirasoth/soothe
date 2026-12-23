@@ -631,6 +631,22 @@ class StrangeLoop:
                 await state_manager.begin_goal(checkpoint, goal_record)
                 iteration = 0
                 recovery_valid_resume = False
+            elif not checkpoint.goal_history:
+                # Running row with zero goals: nothing was ever in flight — an
+                # external status write landed before `begin_goal` persisted a
+                # goal. Continue as idle instead of wiping lifetime counters.
+                logger.warning(
+                    "Checkpoint status=running with no goal history "
+                    "(goal index %d); continuing as idle (loop=%s)",
+                    current_goal_index,
+                    state_manager.loop_id,
+                )
+                checkpoint.status = STATUS_IDLE
+                checkpoint.current_thread_id = main_thread_id
+                goal_record = state_manager.start_new_goal(execution_goal, max_iterations)
+                await state_manager.begin_goal(checkpoint, goal_record)
+                iteration = 0
+                recovery_valid_resume = False
             else:
                 logger.warning(
                     "Checkpoint has invalid goal index %d (history length: %d), re-initializing",
