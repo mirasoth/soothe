@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.5.3] - 2026-12-23
+
+### Fixed
+
+- Stamp the iteration timer at execute entry (and drop it on clarification park) so `Goal completed: duration` reports real wall time instead of a 3-9ms finalize tail — `iteration_perf_start` was declared but never set.
+- Treat a `status=running` checkpoint with zero goal history as an idle continuation instead of re-initializing (which wiped lifetime counters), and drop the pre-query `status=running` metadata write from loop dispatch that manufactured the state.
+- Run the checkpoint-saver DDL once per db path per process — pooled agent creation re-ran `CREATE TABLE IF NOT EXISTS` for all 16 savers per batch.
+
+### Changed
+
+- Require `soothe-nano>=2.2.3` so host `write_file`/`edit_file`/`edit_lines` accept the `backup` kwarg that `CompositeBackend` forwards unconditionally (previously every host write/edit failed with `TypeError`).
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.5.2...v1.5.3
+
 ## [v1.5.2] - 2026-12-23
 
 ### Changed
