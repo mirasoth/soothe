@@ -53,6 +53,10 @@ from soothe_nano.persistence.sqlite_runtime import (  # type: ignore[import-unty
 
 logger = logging.getLogger(__name__)
 
+# Db paths whose checkpoint/writes DDL has run in this process. Worker pools
+# mint one saver per agent against a shared db file; only the first runs DDL.
+_DDL_INITIALIZED_PATHS: set[Path] = set()
+
 
 class RuntimeSqliteSaver(BaseCheckpointSaver[str]):
     """Checkpoint saver that routes all DB I/O through ``SqliteStoreRuntime``.
@@ -101,10 +105,15 @@ class RuntimeSqliteSaver(BaseCheckpointSaver[str]):
         the Runtime writer so it participates in write serialization.  The
         Runtime already sets ``PRAGMA journal_mode=WAL`` and
         ``PRAGMA foreign_keys=ON`` on every connection, so those pragmas are
-        not re-issued here.
+        not re-issued here. Worker pools mint one saver per agent against the
+        same db path; the class-level set skips the DDL round-trip for every
+        saver after the first in this process.
         """
         with self._setup_lock:
             if self.is_setup:
+                return
+            if self.db_path in _DDL_INITIALIZED_PATHS:
+                self.is_setup = True
                 return
 
             def _ddl(conn: Any) -> None:
@@ -140,6 +149,7 @@ class RuntimeSqliteSaver(BaseCheckpointSaver[str]):
 
             await self.runtime.run_write(_ddl)
             self.is_setup = True
+            _DDL_INITIALIZED_PATHS.add(self.db_path)
 
     # ------------------------------------------------------------------
     # async write methods
