@@ -208,6 +208,7 @@ async def node_record_iteration(ctx: LoopRuntimeContext, _state: dict[str, Any])
     iteration_completed = state.iteration
     state.iteration += 1
     state.total_duration_ms += int((time.perf_counter() - perf_start) * 1000)
+    ctx.scratch.iteration_perf_start = None
 
     await state_manager.record_iteration(
         goal_record=goal_record,

@@ -12,6 +12,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from soothe.sloop.orchestrator.runtime_context import LoopPhaseScratch
 from soothe.sloop.state.checkpoint import StrangeLoopCheckpoint
 from soothe.sloop.state.execution_checkpoint import GoalIndexEntry
 from soothe.sloop.state.sloop_manager import StrangeLoopStateManager
@@ -269,6 +270,7 @@ def _answer_ctx() -> SimpleNamespace:
         loop_state=SimpleNamespace(clarification_history=[]),
         park_for_clarification=_park,
         resolve_clarification=_resolve,
+        scratch=LoopPhaseScratch(),
     )
 
 

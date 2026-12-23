@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -775,6 +776,8 @@ async def node_execute(ctx: LoopRuntimeContext, state_dict: dict[str, Any]) -> d
     # from the checkpoint before the resume path reads them.
     # Pass the current goal_id so stale entries from a cancelled prior goal
     # are filtered out during hydration (cancel → resubmit bug fix).
+    if ctx.scratch.iteration_perf_start is None:
+        ctx.scratch.iteration_perf_start = time.perf_counter()
     relay = getattr(ctx, "relay", None)
     relay_state_in = state_dict.get("relay_state")
     if relay is not None and isinstance(relay_state_in, dict):

@@ -748,6 +748,7 @@ async def node_goal_completion(
         )
     else:
         state.total_duration_ms += int((time.perf_counter() - perf_start) * 1000)
+    ctx.scratch.iteration_perf_start = None
 
     # RFC-624 Phase 4 Stage 2: No longer snapshot/restore step_results.
     # When CE is bound, state.step_results property reads from CE DAG,

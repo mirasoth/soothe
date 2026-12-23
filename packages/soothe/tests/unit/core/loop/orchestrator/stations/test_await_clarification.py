@@ -17,6 +17,7 @@ from soothe.sloop.clarification.protocol import (
     LoopStateView,
     request_to_state,
 )
+from soothe.sloop.orchestrator.runtime_context import LoopPhaseScratch
 from soothe.sloop.relay.relay import LoopRelay
 from soothe.sloop.relay.ticket import ResumeTicket, ticket_to_state
 from soothe.sloop.stations.sidecars.await_user import (
@@ -50,7 +51,7 @@ class _StubCtx:
     resolve_parked: bool = False
     resolve_answers: list[list[str]] = field(default_factory=list)
     state_manager: _StubStateManager = field(default_factory=_StubStateManager)
-    scratch: Any = None
+    scratch: Any = field(default_factory=LoopPhaseScratch)
     clarification_resume_text: str | None = None
     clarification_resume_answers: list[str] | None = None
     clarification_handoff_answer: dict[str, Any] | None = None
@@ -267,6 +268,19 @@ async def test_answer_defer_true_parks() -> None:
     # RFC-SDK-003 §6: non-resume park + hard-defer park (idempotent).
     assert len(ctx.parks) == 2
     assert any(n == "clarification_deferred" for n, _ in ctx.emitted)
+
+
+async def test_park_clears_iteration_timer() -> None:
+    """Parked wall time must not bill to the goal: the resumed execute
+    re-stamps the iteration timer fresh."""
+    ctx = _StubCtx(
+        policy=_InteractivePolicyStub(ClarificationAnswer(answers=("x",), source="human"))
+    )
+    ctx.scratch.iteration_perf_start = 123.456
+
+    await node_await_clarification(ctx, _pending_state())
+
+    assert ctx.scratch.iteration_perf_start is None
 
 
 async def test_defer_persists_ce_before_graph_ends() -> None:

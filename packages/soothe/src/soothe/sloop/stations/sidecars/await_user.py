@@ -137,6 +137,9 @@ async def node_await_clarification(
         # the relay head instead of re-evaluating (and re-announcing) it.
         request = replace(request, resume_turn=True)
     if not resume_turn:
+        # Parked wall time is not goal work time: drop the iteration timer so
+        # the resumed execute re-stamps it fresh.
+        ctx.scratch.iteration_perf_start = None
         await ctx.emit(CLARIFICATION_REQUESTED, requested_payload)
         # The interactive policy pauses on a LangGraph ``interrupt`` below —
         # the graph channels survive via the checkpointer, but dispatch's CE
