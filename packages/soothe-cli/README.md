@@ -57,6 +57,9 @@ soothe --log-level DEBUG
 
 # Disable Markdown rendering in the TUI
 soothe --no-render-markdown
+
+# Hide the animated slime duet on the thinking row
+soothe --no-sprite
 ```
 
 | Flag | Default | Description |
@@ -65,6 +68,7 @@ soothe --no-render-markdown
 | `--daemon-port` | `8765` | Daemon WebSocket port |
 | `--log-level` | `INFO` | CLI log level (`SOOTHE_LOG_LEVEL` env overrides) |
 | `--render-markdown` / `--no-render-markdown` | enabled | Markdown rendering in TUI |
+| `--sprite` / `--no-sprite` | enabled | Animated slime duet on the thinking row (`SOOTHE_CLI_SHOW_SPRITE` env overrides) |
 | `--soothe-home` | `~/.soothe` | Soothe home directory |
 | `--streaming` / `--no-streaming` | daemon default | Override output streaming |
 | `--streaming-mode` | daemon default | `streaming` or `batch` |

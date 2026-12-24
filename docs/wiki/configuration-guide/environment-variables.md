@@ -211,6 +211,7 @@ Not `SOOTHE_*` — used by zero-config bootstrap, `${VAR}` in YAML, or LangChain
 | Variable | Purpose |
 |----------|---------|
 | `SOOTHE_CLI_OMIT_WORKSPACE` | Optional `1`/`true`: omit `workspace` on `loop_new` (default: send `cwd`) |
+| `SOOTHE_CLI_SHOW_SPRITE` | Show the TUI thinking-row slime duet: `1`/`true`/`yes`/`on` shows, `0`/`false`/`no`/`off` hides (default: shown). `--sprite`/`--no-sprite` wins |
 | `SOOTHE_CLI_WORKSPACE` | Override project path sent to daemon (default: cwd); `none`/`-`/`omit` omits workspace |
 
 Agent config (JSON or YAML) for Docker path mapping:
