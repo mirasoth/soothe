@@ -17,6 +17,7 @@ def test_load_config_returns_defaults_when_no_runtime_config() -> None:
     assert cfg.render_markdown is True
     assert cfg.markdown_theme == "match-app"
     assert cfg.plan_panel_default_visible is False
+    assert cfg.show_sprite is True
 
 
 def test_load_config_returns_runtime_config() -> None:
