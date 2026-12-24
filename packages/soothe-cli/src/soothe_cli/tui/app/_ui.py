@@ -436,8 +436,9 @@ class _UIMixin:
                     self._tip_row.take_slime_state() if self._tip_row is not None else None
                 ),
                 # Only goal turns animate the duet; the daemon-connect wait
-                # (no goal submitted yet) shows a bare spinner row.
-                animate_slime=self._agent_running,
+                # (no goal submitted yet) shows a bare spinner row. The CLI
+                # sprite knob suppresses the duet for both.
+                animate_slime=self._agent_running and self._show_sprite,
             )
             await thinking_status.mount(self._loading_widget)
         else:
@@ -459,7 +460,7 @@ class _UIMixin:
             )
             # Keep the duet gate in sync (a goal turn may reuse a widget
             # created while idle, e.g. the daemon-connect wait).
-            self._loading_widget.set_animate_slime(self._agent_running)
+            self._loading_widget.set_animate_slime(self._agent_running and self._show_sprite)
             self._loading_widget._on_tick = self._refresh_token_displays
         self._refresh_token_displays()
         # NOTE: Don't call anchor() here - it would re-anchor and drag user back

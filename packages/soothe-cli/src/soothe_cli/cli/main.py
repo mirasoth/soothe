@@ -13,6 +13,7 @@ import click  # noqa: E402
 import typer  # noqa: E402
 from soothe_client.paths import SOOTHE_HOME  # noqa: E402
 
+from soothe_cli._env_vars import SHOW_SPRITE, env_flag_override  # noqa: E402
 from soothe_cli._version import __version__  # noqa: E402
 from soothe_cli.config.cli_config import CLIConfig  # noqa: E402
 from soothe_cli.config.loader import set_runtime_config  # noqa: E402
@@ -201,6 +202,16 @@ def main(
             ),
         ),
     ] = False,
+    sprite: Annotated[
+        bool | None,
+        typer.Option(
+            "--sprite/--no-sprite",
+            help=(
+                "Show the animated slime duet on the TUI thinking row. "
+                "Default: shown; SOOTHE_CLI_SHOW_SPRITE env overrides."
+            ),
+        ),
+    ] = None,
     show_version: Annotated[  # noqa: FBT002
         bool,
         typer.Option("--version", help="Show version and exit."),
@@ -242,6 +253,7 @@ def main(
     resolved_markdown_theme = (
         markdown_theme if markdown_theme is not None else load_markdown_theme_preference()
     )
+    sprite_override = sprite if sprite is not None else env_flag_override(SHOW_SPRITE)
     cli_cfg = CLIConfig(
         daemon_host=daemon_host,
         daemon_port=daemon_port,
@@ -253,6 +265,7 @@ def main(
         clarification_mode=mode,
         auto_resume=auto_resume,
         plan_panel_default_visible=plan_panel,
+        show_sprite=True if sprite_override is None else sprite_override,
         soothe_home=home_path,
     )
     set_runtime_config(cli_cfg)

@@ -29,6 +29,13 @@ class CLIConfig:
     render_markdown: bool = True
     """Render assistant messages as Markdown in TUI (default True)."""
 
+    show_sprite: bool = True
+    """Show the animated slime duet on the thinking row (default True).
+
+    Set by `--sprite`/`--no-sprite`; `SOOTHE_CLI_SHOW_SPRITE` applies when
+    no flag is passed.
+    """
+
     markdown_theme: str = "match-app"
     """Markdown appearance preset (``match-app``, ``langchain``, ``standard``, …)."""
 

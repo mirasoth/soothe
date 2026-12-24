@@ -210,6 +210,9 @@ class SootheApp(
 
         self._daemon_config = daemon_config
 
+        self._show_sprite = bool(getattr(daemon_config, "show_sprite", True))
+        """Whether the thinking-row slime duet is shown (CLIConfig/env knob)."""
+
         self._daemon_session: TuiDaemonSession | None = None
 
         self._daemon_skills_wire: list[dict[str, Any]] = []

@@ -31,6 +31,10 @@ SERVER_ENV_PREFIX = "SOOTHE_CLI_SERVER_"
 SHELL_ALLOW_LIST = "SOOTHE_CLI_SHELL_ALLOW_LIST"
 """Comma-separated shell commands to allow (or 'recommended'/'all')."""
 
+SHOW_SPRITE = "SOOTHE_CLI_SHOW_SPRITE"
+"""Show the TUI slime duet on the thinking row. '1'/'true'/'yes'/'on' shows it,
+'0'/'false'/'no'/'off' hides it. Shown by default; `--sprite`/`--no-sprite` wins."""
+
 USER_ID = "SOOTHE_CLI_USER_ID"
 """Attach a user identifier to stream metadata (when set)."""
 
@@ -57,11 +61,21 @@ OMIT_WORKSPACE = "SOOTHE_CLI_OMIT_WORKSPACE"
 """Optional: when ``1``/``true``/``yes``, omit ``workspace`` on ``loop_new`` (default: send cwd)."""
 
 
-def env_flag_enabled(name: str) -> bool:
-    """Return True when `name` holds a truthy value ('1', 'true', 'yes', 'on')."""
+def env_flag_override(name: str) -> bool | None:
+    """Return an explicit on/off override from `name`, or None when unset/unknown."""
     import os
 
-    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+    value = os.environ.get(name, "").strip().lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
+def env_flag_enabled(name: str) -> bool:
+    """Return True when `name` holds a truthy value ('1', 'true', 'yes', 'on')."""
+    return env_flag_override(name) is True
 
 
 def resolve_cli_loop_workspace() -> str | None:
@@ -74,8 +88,7 @@ def resolve_cli_loop_workspace() -> str | None:
     """
     import os
 
-    omit = os.environ.get(OMIT_WORKSPACE, "").strip().lower()
-    if omit in ("1", "true", "yes", "on"):
+    if env_flag_enabled(OMIT_WORKSPACE):
         return None
 
     explicit = os.environ.get(WORKSPACE, "").strip()
