@@ -131,6 +131,7 @@ class AgentBuilder(nano_builder.AgentBuilder):
             EvalStepMiddleware,
             GeneralPurposeVariantGuardMiddleware,
             LookupGuidanceMiddleware,
+            OrphanToolMessageMiddleware,
         )
 
         return (
@@ -141,6 +142,8 @@ class AgentBuilder(nano_builder.AgentBuilder):
             EvalStepMiddleware(self._config),
             AskUserPromptMiddleware(),
             LookupGuidanceMiddleware(),
+            # Innermost host wrapper: cleaning after truncation shapes the request.
+            OrphanToolMessageMiddleware(),
         )
 
     def build(self, *args: Any, **kwargs: Any):  # type: ignore[override]

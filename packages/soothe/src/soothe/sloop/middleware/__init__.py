@@ -12,6 +12,7 @@ from soothe.sloop.middleware.gp_variant_guard import (
 from soothe.sloop.middleware.intake_task_guard import IntakeOnlyTaskGuardMiddleware
 from soothe.sloop.middleware.lookup_guidance import LookupGuidanceMiddleware
 from soothe.sloop.middleware.reasoning_boundary import ReasoningBoundaryMiddleware
+from soothe.sloop.middleware.tool_message_wire import OrphanToolMessageMiddleware
 from soothe.sloop.middleware.westworld import WestWorldMiddleware
 
 __all__ = [
@@ -24,6 +25,7 @@ __all__ = [
     "GoalStepGuardMiddleware",
     "IntakeOnlyTaskGuardMiddleware",
     "LookupGuidanceMiddleware",
+    "OrphanToolMessageMiddleware",
     "ReasoningBoundaryMiddleware",
     "WestWorldMiddleware",
 ]
