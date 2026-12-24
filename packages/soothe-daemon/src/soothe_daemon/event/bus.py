@@ -271,7 +271,9 @@ class EventBus:
                 interval=_DROP_LOG_INTERVAL_SEC,
             ):
                 wire_type = event.get("type") if isinstance(event, dict) else None
-                logger.warning(
+                # Headless operation publishes status events before any client
+                # subscribes — an expected condition, not a fault.
+                logger.debug(
                     "No subscribers for topic %s; dropping event (type=%s)",
                     topic,
                     wire_type,

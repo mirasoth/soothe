@@ -138,6 +138,20 @@ async def test_no_subscribers():
 
 
 @pytest.mark.asyncio
+async def test_no_subscribers_drop_logs_at_debug(caplog):
+    """Dropping pre-subscription status events is normal operation, not a fault."""
+    from soothe_daemon.event.bus import _NO_SUBSCRIBER_LOG_LAST
+
+    _NO_SUBSCRIBER_LOG_LAST.clear()
+    bus = EventBus()
+    with caplog.at_level(logging.DEBUG, logger="soothe_daemon.event.bus"):
+        await bus.publish("global", {"type": "status"})
+    drops = [r for r in caplog.records if "No subscribers" in r.getMessage()]
+    assert drops, "expected the no-subscriber drop to be logged"
+    assert drops[0].levelno == logging.DEBUG
+
+
+@pytest.mark.asyncio
 async def test_multiple_topics():
     """Test that subscribers only receive events for their topic."""
     bus = EventBus()

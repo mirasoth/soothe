@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Command completion no longer warns `Completion index 0 mapped to -1; clamping` on every `/`-prefix completion — positions inside the stripped mode prefix map to the text-area start by design; only out-of-range positions past the end still warn.
 
+### Changed
+
+- EventBus logs no-subscriber event drops at DEBUG — a headless daemon publishes status events before any client subscribes, which is normal operation, not a fault.
+
 ## [v1.5.3] - 2026-12-23
 
 ### Fixed
