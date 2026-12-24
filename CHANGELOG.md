@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add `--sprite`/`--no-sprite` and `SOOTHE_CLI_SHOW_SPRITE` to hide the TUI thinking-row slime duet; shown by default.
+
 ### Fixed
 
 - Continue the remaining `write_todos` items on the same step thread after a clarification answer instead of closing the step; cap the continuation turns with `agent.loop.todo_continuation_max` (default 8, `0` disables).
