@@ -38,6 +38,7 @@ from soothe.config.constants import (
     DEFAULT_TOOL_CALL_BUDGET_BY_COMPLEXITY,
     DEFAULT_TOOL_OUTPUT_CHARS,
 )
+from soothe.prompts import TODO_CONTINUATION_USER_HINT
 from soothe.sloop.clarification.detector import ClarificationDetector
 from soothe.sloop.clarification.directive_history import prior_answers_for_questions
 from soothe.sloop.clarification.gate_kinds import AskUserResumeMarker
@@ -121,6 +122,10 @@ from soothe.sloop.engine.execute.stream_budget import (
     detect_repeat_cycle,
 )
 from soothe.sloop.engine.execute.thread_selection import _select_thread_for_step
+from soothe.sloop.engine.execute.todo_continuation import (
+    TodoContinuation,
+    format_unfinished_todos,
+)
 from soothe.sloop.engine.execute.tool_call_args import (
     ToolCallArgsCollector,
     ToolCallWireStreamTracker,
@@ -666,6 +671,12 @@ class Executor:
             return 500
         return max(1, int(self._config.agent.loop.token_continuation_min_delta))
 
+    def _todo_continuation_max(self) -> int:
+        """Maximum same-thread todo continuation turns per resume dispatch."""
+        if self._config is None:
+            return 8
+        return max(0, int(self._config.agent.loop.todo_continuation_max))
+
     # Fire-and-forget PCE event (RFC-SLP-005); emit_pce_event never raises.
     def _emit_pce(
         self,
@@ -813,6 +824,19 @@ class Executor:
         ids = collect_core_agent_message_ids(list(values.get("messages") or []))
         self._thread_message_ids[fork_thread_id] = ids
         return ids
+
+    async def _thread_todos(self, fork_thread_id: str) -> list[dict[str, Any]]:
+        """Read the todo channel from a step thread's checkpoint."""
+        if getattr(self.core_agent, "can_read_graph_state", None) is not True:
+            return []
+        graph_state = await self._aget_graph_state(
+            graph_config={"configurable": {"thread_id": fork_thread_id}},
+        )
+        values = getattr(graph_state, "values", None)
+        if not graph_state or not isinstance(values, dict):
+            return []
+        todos = values.get("todos")
+        return list(todos) if isinstance(todos, list) else []
 
     async def _checkpoint_message_ids_for_dispatch(
         self, fork_thread_id: str, *, resume_invalidation: bool = False
@@ -1449,6 +1473,7 @@ class Executor:
         step_start_perf: float | None = None,  # perf_counter baseline for prior_duration_ms
         dispatch_attempt: int = 0,  # 0-based retry index for progressive backoff
         capture_state: _StepCaptureState | None = None,
+        todo_continuation: TodoContinuation | None = None,
     ) -> AsyncGenerator[Any, None]:
         """Run `CoreAgent.astream` with interrupt capture and resume.
 
@@ -1462,7 +1487,8 @@ class Executor:
         progressive idle-deadline backoff across retries.  `capture_state`
         records whether THIS stream captured a clarification for its own
         step — the caller classifies the step on it, never on the shared
-        inbox head.
+        inbox head. `todo_continuation` injects a same-thread turn when a
+        resume answer lands on a step with unfinished todos.
         """
         interrupt_iterations = 0
         current_input: dict[str, Any] | Command = (
@@ -1618,6 +1644,19 @@ class Executor:
                     return
 
                 if not fetch.interrupt_occurred:
+                    if todo_continuation is not None and _is_ask_user_resume_payload(
+                        resume_answer_payload
+                    ):
+                        next_input = await todo_continuation.next_input()
+                        if next_input is not None:
+                            _arm_ask_user_resume_marker(graph_config, None)
+                            logger.info(
+                                "[executor] todo continuation hop %d for step %s",
+                                todo_continuation.hops,
+                                step_id,
+                            )
+                            current_input = next_input
+                            continue
                     return
 
                 interrupt_iterations += 1
@@ -3522,6 +3561,29 @@ class Executor:
 
             stream_input_messages: list[Any] = graph_input_messages
 
+            todo_continuation: TodoContinuation | None = None
+            if resume_payload_for_step is not None:
+
+                def _todo_continuation_input(todos: list[dict[str, Any]]) -> dict[str, Any]:
+                    message = LoopHumanMessage(
+                        content=(
+                            f"{TODO_CONTINUATION_USER_HINT}\n{format_unfinished_todos(todos)}"
+                        ),
+                        thread_id=thread_id,
+                        iteration=None,
+                        goal_summary=None,
+                        workspace=workspace,
+                        phase="execute_step",
+                        id=str(uuid4()),
+                    )
+                    return self._execute_graph_input([message], workspace=workspace)
+
+                todo_continuation = TodoContinuation(
+                    todos_provider=lambda: self._thread_todos(fork_thread_id),
+                    input_builder=_todo_continuation_input,
+                    max_hops=self._todo_continuation_max(),
+                )
+
             subgraph_tool_call_count = 0
             delegate_final = ""
             stream_outcomes: list[ToolOutcome] = []
@@ -3556,6 +3618,7 @@ class Executor:
                         step_start_perf=start,
                         dispatch_attempt=dispatch_retries_done,
                         capture_state=capture_state,
+                        todo_continuation=todo_continuation,
                     )
 
                     pass_output = ""
@@ -3702,6 +3765,7 @@ class Executor:
                             step_start_perf=start,
                             dispatch_attempt=dispatch_retries_done,
                             capture_state=capture_state,
+                            todo_continuation=todo_continuation,
                         )
 
                     # Merge accumulated continuation results into the pass

@@ -31,6 +31,7 @@ PROMPT_TIMESTAMP_FRAGMENT = _read("system/prompt_timestamp.xml", strip=True)
 
 THREAD_POLICY_SYSTEM_ADDENDUM = _read_xml_body("decompose/thread_policy_system.xml")
 WRITE_TODOS_TOOL_DESCRIPTION = _read_xml_body("decompose/write_todos_tool.xml")
+TODO_CONTINUATION_USER_HINT = _read_xml_body("decompose/todo_continuation_user_hint.xml")
 DECOMPOSE_TASK_TOOL_DESCRIPTION = _read_xml_body("decompose/decompose_task_tool.xml")
 APPROVED_PLAN_EXECUTE_HINT = _read_xml_body("decompose/approved_plan_execute_hint.xml")
 THREAD_USER_HINT_ROOT_FRAGMENT = _read_xml_body("decompose/user_hint_root.xml")
@@ -65,6 +66,7 @@ __all__ = [
     "THREAD_POLICY_SYSTEM_ADDENDUM",
     "THREAD_USER_HINT_CHILD_FRAGMENT",
     "THREAD_USER_HINT_ROOT_FRAGMENT",
+    "TODO_CONTINUATION_USER_HINT",
     "WESTWORLD_FANOUT_ADDENDUM",
     "WRITE_TODOS_TOOL_DESCRIPTION",
 ]

@@ -1,0 +1,5 @@
+<TODO_CONTINUATION_USER_HINT>
+CONTINUE THIS STEP: the clarification answer has been applied to this thread. Resume the unfinished todo items listed below, in order. Mark progress with write_todos; do not end the step while items remain. When a later item needs a user decision, call ask_user for that item.
+
+UNFINISHED TODOS:
+</TODO_CONTINUATION_USER_HINT>

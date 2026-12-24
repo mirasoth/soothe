@@ -1370,6 +1370,17 @@ class StrangeLoopConfig(BaseModel):
         ),
     )
 
+    todo_continuation_max: int = Field(
+        default=8,
+        ge=0,
+        le=20,
+        description=(
+            "Maximum continuation turns injected on the same step thread after "
+            "an ask_user clarification answer while its todo list still has "
+            "unfinished items. 0 disables todo continuation."
+        ),
+    )
+
     output_streaming: OutputStreamingConfig = Field(
         default_factory=OutputStreamingConfig,
         description="Output streaming configuration",
