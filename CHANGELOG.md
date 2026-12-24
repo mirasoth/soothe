@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Continue the remaining `write_todos` items on the same step thread after a clarification answer instead of closing the step; cap the continuation turns with `agent.loop.todo_continuation_max` (default 8, `0` disables).
+- Fix clarification answers and inline tool-approval decisions leaving an unpaired tool message that made every resumed model call fail on strict OpenAI-compatible providers.
 
 ## [v1.5.4] - 2026-12-24
 
