@@ -47,3 +47,7 @@ class TestFallbackDefaultsMirrorConfigSchema:
     def test_token_continuation_min_delta(self) -> None:
         ex = _executor_without_config()
         assert ex._token_continuation_min_delta() == _schema_default("token_continuation_min_delta")
+
+    def test_todo_continuation_max(self) -> None:
+        ex = _executor_without_config()
+        assert ex._todo_continuation_max() == _schema_default("todo_continuation_max")
