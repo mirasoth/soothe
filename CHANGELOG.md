@@ -5,7 +5,7 @@ All notable changes to the Soothe project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [v1.5.4] - 2026-12-24
 
 ### Fixed
 
@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Require `soothe-nano>=2.2.4` for the canonical `security.virtual_workspace` knob (env `SOOTHE_SECURITY__VIRTUAL_WORKSPACE`) and `SOOTHE_<SECTION>__<FIELD>` nested env overrides; the legacy `allow_paths_outside_workspace` key keeps working in compatible mode.
 - EventBus logs no-subscriber event drops at DEBUG — a headless daemon publishes status events before any client subscribes, which is normal operation, not a fault.
+
+[Compare with previous version]: https://github.com/mirasoth/soothe/compare/v1.5.3...v1.5.4
 
 ## [v1.5.3] - 2026-12-23
 
