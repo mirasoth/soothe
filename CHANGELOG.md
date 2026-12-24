@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Require `soothe-nano>=2.2.4` for the canonical `security.virtual_workspace` knob (env `SOOTHE_SECURITY__VIRTUAL_WORKSPACE`) and `SOOTHE_<SECTION>__<FIELD>` nested env overrides; the legacy `allow_paths_outside_workspace` key keeps working in compatible mode.
 - EventBus logs no-subscriber event drops at DEBUG — a headless daemon publishes status events before any client subscribes, which is normal operation, not a fault.
 
 ## [v1.5.3] - 2026-12-23
