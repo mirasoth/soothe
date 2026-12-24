@@ -1455,7 +1455,9 @@ class ChatInput(Vertical):
 
         mapped = index - self._completion_prefix_len
         text_len = len(self._text_area.text)
-        if mapped < 0 or mapped > text_len:
+        # Completion-space positions inside the stripped mode prefix map to the
+        # text-area start by design; only positions past the end are anomalous.
+        if mapped > text_len:
             logger.warning(
                 "Completion index %d mapped to %d, outside [0, %d]; clamping (prefix_len=%d, mode=%s)",
                 index,

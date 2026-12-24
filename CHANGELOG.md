@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Command completion no longer warns `Completion index 0 mapped to -1; clamping` on every `/`-prefix completion — positions inside the stripped mode prefix map to the text-area start by design; only out-of-range positions past the end still warn.
+
 ## [v1.5.3] - 2026-12-23
 
 ### Fixed
